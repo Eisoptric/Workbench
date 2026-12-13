@@ -2,6 +2,12 @@
 
 The major changes in each Eisoptric Workbench release, for deciding whether to upgrade and what changes when you do. Every release is on [GitHub Releases](https://github.com/eisoptric/Workbench/releases) with its downloads, checksums and build provenance; versions below 1.0.0 are previews. Security fixes are also published as [GitHub security advisories](https://github.com/eisoptric/Workbench/security/advisories).
 
+## 0.7.2 (2026-12-13)
+
+### Security
+
+- **Two libraries with published security advisories are updated.** serde_json, which reads the JSON the app receives from model providers, MCP servers and agents, is now 1.0.157: before it, parsing a value from untrusted input could overflow the stack (RUSTSEC-2026-0650), and reading a raw value out of a map skipped its validation (RUSTSEC-2026-0649). DOMPurify, which cleans the documentation a language server shows when you hover over code, is now 3.5.1, past two high-severity advisories (GHSA-qm7q-q8h9-jg8q, GHSA-hrxw-jjj6-2g2j).
+
 ## 0.7.1 (2026-11-23)
 
 ### Changed
