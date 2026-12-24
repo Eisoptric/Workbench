@@ -14,7 +14,7 @@ import { useRecords } from "../ui/useRecords.js";
 const CHANGE_LABELS: Record<string, string> = { all: t("All"), improved: t("Improved"), regressed: t("Regressed"), unchanged: t("Unchanged"), excluded: t("Excluded"), missing_left: t("Missing left"), missing_right: t("Missing right") };
 
 /** Paired changes are an entry into the original samples, with missingness and uncertainty kept visible. */
-export function ComparisonPanel(props: { projectId: string; runs: ExperimentRun[]; notify: (text: string) => void; go: (screen: Screen) => void }) {
+export function ComparisonPanel(props: { projectId: string; initialOpen?: boolean; runs: ExperimentRun[]; notify: (text: string) => void; go: (screen: Screen) => void }) {
   const [left, setLeft] = useState("");
   const [right, setRight] = useState("");
   const [leftModel, setLeftModel] = useState("");
@@ -55,7 +55,7 @@ export function ComparisonPanel(props: { projectId: string; runs: ExperimentRun[
     void compare(next);
   }
 
-  return <details className="my-3 rounded-lg border border-border p-3">
+  return <details open={props.initialOpen} className="my-3 rounded-lg border border-border p-3">
     <summary className="cursor-pointer text-sm font-medium">{t("Compare behavior changes")}</summary>
     <p className="my-2 text-xs text-muted-foreground">{t("Pair the same input and trial. Select a model when a run contains several. Positive delta means right minus left; choose whether a higher score is better.")}</p>
     <div className="flex flex-wrap gap-2">

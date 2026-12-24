@@ -62,14 +62,14 @@ export function ScoreChart(props: { projectId: string; runs: ExperimentRun[]; ve
         )}
         <div className="flex flex-col gap-1">
           {shared.map((bar) => (
-            <div className="grid min-h-[26px] grid-cols-[minmax(90px,200px)_minmax(60px,1fr)_56px_minmax(60px,110px)] items-center gap-2 text-xs" key={bar.key} title={t("{label}, v{version}: {score} from {count} samples", { label: bar.label, version: bar.version, score: scoreText(bar.mean), count: bar.count })}>
+            <div className="grid min-h-[26px] grid-cols-[minmax(90px,200px)_minmax(60px,1fr)_max-content_minmax(60px,110px)] items-center gap-2 text-xs" key={bar.key} title={t("{label}, v{version}: {score} from {count} samples", { label: bar.label, version: bar.version, score: scoreText(bar.mean), count: bar.count })}>
               <span className="truncate">
                 {bar.label} <span className="text-muted-foreground">v{bar.version}</span>
               </span>
               <span className="block h-3.5 rounded-[3px] bg-muted">
                 <span className="block h-3.5 rounded-r-[4px] bg-primary" style={{ width: `${(Math.abs(bar.mean ?? 0) / widest) * 100}%` }} />
               </span>
-              <span className="text-right font-mono">{scoreText(bar.mean)}</span>
+              <button type="button" className="text-right font-mono" title={t("Copy full value")+" · "+bar.mean} disabled={bar.mean===null} onClick={()=>void navigator.clipboard.writeText(String(bar.mean))}>{scoreText(bar.mean)}</button>
               <span className="text-muted-foreground">
                 n = {bar.count}
                 {bar.errors ? `, ${t("{count} errors", { count: bar.errors })}` : ""}

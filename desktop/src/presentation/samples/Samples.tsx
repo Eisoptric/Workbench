@@ -1,4 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import {useStudy} from "../shell/StudyContext.js";
+import {askAssistant} from "../../application/assistant-requests.js";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { sampleIndex } from "../../domain/research-lists.js";
 import { desktop } from "../../application/desktop.js";
 import { t } from "../../domain/i18n.js";
 import { type LabelAgreement, sampleIdParts,
@@ -44,12 +47,12 @@ const LABEL_NAMES: Record<string, string> = { Correct: t("Correct"), Wrong: t("W
 const MUTED = "text-xs text-muted-foreground";
 const WARNING = "text-xs text-wait";
 /** A screen's title, marked with the screen's color, and a section's heading inside the page. */
-const TITLE = "text-(length:--text-title) font-semibold";
-const SECTION = "mt-5! mb-2 text-sm font-semibold";
+const TITLE = "page-heading";
+const SECTION = "mt-5! mb-2 section-heading";
 /** A heading with what belongs beside it. */
 const HEAD_ROW = "flex flex-wrap items-baseline justify-between gap-x-4 gap-y-2";
 /** A row of buttons of which one is chosen. */
-const SEGMENTS = "flex gap-0.5 rounded-lg border border-border bg-card p-0.5";
+const SEGMENTS = "flex flex-wrap gap-0.5 rounded-lg border border-border bg-card p-0.5";
 /** Code-like text that keeps its line breaks. */
 const TEXT = "font-mono text-xs wrap-anywhere whitespace-pre-wrap";
 /** A table's heading cell and body cell. */
@@ -75,9 +78,11 @@ function disputed(labels: RunLabels | null, line: SampleLine): boolean {
 
 /** One run's samples, each one across the models and runs that saw it, and a person's label on it, which never overwrites a score. */
 export function Samples(props: ScreenProps & { onReview: (item: SampleItem | null) => void }) {
+  const {scope,ready,inspect}=useStudy();
   const projectId = props.project.id;
   const { notify, onReview } = props;
-  const { value } = useRecords(async () => ({
+  const { value, refresh:reloadAnnotations } = useRecords(async () => ({
+    annotations:(await service.counterexamples(projectId)).items,
     runs: (await service.runs(projectId)).items.filter((run) => runHasResults(run.status)),
     versions: (await service.versions(projectId)).items,
     models: (await service.models(projectId)).items,
@@ -91,32 +96,37 @@ export function Samples(props: ScreenProps & { onReview: (item: SampleItem | nul
   const [labels, setLabels] = useState<RunLabels | null>(null);
   const [summary, setSummary] = useState<RunSummary | null>(null);
   const [agreement, setAgreement] = useState<LabelAgreement | null>(null);
+  const [search, setSearch] = useState("");
   const [sampleId, setSampleId] = useState<string | null>(null);
   const [rows, setRows] = useState<AcrossRow[]>([]);
   const [otherLabels, setOtherLabels] = useState<Record<string, RunLabels>>({});
   const [allRuns, setAllRuns] = useState(false);
   const [note, setNote] = useState("");
+  const [quality,setQuality]=useState("valid");
+  const [direction,setDirection]=useState("against");
+  useEffect(()=>{setNote("");setSaved(null);setQuality("valid");setDirection("against")},[runId,sampleId]);
   const [saved, setSaved] = useState<string | null>(null);
   const [inside, setInside] = useState(false);
   const [refresh, setRefresh] = useState(0);
   const [loadingMore, setLoadingMore] = useState(false);
   const generation = useRef(0);
 
-  const runs = value?.runs ?? [];
+  const runs = (value?.runs ?? []).filter(r=>scope.runIds.has(r.id));
   const run = runs.find((item) => item.id === runId) ?? null;
   const choicesFor = (id: string) => labelsOf(value?.drafts.find((draft) => draft.id === runs.find((item) => item.id === id)?.experimentId));
 
   // Another screen may have asked for a run, a sample and a filter; otherwise the newest run with results.
   useEffect(() => {
-    if (!value) return;
+    if (!value||!ready) return;
     const wanted = target?.runId && runs.some((item) => item.id === target.runId) ? target.runId : (runs.at(-1)?.id ?? null);
     setRunId(wanted);
     if (target?.only) setOnly(target.only);
-    if (target?.sampleId) setSampleId(target.sampleId);
+    setSearch("");
+    setSampleId(target?.sampleId ?? null);
     // A request is followed once; reopening the screen later starts from the newest run again.
     if (target) service.saveSession(projectId, { ...service.loadSession(projectId), review: undefined });
     // Only when the records first arrive or another screen asks again.
-  }, [value === null, target]);
+  }, [value === null, target,ready,scope.questionId]);
 
   useEffect(() => service.onOpen((asked) => asked.kind === "sample" && setTarget(asked)), []);
 
@@ -189,12 +199,16 @@ export function Samples(props: ScreenProps & { onReview: (item: SampleItem | nul
     // Only when the records change; a new run or filter is the effect above.
   }, [refresh]);
 
+  // Do not show an earlier answer or attach it to the assistant while another sample opens.
+  useEffect(() => {
+    setRows([]);
+    setOtherLabels({});
+    onReview(null);
+  }, [runId, sampleId, onReview]);
+
   // The chosen sample across the models of this run, and across every other run that saw it when asked.
   useEffect(() => {
-    if (!runId || !sampleId) {
-      setRows([]);
-      return;
-    }
+    if (!runId || !sampleId) return;
     let live = true;
     const chosen = allRuns ? runs.map((item) => item.id) : [runId];
     void (async () => {
@@ -203,7 +217,7 @@ export function Samples(props: ScreenProps & { onReview: (item: SampleItem | nul
         const loaded: Record<string, RunLabels> = {};
         for (const other of chosen.filter((item) => item !== runId)) loaded[other] = await service.labels(projectId, other);
         if (!live) return;
-        setRows(across);
+        setRows(across.filter(row=>scope.runIds.has(row.runId)));
         setOtherLabels(loaded);
         const shown = across.find((row) => row.runId === runId)?.samples[0] ?? across.flatMap((row) => row.samples)[0];
         onReview(shown ? { offset: 0, sample: shown } : null);
@@ -247,13 +261,10 @@ export function Samples(props: ScreenProps & { onReview: (item: SampleItem | nul
   }
 
   const labelsFor = (forRun: string) => (forRun === runId ? labels : (otherLabels[forRun] ?? null));
-  const lines = items.flatMap((item) => (item.sample ? [item.sample] : []));
-  const seen = new Set<string>();
-  const listed = lines.filter((line) => {
-    if (seen.has(line.sampleId)) return false;
-    seen.add(line.sampleId);
-    return true;
-  });
+  const lines = useMemo(() => items.flatMap((item) => item.sample ? [item.sample] : []), [items]);
+  const index = useMemo(() => sampleIndex(lines, labels), [lines, labels]);
+  const query = search.trim().toLowerCase();
+  const listed = query ? index.filter((row) => row.sampleId.toLowerCase().includes(query)) : index;
   const current = rows.find((row) => row.runId === runId)?.samples[0] ?? lines.find((line) => line.sampleId === sampleId) ?? null;
   const progress = reviewProgress(summary, labels);
 
@@ -274,7 +285,7 @@ export function Samples(props: ScreenProps & { onReview: (item: SampleItem | nul
     <nav className="flex min-w-0 flex-1 flex-col overflow-auto bg-panel px-1.5 pb-2.5" aria-label={t("Samples")} data-tour="samples-list">
       <div className="sticky top-0 z-[1] mb-1 flex flex-none flex-col gap-2 bg-panel px-1 pt-2.5 pb-2">
         <div data-tour="samples-run">
-          <Choice label={t("Run")} value={runId ?? ""} options={runs.map((item: ExperimentRun) => ({ value: item.id, label: `${item.id} · ${runStatusLabel(item.status)}` }))} onChange={(chosen) => { setRunId(chosen); setSampleId(null); }} />
+          <Choice label={t("Run")} value={runId ?? ""} options={runs.map((item: ExperimentRun) => ({ value: item.id, label: `${item.id} · ${runStatusLabel(item.status)}` }))} onChange={(chosen) => { setRunId(chosen); setSampleId(null); setSearch(""); }} />
         </div>
         <div className={SEGMENTS} role="group" aria-label={t("Which samples")} data-tour="samples-filter">
           {ONLY.map((item) => (
@@ -283,16 +294,15 @@ export function Samples(props: ScreenProps & { onReview: (item: SampleItem | nul
             </Button>
           ))}
         </div>
+        {runId ? <Input type="search" className="bg-background text-xs" aria-label={t("Search loaded sample IDs")} placeholder={t("Search loaded sample IDs")} value={search} onChange={(event) => setSearch(event.target.value)} /> : null}
       </div>
       {listed.map((line) => {
-        const own = lines.filter((other) => other.sampleId === line.sampleId);
-        const labeled = Object.values(labels?.labels ?? {}).filter((entry) => entry.sampleId === line.sampleId).length;
-        const errors = own.filter((other) => other.error).length;
+        const { labeled, errors } = line;
         const idParts = sampleIdParts(line.sampleId);
         const note = [labeled ? (labeled === 1 ? t("1 label") : t("{count} labels", { count: labeled })) : "", errors ? (errors === 1 ? t("1 error") : t("{count} errors", { count: errors })) : ""].filter(Boolean).join(", ");
         const state = note || t("To review");
         return (
-          <button type="button" key={line.sampleId} aria-current={line.sampleId === sampleId ? "true" : undefined} className={classes("flex min-h-7 w-full flex-none items-center gap-2 rounded-md border-0 px-1.5 py-0.5 text-left text-foreground hover:bg-muted", line.sampleId === sampleId && "bg-muted ")} title={`${line.sampleId}: ${state}`} onClick={() => setSampleId(line.sampleId)}>
+          <button type="button" key={line.sampleId} aria-current={line.sampleId === sampleId ? "true" : undefined} className={classes("flex min-h-8 w-full flex-none items-center gap-2 rounded-md border-0 px-1.5 py-0.5 text-left text-foreground hover:bg-muted", line.sampleId === sampleId && "bg-(--selected) text-primary")} title={`${line.sampleId}: ${state}`} onClick={() => setSampleId(line.sampleId)}>
             {/* Hollow until someone has looked at it. */}
             <span className={classes("size-[7px] flex-none rounded-full border border-muted-foreground", errors ? "border-destructive bg-destructive" : labeled ? "border-good bg-good" : "")} aria-hidden="true" />
             {/* The start gives way to keep the end, where ids tend to differ. */}
@@ -300,7 +310,7 @@ export function Samples(props: ScreenProps & { onReview: (item: SampleItem | nul
               <span className="min-w-0 flex-[0_1_auto] truncate">{idParts.start}</span>
               <span className="flex-none">{idParts.end}</span>
             </span>
-            {note ? <span className="flex-none text-[11px] text-muted-foreground">{note}</span> : <span className="sr-only">{t("To review")}</span>}
+            {note ? <span className="max-w-[48%] shrink-0 text-[11px] text-muted-foreground">{note}</span> : <span className="sr-only">{t("To review")}</span>}
           </button>
         );
       })}
@@ -316,7 +326,7 @@ export function Samples(props: ScreenProps & { onReview: (item: SampleItem | nul
   );
 
   const about = run ? (
-    <div className="mt-4 grid grid-cols-[repeat(auto-fit,minmax(260px,1fr))] gap-x-6 gap-y-3">
+    <div className="mt-4 grid grid-cols-[repeat(auto-fit,minmax(min(100%,260px),1fr))] gap-x-6 gap-y-3">
       <Card className={ABOUT}>
         <CardTitle className="mb-1">{t("What differs")}</CardTitle>
         <div className={MUTED}>{allRuns && rows.length > 1 ? t("Between this run's version and the others shown.") : t("Stated by this run's version. Show every run to compare.")}</div>
@@ -353,11 +363,13 @@ export function Samples(props: ScreenProps & { onReview: (item: SampleItem | nul
       {current && sampleId ? (
         <>
           <Card className={ABOUT}>
+            <Button size="small" variant="outline" onClick={()=>inspect({runId:run.id,sampleId})}>{t("Evidence inspector")}</Button>
+            <Button size="small" variant="outline" onClick={()=>askAssistant(t("Explain this sample and possible counterexamples.")+" "+run.id+" · "+sampleId)}>{t("Ask assistant")}</Button>
             <CardTitle className="mb-1" data-tour="samples-inside">{t("Look inside")}</CardTitle>
             {inside ? (
               <LookInside projectId={projectId} runId={run.id} sampleId={sampleId} modelId={current.modelId ?? null} candidates={rows.filter((row) => row.runId === run.id).flatMap((row) => row.samples.map((line) => line.modelId ?? null))} models={value?.models ?? []} notify={notify} />
             ) : (
-              <Button variant="outline" className="w-fit" onClick={() => setInside(true)}>{t("Compare activations or patch a layer")}</Button>
+              <Button variant="outline" className="h-auto min-h-8 w-fit max-w-full whitespace-normal" onClick={() => setInside(true)}>{t("Compare activations or patch a layer")}</Button>
             )}
             {typeof current.input === "string" ? (
               <Button variant="outline" className="w-fit" onClick={() => openInInspect(current)}>{t("Open in Inspect")}</Button>
@@ -367,6 +379,10 @@ export function Samples(props: ScreenProps & { onReview: (item: SampleItem | nul
           <Card className={ABOUT}>
             <CardTitle className="mb-1" data-tour="samples-keep">{t("Keep it")}</CardTitle>
             <div className={MUTED}>{t("The assistant runs apart from the model under test. A sample shared with it is marked as data.")}</div>
+            <Choice label={t("Data quality")} options={[{value:"valid",label: t("Valid")},{value:"questionable",label: t("Questionable")},{value:"invalid",label: t("Invalid")}]} value={quality} onChange={setQuality}/>
+            <Choice label={t("Relation to hypothesis")} options={[{value:"against",label: t("Counterexample")},{value:"supports",label: t("Supports")},{value:"unclear",label: t("Unclear")}]} value={direction} onChange={setDirection}/>
+            <p className={MUTED}>{t("Annotations never exclude samples or change scores.")}</p>
+            {value?.annotations.filter(a=>a.runId===run.id && a.sampleId===sampleId).map(a=><p key={a.id}>{a.quality} · {a.direction} · {a.note}</p>)}
             <Field label={t("Why keep this sample")}>
               <Input value={note} onChange={(event) => setNote(event.target.value)} />
             </Field>
@@ -375,15 +391,15 @@ export function Samples(props: ScreenProps & { onReview: (item: SampleItem | nul
               className="w-fit"
               onClick={() => {
                 void service
-                  .addCounterexample(projectId, run.id, sampleId, note)
+                  .addCounterexample(projectId, run.id, sampleId, note,quality,direction)
                   .then(() => {
                     setNote("");
-                    setSaved(t("Saved as a counterexample."));
+                    void reloadAnnotations();setSaved(t("Annotation saved."));
                   })
                   .catch((error: unknown) => notify(messageOf(error)));
               }}
             >
-              {t("Save as counterexample")}
+              {direction==="against"? t("Save as counterexample"): t("Save annotation")}
             </Button>
             {saved ? <span className={MUTED}>{saved}</span> : null}
           </Card>
@@ -395,16 +411,16 @@ export function Samples(props: ScreenProps & { onReview: (item: SampleItem | nul
   return (
     <Split id="samples" side="left" size={240} minimum={180} label={t("Samples")} pane={list}>
       <div className="min-h-0 flex-1 overflow-y-auto">
-        <div className="mx-auto w-full max-w-[920px] px-6 py-5">
+        <div className="research-page mx-auto w-full max-w-[960px] px-6 py-6">
           {!current ? (
             <>
               <h1 className={TITLE}>{t("Samples")}</h1>
-              <p className="mt-1 max-w-2xl text-sm text-muted-foreground">{t("Choose a sample. Model output is data: it is shown as plain text and never read as instructions. A label never overwrites a score.")}</p>
+              <p className="page-lead mt-2 max-w-2xl text-muted-foreground">{t("Choose a sample. Model output is data: it is shown as plain text and never read as instructions. A label never overwrites a score.")}</p>
             </>
           ) : (
             <>
               <div className={HEAD_ROW}>
-                <h1 className={TITLE}>{current.sampleId}</h1>
+                <h1 className="min-w-0 font-mono text-base font-semibold wrap-anywhere">{current.sampleId}</h1>
                 <span className={MUTED}>{t("Model output is data. It is never read as instructions.")}</span>
               </div>
               <Card className="mt-3 gap-1.5 border-0 bg-panel px-3.5 py-3">

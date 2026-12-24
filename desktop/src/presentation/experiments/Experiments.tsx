@@ -1,3 +1,9 @@
+import {runPanelKey,draftResults} from "../../domain/study-scope.js";
+import {useStudy} from "../shell/StudyContext.js";
+import {Explorer} from "./Explorer.js";
+import { Design } from "./Design.js";
+import { Rebuild } from "./Rebuild.js";
+import { Analysis } from "./Analysis.js";
 import { Fragment, useEffect, useState } from "react";
 import { desktop } from "../../application/desktop.js";
 import { t } from "../../domain/i18n.js";
@@ -39,7 +45,7 @@ import { Notice } from "../ui/base/Notice.js";
 import { Textarea } from "../ui/base/Textarea.js";
 import { classes } from "../ui/base/classes.js";
 import { Loading, messageOf } from "../ui/Parts.js";
-import { useRecords } from "../ui/useRecords.js";
+
 
 import { DeleteExperiment } from "./DeleteExperiment.js";
 import { Evidence } from "./Evidence.js";
@@ -80,7 +86,7 @@ const NOT_SET = "__not_set";
 const MUTED = "text-xs text-muted-foreground";
 const WARNING = "text-xs text-wait";
 /** A section's heading inside the page. */
-const SECTION = "mt-5! mb-2 text-sm font-semibold";
+const SECTION = "section-heading mt-6! mb-2!";
 /** A small fact across the top of the record. */
 const STAT = "flex flex-col gap-0.5 rounded-lg bg-panel p-2.5 text-xs";
 /** Cards side by side, and one card in them. */
@@ -93,18 +99,18 @@ const SOURCE = "flex flex-col items-start gap-1 rounded-lg border-0 bg-panel px-
 const HEAD = "px-2 py-1.5 text-left font-medium whitespace-nowrap text-muted-foreground";
 const CELL = "border-t border-border p-2 align-top wrap-anywhere";
 
+
+
 /** What an experiment measures, its frozen versions and runs, where its score comes from, and what was concluded. */
 export function Experiments(props: ScreenProps) {
+  const {scope,ready,choose:changeQuestion,lists,refresh}=useStudy();
   const projectId = props.project.id;
-  const { value, refresh } = useRecords(async () => ({
-    drafts: (await service.experiments(projectId)).items,
-    versions: (await service.versions(projectId)).items,
-    runs: (await service.runs(projectId)).items,
-    models: (await service.models(projectId)).items,
-    questions: (await service.questions(projectId)).items,
-    hypotheses: (await service.hypotheses(projectId)).items,
-    findings: (await service.findings(projectId)).items,
-  }), props.notify);
+
+  const value = ready && lists.experiments ? {
+    drafts: scope.experiments, versions: scope.versions, runs: scope.runs,
+    models: lists.models ?? [], questions: lists.questions ?? [], hypotheses: lists.hypotheses ?? [],
+    findings: scope.findings,
+  } : null;
   // The experiment this page is on is the one the workspace's bar runs: either screen can change it for both.
   const [selected, setSelected] = useState<string | null>(() => service.loadSession(projectId).experimentId ?? null);
   function choose(id: string | null) {
@@ -124,8 +130,8 @@ export function Experiments(props: ScreenProps) {
   const draft = drafts.find((item) => item.id === selected) ?? drafts[drafts.length - 1];
   const spec = draft?.evaluation ?? {};
   const bound = draft?.models ?? [];
-  const versions = (value?.versions ?? []).filter((item) => item.experimentId === draft?.id);
-  const runs = (value?.runs ?? []).filter((item) => item.experimentId === draft?.id);
+  const {runs,own:versions,rebuilt}=draftResults(draft?.id,value?.runs??[],value?.versions??[]);
+  const pendingRebuild=rebuilt&&!runs.length;
   const finished = runs.filter((run) => runHasResults(run.status));
   const newest = finished.at(-1) ?? null;
   // The version a run here starts from: the newest one frozen on this computer, which nothing has archived.
@@ -141,7 +147,7 @@ export function Experiments(props: ScreenProps) {
     if (!draft) return;
     try {
       await service.updateExperiment(projectId, draft, fields);
-      await refresh();
+      await refresh("experiments");
     } catch (error) {
       props.notify(messageOf(error));
     }
@@ -188,7 +194,7 @@ export function Experiments(props: ScreenProps) {
     try {
       const version = await service.freeze(projectId, draft.id);
       props.notify(t("Version {number} frozen. The next run uses it.", { number: version.number }));
-      await refresh();
+      await refresh("versions");
     } catch (error) {
       props.notify(messageOf(error));
     }
@@ -201,7 +207,7 @@ export function Experiments(props: ScreenProps) {
     setStarting(true);
     try {
       await service.startRun(projectId, version.id, crypto.randomUUID());
-      await refresh();
+      await refresh("runs");
     } catch (error) {
       props.notify(messageOf(error));
     } finally {
@@ -214,7 +220,7 @@ export function Experiments(props: ScreenProps) {
     try {
       await service.addFinding(projectId, conclusion.trim(), "conclusion", newest ? [newest.id] : []);
       setConclusion("");
-      await refresh();
+      await refresh("findings");
     } catch (error) {
       props.notify(messageOf(error));
     }
@@ -250,17 +256,19 @@ export function Experiments(props: ScreenProps) {
     props.go("Samples");
   };
 
+  // Experiments the chosen question leaves out: others' and unassigned ones.
+  const elsewhere = Boolean(scope.questionId && lists.experiments && lists.experiments.length > drafts.length);
   return (
     <div className="min-h-0 flex-1 overflow-y-auto">
-      <div className="mx-auto w-full max-w-[920px] px-6 py-5">
+      <div className="research-page mx-auto w-full max-w-[960px] px-6 pt-7 pb-12">
       <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-2">
-        <h1 className="text-(length:--text-title) font-semibold">{t("Experiments")}</h1>
+        <h1 className="page-heading">{t("Experiments")}</h1>
         {draft ? (
           <div className="flex flex-wrap gap-2">
             <DeleteExperiment projectId={projectId} experiment={draft} onDeleted={() => { setSelected(null); void refresh(); }} />
             <Button variant="outline" data-tour="experiments-export" onClick={() => void exportRecord()}>{t("Export summary JSON")}</Button>
             <Button variant="outline" onClick={() => { service.open(projectId, { kind: "experiment", experimentId: draft.id }); props.go("Workspace"); }}>{t("Edit in Workspace")}</Button>
-            <Button variant="outline" data-tour="experiments-freeze" onClick={() => void freeze()}>{t("New version")}</Button>
+            <Button variant="outline" disabled={!!versions.length && versions.every(v=>v.archived)} data-tour="experiments-freeze" onClick={() => void freeze()}>{t("New version")}</Button>
             {runnable ? (
               <Button disabled={starting || going} title={going ? t("A run of this experiment is going: pause or stop it below first.") : t("Runs version {number} as it was frozen.", { number: runnable.number })} onClick={() => void runNewest()}>
                 <span aria-hidden="true">▶</span> {starting ? t("Starting…") : t("Run v{number}", { number: runnable.number })}
@@ -269,26 +277,41 @@ export function Experiments(props: ScreenProps) {
           </div>
         ) : null}
       </div>
+      <Explorer project={projectId} notify={props.notify} choose={choose} key={scope.questionId}/>
+      {elsewhere&&drafts.length>0&&<button className="scope-link" onClick={()=>changeQuestion("all")}>{t("Include other and unassigned experiments")}</button>}
       {exported ? <Notice tone="good" className="my-2">{t("Written to {path} in the project.", { path: exported })}</Notice> : null}
-      <ImportResults projectId={projectId} onImported={(id) => { choose(id); void refresh(); }} notify={props.notify} />
-      <ResearchBundle projectId={projectId} notify={props.notify} go={props.go} onImported={() => void refresh()} />
-      <ComparisonPanel projectId={projectId} runs={value?.runs ?? []} notify={props.notify} go={props.go} />
-      {draft ? <RemoteRun projectId={projectId} versions={versions} notify={props.notify} onStarted={() => void refresh()} /> : null}
-      <Artifacts key={newest?.id ?? projectId} projectId={projectId} runId={newest?.id} notify={props.notify} go={props.go} />
-      {draft ? <Choice label={t("Output contract for the next version")} className="my-3 max-w-72" value={draft.kind ?? "evaluation"} options={[{ value: "evaluation", label: t("Scored evaluation samples") }, { value: "training", label: t("Training metrics (samples optional)") }]} onChange={(kind) => void change({ kind: kind as "evaluation" | "training" })} /> : null}
       {!value ? <Loading /> : null}
-      {value && drafts.length === 0 ? <p className="mt-1 max-w-2xl text-sm text-muted-foreground">{t("Running a command in the workspace creates the first experiment.")}</p> : null}
-      {drafts.length > 1 ? drafts.map((item) => (
-        <Button key={item.id} variant={item.id === draft?.id ? "soft" : "ghost"} aria-pressed={item.id === draft?.id} className="h-auto min-h-8 w-full justify-start gap-3 py-1 text-left" title={item.command} onClick={() => choose(item.id)}>
-          <strong className="max-w-[55%] shrink-0 truncate">{item.title}</strong>
-          {item.imported ? <Badge tone="wait" className="shrink-0">{t("Imported")}</Badge> : null}
-          <code className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{item.command}</code>
-        </Button>
-      )) : null}
+      {value && drafts.length === 0 ? (
+        <p className="page-lead mt-2 max-w-2xl text-muted-foreground">
+          {elsewhere ? t("No experiment belongs to this question yet.") : t("Running a command in the workspace creates the first experiment.")}
+        </p>
+      ) : null}
+      {value && !drafts.length ? (
+        <div className="mt-3 flex flex-wrap gap-2">
+          {elsewhere ? <Button onClick={() => changeQuestion("all")}>{t("Show all experiments")}</Button> : null}
+          <Button variant={elsewhere ? "outline" : undefined} onClick={() => props.go("Workspace")}>{t("Continue in the workspace")}</Button>
+        </div>
+      ) : null}
+      {drafts.length > 1 ? (
+        <Choice className="mt-4" label={t("Experiment")} value={draft?.id ?? ""} onChange={choose}
+          options={drafts.map((item) => ({ value: item.id, label: item.title, hint: item.imported ? t("Imported") : item.command }))} />
+      ) : null}
+      <div className="experiment-tools">
+        <ImportResults projectId={projectId} onImported={(id) => { changeQuestion("all");choose(id); void refresh(); }} notify={props.notify} />
+        <ResearchBundle projectId={projectId} notify={props.notify} go={props.go} onImported={() => {changeQuestion("all");void refresh()}} />
+        <ComparisonPanel projectId={projectId} runs={value?.runs ?? []} notify={props.notify} go={props.go} />
+        {versions.filter(v=>v.archived && v.command).map(v=><Rebuild key={v.id} project={projectId} version={v.id} notify={props.notify} select={id=>{changeQuestion("all");choose(id);void refresh()}}/>)}
+        {draft ? <RemoteRun projectId={projectId} versions={versions} notify={props.notify} onStarted={() => void refresh("runs")} /> : null}
+        {!pendingRebuild&&<Artifacts key={newest?.id ?? projectId} projectId={projectId} runId={newest?.id} notify={props.notify} go={props.go} />}
+      </div>
       {draft ? (
-        <>
-          <ExperimentTitle key={`${draft.id}:${draft.revision}`} title={draft.title} onRename={(title) => change({ title })} />
-          <div className="mt-3 mb-4 grid grid-cols-[repeat(auto-fit,minmax(150px,1fr))] gap-2" data-tour="experiments-links">
+        <Fragment key={draft.id}>
+          {pendingRebuild&&<Notice tone="wait">{t("Rebuilt locally · not run yet. The completed source run above is archived evidence.")}</Notice>}
+          <div className="experiment-settings">
+            <ExperimentTitle key={`${draft.id}:${draft.revision}`} title={draft.title} onRename={(title) => change({ title })} />
+            <Choice label={t("Output contract for the next version")} value={draft.kind ?? "evaluation"} options={[{ value: "evaluation", label: t("Scored evaluation samples") }, { value: "training", label: t("Training metrics (samples optional)") }]} onChange={(kind) => void change({ kind: kind as "evaluation" | "training" })} />
+          </div>
+          <div className="experiment-facts my-3 grid gap-2" data-tour="experiments-links">
             <Choice label={t("Question")} className={STAT} value={draft.questionId ?? NOT_SET} options={[{ value: NOT_SET, label: t("Not set") }, ...(value?.questions ?? []).map((item: Question) => ({ value: item.id, label: item.title }))]} onChange={(chosen) => void change({ questionId: chosen === NOT_SET ? undefined : chosen })} />
             <Choice label={t("Hypothesis")} className={STAT} value={draft.hypothesisId ?? NOT_SET} options={[{ value: NOT_SET, label: t("Not set") }, ...(value?.hypotheses ?? []).map((item: Hypothesis) => ({ value: item.id, label: item.title }))]} onChange={(chosen) => void change({ hypothesisId: chosen === NOT_SET ? undefined : chosen })} />
             <div className={classes(STAT, "ring-1 ring-input")}><span className={MUTED}>{t("Experiment")}</span><strong>{versions.length ? t("v{number} frozen", { number: versions.at(-1)?.number ?? "" }) : t("Not frozen yet")}</strong></div>
@@ -297,6 +320,10 @@ export function Experiments(props: ScreenProps) {
             <div className={STAT}><span className={MUTED}>{t("Findings")}</span><strong>{findings.length ? (findings.some((item) => item.kind === "conclusion") ? t("{count}, concluded", { count: findings.length }) : t("{count}, no conclusion", { count: findings.length })) : t("None")}</strong></div>
           </div>
 
+          {draft.kind!=="training" && <Design key={draft.id+":"+draft.revision} original={spec.analysis} measured={!!versions.length} versions={versions} save={analysis=>change({evaluation:{...spec,analysis}})} />}
+          {newest && <Analysis key={runPanelKey("analysis",newest.id)} run={newest} findings={findings} approve={async(name,note)=>{
+            try {await service.reviewAnalysis(projectId,newest,name,note); await refresh("findings")} catch(error){props.notify(messageOf(error))}
+          }} />}
           <div className={CARDS}>
             <Card className={CARD}>
               <div className={MUTED}>{t("Execution")}</div>
@@ -309,8 +336,8 @@ export function Experiments(props: ScreenProps) {
                 <>
                   <strong className={classes(HEADLINE, VERDICT_TEXT[hypothesis.verdict])}>{VERDICT_LABELS[hypothesis.verdict]}</strong>
                   <div className={MUTED}>{hypothesis.title}</div>
-                  {hypothesis.verdict !== "undecided" && byAssistant(hypothesis) ? <Badge tone="violet">{t("Set by the assistant")}</Badge> : null}
-                  <Choice label={t("Verdict")} className="max-w-[220px]" value={hypothesis.verdict} options={VERDICTS.map((verdict) => ({ value: verdict, label: VERDICT_LABELS[verdict] }))} onChange={(chosen) => void service.setVerdict(projectId, hypothesis, chosen as Verdict).then(refresh).catch((error: unknown) => props.notify(messageOf(error)))} />
+                  {hypothesis.verdict !== "undecided" && byAssistant(hypothesis) ? <Badge tone="violet">{t("Assistant suggestion · not signed off")}</Badge> : null}
+                  <Choice label={t("Verdict")} className="max-w-[220px]" value={hypothesis.verdict} options={VERDICTS.map((verdict) => ({ value: verdict, label: VERDICT_LABELS[verdict] }))} onChange={(chosen) => void service.setVerdict(projectId, hypothesis, chosen as Verdict).then(() => refresh("hypotheses")).catch((error: unknown) => props.notify(messageOf(error)))} />
                 </>
               ) : (
                 <div className={MUTED}>{t("Choose the hypothesis this experiment tests, above.")}</div>
@@ -319,13 +346,13 @@ export function Experiments(props: ScreenProps) {
           </div>
 
           <ScoreChart projectId={projectId} runs={finished} versions={versions} models={value?.models ?? []} summaries={results.summaries} comparisons={results.comparisons} />
-          {plotted ? <TrainingMetrics key={plotted.id} projectId={projectId} runId={plotted.id} live={isRunActive(plotted.status)} notify={props.notify} /> : null}
+          {plotted ? <TrainingMetrics key={runPanelKey("training",plotted.id)} projectId={projectId} runId={plotted.id} live={isRunActive(plotted.status)} notify={props.notify} /> : null}
 
           {sources && newest ? (
             <>
               <h2 className={SECTION} data-tour="experiments-sources">{t("Where the score comes from")}</h2>
               <p className="mt-1 max-w-2xl text-sm text-muted-foreground">{t("The newest run with results, {run}.", { run: newest.id })}</p>
-              <div className={CARDS}>
+          <div className={CARDS}>
                 <button type="button" className={SOURCE} onClick={() => toSamples("all")}>
                   <strong>{t("Model behavior")}</strong>
                   <span className={MUTED}>{t("{count} samples the scorer judged", { count: sources.scored })}</span>
@@ -342,7 +369,7 @@ export function Experiments(props: ScreenProps) {
             </>
           ) : null}
 
-          <h2 className={SECTION}>{t("Does the mechanism change too?")}</h2>
+          <details open={bound.length>=2}><summary className={SECTION}>{t("Does the mechanism change too?")}</summary>
           <Mechanism
             projectId={projectId}
             run={newest}
@@ -352,13 +379,14 @@ export function Experiments(props: ScreenProps) {
             onRecord={async (text) => {
               try {
                 await service.addFinding(projectId, text, "observation", newest ? [newest.id] : []);
-                await refresh();
+                await refresh("findings");
               } catch (error) {
                 props.notify(messageOf(error));
               }
             }}
           />
 
+          </details>
           <h2 className={SECTION}>{t("Findings")}</h2>
           <div className="my-2 flex flex-wrap gap-1.5">
             {findings.length === 0 ? <span className={MUTED}>{t("None linked to this experiment's runs yet.")}</span> : null}
@@ -467,8 +495,8 @@ export function Experiments(props: ScreenProps) {
                         {run.inputsChanged?.length ? t("{status}, {count} inputs changed during it", { status: runStatusLabel(run.status), count: run.inputsChanged.length }) : runStatusLabel(run.status)}
                         {run.archived ? <span className="ml-1 text-muted-foreground">· {t("imported archive")}</span> : null}
                         {run.imported ? <Badge tone="wait" className="ml-1" title={t("Imported from a file. The app did not run it, and its model, data and scorer are only described.")}>{t("Imported, not run here")}</Badge> : null}
-                        {run.remote ? <div className="my-1">SSH {run.remote.host}: {run.remoteConnection}, {run.remoteStatus ?? t("pending")}{run.resumeFrom ? ` · ${t("resume {run}", { run: run.resumeFrom })}` : ""}{run.remoteError ? <div className={WARNING}>{run.remoteError}</div> : null}{isRunActive(run.status) ? <Button variant="outline" size="small" onClick={() => void service.stopRun(projectId, run.id).then(() => refresh()).catch((error: unknown) => props.notify(messageOf(error)))}>{t("Request stop")}</Button> : null}</div> : null}
-                        <RunControls projectId={projectId} run={run} changed={() => void refresh()} notify={props.notify} />
+                        {run.remote ? <div className="my-1">SSH {run.remote.host}: {run.remoteConnection}, {run.remoteStatus ?? t("pending")}{run.resumeFrom ? ` · ${t("resume {run}", { run: run.resumeFrom })}` : ""}{run.remoteError ? <div className={WARNING}>{run.remoteError}</div> : null}{isRunActive(run.status) ? <Button variant="outline" size="small" onClick={() => void service.stopRun(projectId, run.id).then(() => refresh("runs")).catch((error: unknown) => props.notify(messageOf(error)))}>{t("Request stop")}</Button> : null}</div> : null}
+                        <RunControls projectId={projectId} run={run} changed={() => void refresh("runs")} notify={props.notify} />
                         {run.warnings?.map((warning) => <div key={warning} className={WARNING}>{warning}</div>)}
                         {run.sealIntact === false ? <div className={WARNING}>{t("The samples changed after the run was sealed. They no longer stand for its results.")}</div> : null}
                         {run.imported ? null : (
@@ -488,7 +516,7 @@ export function Experiments(props: ScreenProps) {
               </tbody>
             </table>
           </div>
-        </>
+        </Fragment>
       ) : null}
       </div>
     </div>
@@ -526,5 +554,5 @@ function useResults(projectId: string, runs: ExperimentRun[], newest: Experiment
     // `runKey` says when the runs changed.
   }, [labelRevision, notify, projectId, runKey, newest?.id]);
 
-  return { summaries, comparisons, labels };
+  return { summaries:summaries.filter(s=>runs.some(r=>r.id===s.runId)), comparisons, labels:labels?.runId===newest?.id?labels:null };
 }

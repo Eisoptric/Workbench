@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { coalesce } from "../../application/refresh.js";
 import { desktop } from "../../application/desktop.js";
 import { t } from "../../domain/i18n.js";
 import { bytesText, durationText, isRunActive, throughput, type ExperimentRun, type ResourcePoint, type RunResources } from "../../domain/research.js";
@@ -15,7 +16,7 @@ export function Resources(props: { projectId: string; run: ExperimentRun; notify
 
   useEffect(() => {
     let live = true;
-    const load = () =>
+    const load = coalesce(() =>
       service
         .resources(projectId, run.id)
         .then((latest) => {
@@ -23,7 +24,7 @@ export function Resources(props: { projectId: string; run: ExperimentRun; notify
         })
         .catch((error: unknown) => {
           if (live) notify(messageOf(error));
-        });
+        }));
     void load();
     const timer = active ? window.setInterval(() => void load(), 2000) : null;
     return () => {

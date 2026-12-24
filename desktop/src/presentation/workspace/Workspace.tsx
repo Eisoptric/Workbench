@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { desktop } from "../../application/desktop.js";
 import {
   isRunActive,
@@ -7,15 +7,14 @@ import {
   tabAfterClosing,
   type ExperimentDraft,
   type ExperimentRun,
-  type FrozenVersion,
-  type Finding,
   type FindingKind,
-  type ModelNode,
-  type Question,
   type SampleItem,
+  type SourceView,
 } from "../../domain/research.js";
 import { EMPTY_TREE, foldersToRead, keyMove, parentOf, refreshed, revealed, toggled, treeRows, type TreeEntry, type TreeState } from "../../domain/file-tree.js";
-import { newFileContent, renamedFileSession } from "../../domain/workspace-files.js";
+import { SamplePages } from "../../application/sample-pages.js";
+import { coalesce, delayedWrite, pollWithStatus } from "../../application/refresh.js";
+import { afterWrite, canReload, restoreBuffer, newFileContent, renamedFileSession } from "../../domain/workspace-files.js";
 import { t } from "../../domain/i18n.js";
 import { isNotebookPath, NOTEBOOK_SIZE_LIMIT } from "../../domain/notebook.js";
 import { LookInside } from "../samples/LookInside.js";
@@ -26,6 +25,7 @@ import { Choice } from "../ui/base/Field.js";
 import { Input } from "../ui/base/Input.js";
 import { Notice } from "../ui/base/Notice.js";
 import { messageOf, Tabs } from "../ui/Parts.js";
+import { useResearchLists } from "../ui/useRecords.js";
 import { Split } from "../ui/Split.js";
 import { NotebookEditor } from "./NotebookEditor.js";
 import { Resources } from "./Resources.js";
@@ -45,6 +45,7 @@ import { askToConfirm } from "../../infrastructure/confirm.js";
 import { browserHost } from "../../domain/model.js";
 
 const service = desktop.research;
+const SIDEBAR_LISTS = ["questions", "models", "experiments", "versions", "findings"] as const;
 /** The panels under the editor, by the name each shows: the tabs show these names. */
 const PANEL = { run: t("Run"), resources: t("Resources"), samples: t("Samples"), findings: t("Findings"), activations: t("Activations"), artifacts: t("Artifacts"), terminal: t("Terminal") };
 const PANELS = Object.values(PANEL);
@@ -91,7 +92,28 @@ function isConflict(error: unknown): boolean {
 export function Workspace(props: ScreenProps & { onFocus: (focus: WorkspaceFocus) => void }) {
   const projectId = props.project.id;
   const { notify, onFocus } = props;
-  const session = useRef(service.loadSession(projectId));
+  const [initialSession] = useState(() => service.loadSession(projectId));
+  const session = useRef(initialSession);
+  const opening = useRef(0);
+  const pendingTab = useRef<string | null>(null);
+  const mounted = useRef(false);
+  const writingFile = useRef(false);
+  // Home and the other screens can update the same session while this editor stays mounted.
+  const pendingSession = useRef<Partial<typeof initialSession>>({});
+  const storage = useMemo(() => delayedWrite(() => {
+    service.saveSession(projectId, { ...service.loadSession(projectId), ...pendingSession.current });
+    pendingSession.current = {};
+  }), [projectId]);
+  useEffect(() => {
+    mounted.current = true;
+    window.addEventListener("pagehide", storage.flush);
+    return () => {
+      mounted.current = false;
+      opening.current++;
+      window.removeEventListener("pagehide", storage.flush);
+      storage.flush();
+    };
+  }, [storage]);
   const [tree, setTree] = useState<TreeState>(() => {
     const opened: TreeState = { ...EMPTY_TREE, open: session.current.treeOpen ?? [] };
     return session.current.file ? revealed(opened, session.current.file) : opened;
@@ -134,19 +156,23 @@ export function Workspace(props: ScreenProps & { onFocus: (focus: WorkspaceFocus
   const [nextCursor, setNextCursor] = useState<number | null>(null);
   const [selectedOffset, setSelectedOffset] = useState<number | null>(null);
   const [errorOutput, setErrorOutput] = useState("");
-  const [findings, setFindings] = useState<Finding[]>([]);
+
   const [findingText, setFindingText] = useState("");
   const [findingKind, setFindingKind] = useState<FindingKind>("observation");
   const [busy, setBusy] = useState(false);
   const [panel, setPanel] = useState<Panel>(PANEL.run);
-  const [sidebar, setSidebar] = useState<{ questions: Question[]; models: ModelNode[]; drafts: ExperimentDraft[]; versions: FrozenVersion[] }>({ questions: [], models: [], drafts: [], versions: [] });
+  const { lists, refresh } = useResearchLists(projectId, SIDEBAR_LISTS, notify);
+  const sidebar = { questions: lists.questions ?? [], models: lists.models ?? [], drafts: lists.experiments ?? [], versions: lists.versions ?? [] };
 
   const remember = useCallback(
-    (changes: Partial<typeof session.current>) => {
+    (changes: Partial<typeof session.current>, typing = false) => {
+      if (!mounted.current) return;
       session.current = { ...session.current, ...changes };
-      service.saveSession(projectId, session.current);
+      Object.assign(pendingSession.current, changes);
+      storage.schedule();
+      if (!typing) storage.flush();
     },
-    [projectId],
+    [storage],
   );
   useEffect(() => remember({ tabs }), [remember, tabs]);
 
@@ -185,13 +211,13 @@ export function Workspace(props: ScreenProps & { onFocus: (focus: WorkspaceFocus
   // A turn of the assistant, a run, or another program may add, move or remove files: what is shown is read again.
   const shownTree = useRef(tree);
   shownTree.current = tree;
-  const readShownFolders = useCallback(() => {
+  const readShownFolders = useMemo(() => coalesce(async () => {
     const shown = Object.keys(shownTree.current.folders);
-    return Promise.all(shown.map(async (path) => [path, await readFolder(path)] as const)).then((read) => setTree((latest) => refreshed(latest, Object.fromEntries(read))));
-  }, [readFolder]);
+    await Promise.all(shown.map(async (path) => [path, await readFolder(path)] as const)).then((read) => setTree((latest) => refreshed(latest, Object.fromEntries(read))));
+  }), [readFolder]);
   useEffect(() => {
     const stopFiles = desktop.live.onChange(readShownFolders);
-    const stopRecords = desktop.live.onResearchChange(readShownFolders);
+    const stopRecords = desktop.live.onResearchChange(readShownFolders, "source", "runs");
     // Files changed outside the app, in a terminal or an editor, show when the window comes back.
     window.addEventListener("focus", readShownFolders);
     return () => {
@@ -224,15 +250,37 @@ export function Workspace(props: ScreenProps & { onFocus: (focus: WorkspaceFocus
   }, [fileQuery, projectId, readShownFolders]);
 
   const openFile = useCallback(
-    async (path: string) => {
-      setSelectedPath(path);
-      // The tab being left keeps its unsaved text, read now, before the editor changes.
-      const leaving = editing.current;
-      if (leaving.open && leaving.open.path !== path && leaving.dirty && !leaving.open.document) {
-        unsaved.current.set(leaving.open.path, { content: content.current, revision: leaving.open.revision });
+    async (path: string, background?: SourceView, discard = false) => {
+      if (!mounted.current || (background && pendingTab.current)) return;
+      const before = editing.current.open;
+      pendingTab.current = null;
+      if (!background && !discard && before?.path === path) {
+        setCentre("editor");
+        setSelectedPath(path);
+        opening.current++;
+        return;
       }
-      setCentre("editor");
-      setTabs((current) => (current.includes(path) ? current : [...current, path]));
+      const request = ++opening.current;
+      const previous = content.current;
+      // Capture the outgoing text at the switch, including typing while the new file was being read.
+      const switchTab = (next: OpenFile, changed = false) => {
+        const leaving = editing.current;
+        if (leaving.open && leaving.open.path !== path && leaving.dirty && !leaving.open.document) {
+          unsaved.current.set(leaving.open.path, { content: content.current, revision: leaving.open.revision });
+        }
+        editing.current = { open: next, dirty: changed };
+        content.current = next.initial;
+        setOpen(next);
+        setDirty(changed);
+        setSelection(null);
+        setConflict(false);
+        if (!background) {
+          setSelectedPath(path);
+          setCentre("editor");
+          setTabs((current) => (current.includes(path) ? current : [...current, path]));
+        }
+      };
+      const generation = (before?.generation ?? 0) + 1;
       if (isLibraryPath(path)) {
         const text = languageServices.current?.libraryText(path);
         if (text === undefined) {
@@ -240,42 +288,36 @@ export function Workspace(props: ScreenProps & { onFocus: (focus: WorkspaceFocus
           setTabs((current) => current.filter((item) => item !== path));
           return;
         }
-        content.current = text;
-        setDirty(false);
-        setConflict(false);
-        setSelection(null);
-        setOpen((current) => ({ path, initial: text, revision: null, generation: (current?.generation ?? 0) + 1, readOnly: true }));
+        switchTab({ path, initial: text, revision: null, generation, readOnly: true });
+        storage.flush();
         return;
       }
       try {
-        const view = await service.readSource(projectId, path);
+        if (!background) pendingTab.current = path;
+        const view = background ?? await service.readSource(projectId, path);
+        if (request !== opening.current || view.kind === "directory") return;
+        if (discard && (before !== editing.current.open || previous !== content.current)) return;
         if (view.kind === "document") {
-          content.current = "";
-          setDirty(false);
-          setConflict(false);
-          setSelection(null);
-          setOpen((current) => ({ path, initial: "", revision: view.revision, generation: (current?.generation ?? 0) + 1, document: { mime: view.mime, data: view.data } }));
+          switchTab({ path, initial: "", revision: view.revision, generation, document: { mime: view.mime, data: view.data } });
           setTree((current) => revealed(current, path));
           remember({ file: path });
           return;
         }
-        if (view.kind !== "file") return;
         const draft = session.current.draft;
-        const kept = unsaved.current.get(path);
+        const kept = discard ? undefined : unsaved.current.get(path) ?? (draft?.file === path ? draft : undefined);
         unsaved.current.delete(path);
-        const restored = kept && kept.revision === view.revision ? kept.content : draft && draft.file === path && draft.revision === view.revision ? draft.content : null;
-        content.current = restored ?? view.content;
-        setDirty(restored !== null && restored !== view.content);
-        setConflict(false);
-        setSelection(null);
-        setOpen((current) => ({ path, initial: content.current, revision: view.revision, generation: (current?.generation ?? 0) + 1 }));
+        const buffer = restoreBuffer(view, kept);
+        switchTab({ path, initial: buffer.initial, revision: buffer.revision, generation }, buffer.dirty);
+        setConflict(buffer.conflict);
         setTree((current) => revealed(current, path));
-        remember({ file: path });
+        remember({ file: path, ...(!buffer.dirty && draft?.file === path ? { draft: undefined } : {}) });
       } catch (error) {
-        notify(messageOf(error));
+        if (request === opening.current) notify(messageOf(error));
+      } finally {
+        if (request === opening.current) pendingTab.current = null;
       }
     },
-    [notify, projectId, remember],
+    [notify, projectId, remember, storage],
   );
 
   const languageServices = useRef<LanguageServices | null>(null);
@@ -310,6 +352,10 @@ export function Workspace(props: ScreenProps & { onFocus: (focus: WorkspaceFocus
       const kept = unsaved.current.get(from);
       if (kept) { unsaved.current.delete(from); unsaved.current.set(path, kept); }
       const current = editing.current;
+      if (pendingTab.current === from) {
+        pendingTab.current = null;
+        opening.current++;
+      }
       if (current.open?.path === from) {
         const next = { ...current.open, path, initial: content.current, revision: moved.revision ?? current.open.revision, generation: current.open.generation + 1 };
         editing.current = { ...current, open: next };
@@ -317,7 +363,8 @@ export function Workspace(props: ScreenProps & { onFocus: (focus: WorkspaceFocus
         setConflict(false);
       }
       setTabs((current) => current.map((tab) => tab === from ? path : tab));
-      remember(renamedFileSession(session.current, from, path));
+      const renamed = renamedFileSession(session.current, from, path);
+      remember({ file: renamed.file, tabs: renamed.tabs, draft: renamed.draft });
       setSelectedPath(path);
       setFileQuery("");
     }
@@ -325,55 +372,61 @@ export function Workspace(props: ScreenProps & { onFocus: (focus: WorkspaceFocus
     await readShownFolders();
   }
 
-  const refreshRun = useCallback(
-    async (runId: string) => {
-      const found = (await service.runs(projectId)).items.find((item) => item.id === runId) ?? null;
+  // Changing the selected run retires its outstanding requests, including a pending More click.
+  const choice = useRef(0);
+  const selectedRun = useRef<{ id: string; pages: SamplePages; refresh: () => Promise<void> } | null>(null);
+  const readSamples = useCallback(async (id: string, pages: SamplePages, more = false) => {
+    await pages.read((cursor) => service.samples(projectId, id, cursor), more);
+    if (selectedRun.current?.pages !== pages) return;
+    setSamples(pages.items);
+    setNextCursor(pages.next);
+    setSelectedOffset((current) => current !== null && pages.items.some((item) => item.offset === current) ? current : pages.items[0]?.offset ?? null);
+  }, [projectId]);
+
+  const selectRun = useCallback((selected: ExperimentRun | null) => {
+    selectedRun.current = null;
+    setRun(selected);
+    setSamples([]);
+    setSelectedOffset(null);
+    setNextCursor(null);
+    setErrorOutput("");
+    if (!selected) return;
+    const { id } = selected;
+    const pages = new SamplePages();
+    const refresh = coalesce(async () => {
+      if (selectedRun.current?.pages !== pages) return;
+      const found = await service.run(projectId, id);
+      if (selectedRun.current?.pages !== pages) return;
       setRun(found);
-      if (!found) return;
-      const page = await service.samples(projectId, runId);
-      setSamples(page.items);
-      setNextCursor(page.next);
-      setSelectedOffset((current) => current ?? page.items[0]?.offset ?? null);
-      setErrorOutput((await service.log(projectId, runId, "stderr")).text);
-    },
-    [projectId],
-  );
-
-  const refreshFindings = useCallback(async () => {
-    setFindings((await service.findings(projectId)).items);
-  }, [projectId]);
-
-  // What the sidebar lists beside the files: the project's questions, models and experiments, kept current with the records.
-  const refreshSidebar = useCallback(async () => {
-    const [questions, models, drafts, versions] = await Promise.all([service.questions(projectId), service.models(projectId), service.experiments(projectId), service.versions(projectId)]);
-    setSidebar({ questions: questions.items, models: models.items, drafts: drafts.items, versions: versions.items });
-  }, [projectId]);
-  useEffect(() => {
-    void refreshSidebar().catch(() => {});
-    return desktop.live.onResearchChange(() => void refreshSidebar().catch(() => {}));
-  }, [refreshSidebar]);
+      const log = service.log(projectId, id, "stderr").then(({ text }) => {
+        if (selectedRun.current?.pages === pages) setErrorOutput(text);
+      });
+      await Promise.all([readSamples(id, pages), log]);
+    });
+    selectedRun.current = { id, pages, refresh };
+    void refresh().catch((error) => {
+      if (selectedRun.current?.pages === pages) notify(messageOf(error));
+    });
+  }, [notify, projectId, readSamples]);
 
   /** Puts the experiment bar on an experiment, with its command and its newest run; null starts a new one on the next run. */
   const chooseExperiment = useCallback(
     async (id: string | null) => {
+      const request = ++choice.current;
       try {
         const drafts = (await service.experiments(projectId)).items;
+        if (choice.current !== request) return;
         const chosen = drafts.find((item) => item.id === id) ?? null;
         setExperiment(chosen);
         setCommand(chosen?.command ?? "");
         remember({ experimentId: chosen?.id });
         const newest = chosen ? (await service.runs(projectId)).items.filter((item) => item.experimentId === chosen.id).at(-1) : undefined;
-        setSelectedOffset(null);
-        if (newest) await refreshRun(newest.id);
-        else {
-          setRun(null);
-          setSamples([]);
-        }
+        if (choice.current === request) selectRun(newest ?? null);
       } catch (error) {
         notify(messageOf(error));
       }
     },
-    [notify, projectId, refreshRun, remember],
+    [notify, projectId, selectRun, remember],
   );
 
   // Another screen may ask for a file to be opened here, or for an experiment to be the one the bar runs.
@@ -389,53 +442,69 @@ export function Workspace(props: ScreenProps & { onFocus: (focus: WorkspaceFocus
   // Reopens what was open: records come from the project, the rest from this device.
   useEffect(() => {
     let live = true;
-    void (async () => {
-      try {
-        const drafts = (await service.experiments(projectId)).items;
-        const chosen = drafts.find((item) => item.id === session.current.experimentId) ?? drafts.at(-1) ?? null;
-        if (!live) return;
-        setExperiment(chosen);
-        setCommand(chosen?.command ?? "");
-        await refreshFindings();
-        const runs = (await service.runs(projectId)).items;
-        const last = runs.find((item) => item.id === session.current.runId) ?? runs.at(-1);
-        if (last && live) await refreshRun(last.id);
-        if (session.current.file && live) await openFile(session.current.file);
-      } catch (error) {
-        if (live) notify(messageOf(error));
-      }
-    })();
+    choice.current = 0;
+    if (session.current.file) void openFile(session.current.file);
+    void service.runs(projectId).then(({ items }) => {
+      if (!live || choice.current !== 0) return;
+      const last = items.find((item) => item.id === session.current.runId) ?? items.at(-1);
+      if (last) selectRun(last);
+    }).catch((error) => {
+      if (live) notify(messageOf(error));
+    });
     return () => {
       live = false;
+      selectedRun.current = null;
+      choice.current++;
     };
     // Only when the workspace opens.
   }, []);
 
-  // Every change to the records says to read a live run again, with a slow poll in case the stream drops.
-  const activeRunId = run && isRunActive(run.status) ? run.id : null;
+  // Reuse the sidebar's first read. Later events must not reset an edited command.
+  const restoredExperiment = useRef(false);
   useEffect(() => {
-    if (!activeRunId) return undefined;
-    const refresh = () => void refreshRun(activeRunId).catch(() => {});
-    const stopListening = desktop.live.onResearchChange(refresh);
-    const timer = window.setInterval(refresh, 2000);
+    if (!lists.experiments || restoredExperiment.current || choice.current !== 0) return;
+    restoredExperiment.current = true;
+    const chosen = lists.experiments.find((item) => item.id === session.current.experimentId) ?? lists.experiments.at(-1) ?? null;
+    setExperiment(chosen);
+    setCommand(chosen?.command ?? "");
+  }, [lists.experiments]);
+
+  // Run events carry status changes. Output files also grow between events.
+  const activeRunId = run && isRunActive(run.status) ? run.id : null;
+  const refreshRun = useCallback((id: string) => {
+    const active = selectedRun.current;
+    if (active?.id === id) void active.refresh().catch(() => {});
+  }, []);
+  useEffect(() => {
+    if (!activeRunId) return;
+    const refresh = () => refreshRun(activeRunId);
+    const stopListening = desktop.live.onResearchChange(refresh, "runs");
+    const stopPolling = pollWithStatus(desktop.live, refresh, panel === PANEL.samples ? 4000 : 15_000);
     return () => {
       stopListening();
-      window.clearInterval(timer);
+      stopPolling();
     };
-  }, [activeRunId, refreshRun]);
+  }, [activeRunId, refreshRun, panel]);
 
   // A turn of the assistant may have changed the open file: follow it, unless there is unsaved text to protect.
   useEffect(() => {
-    if (!open || dirty) return undefined;
-    const { path, revision } = open;
-    return desktop.live.onChange(() => {
-      service
-        .readSource(projectId, path)
-        .then((view) => {
-          if ((view.kind === "file" || view.kind === "document") && view.revision !== revision) void openFile(path);
-        })
-        .catch(() => {});
+    if (!open || dirty || open.readOnly) return undefined;
+    let live = true;
+    const refresh = coalesce(async () => {
+      if (pendingTab.current) return;
+      const request = opening.current;
+      const view = await service.readSource(projectId, open.path);
+      if (!live || writingFile.current || request !== opening.current || !canReload(open, editing.current)) return;
+      if (view.kind !== "directory" && view.revision !== open.revision) await openFile(open.path, view);
     });
+    const check = () => void refresh().catch(() => {});
+    const stop = desktop.live.onChange(check);
+    const stopSource = desktop.live.onResearchChange(check, "source");
+    return () => {
+      live = false;
+      stop();
+      stopSource();
+    };
   }, [dirty, open, openFile, projectId]);
 
   const save = useCallback(
@@ -445,6 +514,9 @@ export function Workspace(props: ScreenProps & { onFocus: (focus: WorkspaceFocus
         notify(t("This notebook is over 8 MB with its outputs, so it would not open again. Clear its outputs, then save."));
         return false;
       }
+      if (writingFile.current || editing.current.open !== open) return false;
+      writingFile.current = true;
+      const writing = content.current;
       setSaving(true);
       try {
         let revision = open.revision;
@@ -452,19 +524,33 @@ export function Workspace(props: ScreenProps & { onFocus: (focus: WorkspaceFocus
           const latest = await service.readSource(projectId, open.path);
           revision = latest.kind === "file" ? latest.revision : null;
         }
-        const writing = content.current;
+        if (!mounted.current || editing.current.open !== open) return false;
         const saved = await service.writeSource(projectId, open.path, writing, revision);
+        if (!mounted.current) return false;
         languageServices.current?.saved(open.path, writing);
-        setOpen((current) => (current ? { ...current, revision: saved.revision } : current));
-        setDirty(false);
+        if (editing.current.open !== open) {
+          const kept = unsaved.current.get(open.path);
+          if (kept && kept.revision === open.revision) {
+            if (kept.content === writing) unsaved.current.delete(open.path);
+            else kept.revision = saved.revision;
+            if (session.current.draft?.file === open.path) remember({ draft: afterWrite(open.path, writing, kept.content, saved.revision, LARGEST_DRAFT).draft });
+          }
+          return false;
+        }
+        const result = afterWrite(open.path, writing, content.current, saved.revision, LARGEST_DRAFT);
+        const updated = { ...open, revision: saved.revision };
+        editing.current = { open: updated, dirty: result.dirty };
+        setOpen(updated);
+        setDirty(result.dirty);
         setConflict(false);
-        remember({ draft: undefined });
-        return true;
+        if (result.dirty || session.current.draft?.file === open.path) remember({ draft: result.draft });
+        return !result.dirty;
       } catch (error) {
-        if (isConflict(error)) setConflict(true);
+        if (isConflict(error) && editing.current.open === open) setConflict(true);
         else notify(messageOf(error));
         return false;
       } finally {
+        writingFile.current = false;
         setSaving(false);
       }
     },
@@ -473,9 +559,10 @@ export function Workspace(props: ScreenProps & { onFocus: (focus: WorkspaceFocus
 
   const handleEdit = useCallback(
     (next: string) => {
+      editing.current.dirty = true;
       content.current = next;
       setDirty(true);
-      if (open) remember({ draft: next.length <= LARGEST_DRAFT ? { file: open.path, content: next, revision: open.revision } : undefined });
+      if (open) remember({ draft: next.length <= LARGEST_DRAFT ? { file: open.path, content: next, revision: open.revision } : undefined }, true);
     },
     [open, remember],
   );
@@ -484,15 +571,23 @@ export function Workspace(props: ScreenProps & { onFocus: (focus: WorkspaceFocus
   async function closeTab(path: string) {
     const active = open?.path === path;
     if ((active ? dirty : unsaved.current.has(path)) && !(await askToConfirm(t("{file} has changes that are not saved. Close it and lose them?", { file: path })))) return;
+    if (pendingTab.current === path) {
+      pendingTab.current = null;
+      opening.current++;
+    }
     unsaved.current.delete(path);
     languageServices.current?.forget(path);
     const next = tabAfterClosing(tabs, path);
     setTabs((current) => current.filter((item) => item !== path));
+    if (session.current.draft?.file === path) remember({ draft: undefined });
     if (!active) return;
+    opening.current++;
+    pendingTab.current = null;
+    editing.current = { open: null, dirty: false };
+    setOpen(null);
     if (next) {
       // Nothing of the closed file is kept: its text was given up above.
       setDirty(false);
-      editing.current = { open: null, dirty: false };
       await openFile(next);
       return;
     }
@@ -500,8 +595,7 @@ export function Workspace(props: ScreenProps & { onFocus: (focus: WorkspaceFocus
     setDirty(false);
     setConflict(false);
     setSelection(null);
-    setOpen(null);
-    remember({ file: undefined, draft: undefined });
+    remember({ file: undefined });
   }
 
   async function startRun() {
@@ -509,6 +603,7 @@ export function Workspace(props: ScreenProps & { onFocus: (focus: WorkspaceFocus
       notify(t("Enter the command that runs this experiment."));
       return;
     }
+    const request = ++choice.current;
     setBusy(true);
     try {
       if (dirty && !(await save())) return;
@@ -521,17 +616,16 @@ export function Workspace(props: ScreenProps & { onFocus: (focus: WorkspaceFocus
       } else if (draft.command !== command || !draft.inputs?.code?.length) {
         draft = await service.updateExperiment(projectId, draft, { command, inputs: { ...draft.inputs, code: draft.inputs?.code?.length ? draft.inputs.code : code } });
       }
+      if (request !== choice.current) return;
       setExperiment(draft);
       remember({ experimentId: draft.id });
       const version = await service.freeze(projectId, draft.id);
+      if (request !== choice.current) return;
       const started = await service.startRun(projectId, version.id, crypto.randomUUID());
-      void refreshSidebar().catch(() => {});
+      if (request !== choice.current) return;
       remember({ runId: started.id });
-      setSelectedOffset(null);
-      setRun(started);
-      setSamples([]);
+      selectRun(started);
       setPanel(PANEL.run);
-      await refreshRun(started.id);
     } catch (error) {
       notify(messageOf(error));
     } finally {
@@ -542,11 +636,10 @@ export function Workspace(props: ScreenProps & { onFocus: (focus: WorkspaceFocus
 
 
   async function moreSamples() {
-    if (!run || nextCursor === null) return;
+    const active = selectedRun.current;
+    if (!active || active.id !== run?.id || nextCursor === null) return;
     try {
-      const page = await service.samples(projectId, run.id, nextCursor);
-      setSamples((current) => [...current, ...page.items]);
-      setNextCursor(page.next);
+      await readSamples(active.id, active.pages, true);
     } catch (error) {
       notify(messageOf(error));
     }
@@ -557,7 +650,7 @@ export function Workspace(props: ScreenProps & { onFocus: (focus: WorkspaceFocus
     try {
       await service.addFinding(projectId, findingText.trim(), findingKind, run ? [run.id] : []);
       setFindingText("");
-      await refreshFindings();
+      await refresh("findings");
     } catch (error) {
       notify(messageOf(error));
     }
@@ -622,6 +715,14 @@ export function Workspace(props: ScreenProps & { onFocus: (focus: WorkspaceFocus
       })}
     </div>
   );
+  const searchBox = useRef<HTMLInputElement>(null);
+  /** Both entry points create files in the selected folder. */
+  function newFile() {
+    const selected = rows.find((row) => row.entry.path === selectedPath)?.entry;
+    const folder = selected?.kind === "directory" ? selected.path : parentOf(selectedPath ?? open?.path ?? "");
+    setFileAction({ kind: "create", path: folder === "." ? "" : `${folder}/` });
+  }
+
   const files = (
     <nav className="flex min-h-0 flex-1 flex-col gap-px overflow-auto bg-panel px-2 py-2.5 [&>*]:shrink-0" aria-label={t("Project")} data-tour="workspace-files">
       {sidebar.questions.length ? (
@@ -653,15 +754,11 @@ export function Workspace(props: ScreenProps & { onFocus: (focus: WorkspaceFocus
         <div className="mb-0.5 flex items-center justify-between gap-1 px-1.5 text-[11px] font-semibold text-muted-foreground">
           <span>{t("Files")}</span>
           <div className="flex items-center gap-1">
-            <Button variant="ghost" size="small" className="h-6 px-1.5" title={t("New file")} aria-label={t("New file")} disabled={saving} onClick={() => {
-              const selected = rows.find((row) => row.entry.path === selectedPath)?.entry;
-              const folder = selected?.kind === "directory" ? selected.path : parentOf(selectedPath ?? open?.path ?? "");
-              setFileAction({ kind: "create", path: folder === "." ? "" : `${folder}/` });
-            }}>＋</Button>
+            <Button variant="ghost" size="small" className="h-6 px-1.5" title={t("New file")} aria-label={t("New file")} disabled={saving} onClick={newFile}>＋</Button>
             <Button variant="ghost" size="small" className="h-6 px-1.5" title={t("Rename file")} aria-label={t("Rename file")} disabled={saving || !selectedPath || rows.some((row) => row.entry.path === selectedPath && row.entry.kind === "directory")} onClick={() => { if (selectedPath) beginRename(selectedPath); }}>✎</Button>
           </div>
         </div>
-        <Input className="h-7 text-xs" value={fileQuery} placeholder={t("Find a file")} aria-label={t("Find a file")} onChange={(event) => setFileQuery(event.target.value)} />
+        <Input ref={searchBox} className="h-7 text-xs" value={fileQuery} placeholder={t("Find a file")} aria-label={t("Find a file")} onChange={(event) => setFileQuery(event.target.value)} />
         {foundFiles ? (
           foundFiles.length ? (
             <div className="flex flex-col gap-px" role="list" aria-label={t("Files found")}>
@@ -702,7 +799,7 @@ export function Workspace(props: ScreenProps & { onFocus: (focus: WorkspaceFocus
           freezes and runs it), which wraps under the tabs when the pane is narrow. */}
       <div className="flex flex-none flex-wrap items-center gap-x-3 gap-y-1.5 border-b border-border px-2 py-1.5">
         <Tabs label={t("Results")} tabs={PANELS} current={panel} onChoose={setPanel} />
-        <div className="ml-auto flex min-w-0 flex-[1_1_300px] items-center justify-end gap-1.5" role="group" aria-label={t("Run an experiment")}>
+        <div className="ml-auto flex min-w-0 flex-[1_1_390px] items-center justify-end gap-1.5" role="group" aria-label={t("Run an experiment")}>
           <Choice
             ariaLabel={t("Experiment")}
             className="w-auto min-w-0 flex-[0_1_auto]"
@@ -725,7 +822,7 @@ export function Workspace(props: ScreenProps & { onFocus: (focus: WorkspaceFocus
             <>
               <label className="flex h-7 min-w-[100px] flex-1 items-center gap-1.5 rounded-md border border-input bg-background px-2 focus-within:ring-2 focus-within:ring-ring/40">
                 <span aria-hidden="true" className="font-mono text-xs text-muted-foreground select-none">$</span>
-                <input className="h-full min-w-0 flex-1 border-0 bg-transparent font-mono text-xs text-foreground outline-none placeholder:text-muted-foreground" aria-label={t("Command that runs the experiment")} data-tour="workspace-command" placeholder="python probe.py" title={command} value={command} spellCheck={false} onChange={(event) => setCommand(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && !busy) void startRun(); }} />
+                <input className="h-full min-w-0 flex-1 border-0 bg-transparent font-mono text-xs text-foreground outline-none placeholder:text-muted-foreground" aria-label={t("Command that runs the experiment")} data-tour="workspace-command" placeholder="python probe.py" title={command} value={command} spellCheck={false} onChange={(event) => { restoredExperiment.current = true; setCommand(event.target.value); }} onKeyDown={(event) => { if (event.key === "Enter" && !busy && !event.nativeEvent.isComposing && event.keyCode !== 229) void startRun(); }} />
               </label>
               <Button size="small" className="flex-none" data-tour="workspace-run" disabled={busy} title={t("Freezes the code and settings as a version (the last one, when nothing changed) and runs it once.")} onClick={() => void startRun()}>
                 <span aria-hidden="true">▶</span> {busy ? t("Starting…") : t("Freeze and run")}
@@ -755,7 +852,7 @@ export function Workspace(props: ScreenProps & { onFocus: (focus: WorkspaceFocus
         ) : null}
         {panel === PANEL.findings ? (
           <WorkspaceFindingsPanel
-            findings={findings}
+            findings={lists.findings ?? []}
             findingText={findingText}
             findingKind={findingKind}
             onTextChange={setFindingText}
@@ -792,7 +889,7 @@ export function Workspace(props: ScreenProps & { onFocus: (focus: WorkspaceFocus
               const changed = current ? dirty : unsaved.current.has(path);
               return (
                 <div key={path} className={classes("group flex max-w-[200px] min-w-0 flex-none items-center border-r border-border text-xs", current ? "bg-background text-foreground" : "text-muted-foreground hover:bg-muted/60 hover:text-foreground")}>
-                  <button type="button" role="tab" aria-selected={current} title={isLibraryPath(path) ? path.slice(LIBRARY_PREFIX.length) : path} className="flex min-w-0 cursor-pointer items-center gap-1.5 self-stretch border-0 bg-transparent py-1 pr-1 pl-2.5 font-mono text-inherit" onClick={() => (current ? undefined : void openFile(path))}>
+                  <button type="button" role="tab" aria-selected={current} title={isLibraryPath(path) ? path.slice(LIBRARY_PREFIX.length) : path} className="flex min-w-0 cursor-pointer items-center gap-1.5 self-stretch border-0 bg-transparent py-1 pr-1 pl-2.5 font-mono text-inherit" onClick={() => void openFile(path)}>
                     <span className="truncate">{path.split("/").pop()}</span>
                     {isLibraryPath(path) ? <span className="flex-none text-[10px] text-muted-foreground">{t("read-only")}</span> : null}
                     {changed ? <span className="size-1.5 flex-none rounded-full bg-wait" aria-label={t("Not saved")} /> : null}
@@ -830,7 +927,7 @@ export function Workspace(props: ScreenProps & { onFocus: (focus: WorkspaceFocus
         {conflict && open ? (
           <Notice tone="wait" role="alert" className="flex flex-wrap items-center gap-2.5 rounded-none border-x-0 whitespace-normal">
             {t("This file changed since you opened it.")}
-            <Button variant="ghost" size="small" className="text-info" onClick={() => void openFile(open.path)}>
+            <Button variant="ghost" size="small" className="text-info" onClick={() => void openFile(open.path, undefined, true)}>
               {t("Reload theirs")}
             </Button>
             <Button variant="ghost" size="small" className="text-info" onClick={() => void save(true)}>
@@ -874,7 +971,14 @@ export function Workspace(props: ScreenProps & { onFocus: (focus: WorkspaceFocus
               onSelection={setSelection}
             />
           ) : (
-            <div className="m-auto p-6 text-muted-foreground">{t("Open a file to write it yourself.")}</div>
+            <div className="m-auto flex min-h-0 flex-col items-center gap-3 overflow-y-auto p-5 text-center">
+              <h2 className="study-heading">{t("Workspace")}</h2>
+              <p className="text-muted-foreground">{t("Open a file to write it yourself.")}</p>
+              <div className="flex flex-wrap justify-center gap-2">
+                <Button onClick={newFile} disabled={saving}>{t("New file")}</Button>
+                <Button variant="outline" onClick={() => searchBox.current?.focus()}>{t("Find a file")}</Button>
+              </div>
+            </div>
           )}
           </div>
         </Split>

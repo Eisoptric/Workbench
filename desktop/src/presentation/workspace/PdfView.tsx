@@ -9,8 +9,15 @@ const ZOOMS = [0.5, 0.75, 1, 1.25, 1.5, 2];
  * A PDF drawn page by page onto canvases by pdf.js, in its own worker. No frame and no plugin: the interface's policy
  * stays as strict as it is, and nothing in the file runs.
  */
-export function PdfView(props: { path: string; bytes: Uint8Array }) {
+export function PdfView(props: { path: string; bytes: Uint8Array; page?: number; onLocate?: (page: number, y: number) => void }) {
   const pages = useRef<HTMLDivElement>(null);
+  const target = useRef(props.page);
+  target.current = props.page;
+  const locate = useRef(props.onLocate);
+  locate.current = props.onLocate;
+  useEffect(() => {
+    if (props.page) pages.current?.children[props.page - 1]?.scrollIntoView({block:"nearest"});
+  }, [props.page]);
   const [zoom, setZoom] = useState(2);
   const [count, setCount] = useState<number | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
@@ -19,20 +26,24 @@ export function PdfView(props: { path: string; bytes: Uint8Array }) {
     let live = true;
     const holder = pages.current;
     if (!holder) return undefined;
+    let dispose: (() => void) | undefined;
     holder.replaceChildren();
     setProblem(null);
+    setCount(null);
     void (async () => {
       try {
         const pdfjs = await import("pdfjs-dist");
         const worker = await import("pdfjs-dist/build/pdf.worker.min.mjs?url");
         pdfjs.GlobalWorkerOptions.workerSrc = worker.default;
         // A copy, since the worker takes the buffer it is given.
+        if (!live) return;
         const loading = pdfjs.getDocument({ data: props.bytes.slice(), enableXfa: false });
+        dispose = () => { void loading.destroy(); };
         const document = await loading.promise;
         if (!live) return;
         setCount(document.numPages);
         // The pane less its padding and a scroll bar, so a page at 100% never scrolls sideways.
-        const width = holder.clientWidth - 52;
+        const width = Math.max(100,holder.clientWidth - 52);
         for (let number = 1; number <= document.numPages && live; number += 1) {
           const page = await document.getPage(number);
           const natural = page.getViewport({ scale: 1 });
@@ -45,16 +56,21 @@ export function PdfView(props: { path: string; bytes: Uint8Array }) {
           canvas.style.height = `${Math.floor(viewport.height)}px`;
           canvas.className = "mx-auto mb-4 block bg-white shadow-sm";
           canvas.setAttribute("aria-label", t("Page {page} of {count}", { page: number, count: document.numPages }));
+          if (!live) return;
+          canvas.onclick = (event) => locate.current?.(number,event.offsetY / canvas.clientHeight * natural.height);
           holder.append(canvas);
+          if (target.current === number) canvas.scrollIntoView({block:"nearest"});
           await page.render({ canvas, viewport, transform: ratio === 1 ? undefined : [ratio, 0, 0, ratio, 0, 0] }).promise;
         }
         await loading.destroy();
+        dispose = undefined;
       } catch (error) {
         if (live) setProblem(error instanceof Error ? error.message : String(error));
       }
     })();
     return () => {
       live = false;
+      dispose?.();
     };
   }, [props.bytes, zoom]);
 

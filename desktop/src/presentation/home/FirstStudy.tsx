@@ -23,14 +23,17 @@ export function FirstStudy(props: { progress: StudyProgress; go: (screen: Screen
   };
 
   return (
-    <Card className="mt-3 gap-2 border-0 bg-panel px-4 py-3.5" role="region" aria-label={t("Your first study")}>
+    <Card className="mt-5 gap-2 bg-panel px-4 py-3.5" role="region" aria-label={t("Your first study")}>
       <div className="flex items-baseline gap-2">
-        <h2 className="text-sm font-semibold">{t("Your first study")}</h2>
-        <span className="text-xs text-muted-foreground">{t("{done} of {count} done", { done, count: steps.length })}</span>
+        <h2 className="study-heading">{t("Your first study")}</h2>
+        <span className="font-mono text-xs text-muted-foreground">{t("{done} of {count} done", { done, count: steps.length })}</span>
         <span className="flex-1" />
         <Button variant="ghost" size="small" className="text-muted-foreground" onClick={props.onHide}>
           {t("Hide")}
         </Button>
+      </div>
+      <div className="mb-1 flex gap-1" aria-hidden="true">
+        {steps.map((step) => <span key={step.id} className={classes("h-0.5 flex-1", step.done ? "bg-good" : step.id === next.id ? "bg-primary" : "bg-border")} />)}
       </div>
       {offersComparison(props.progress) ? (
         // The quickest way to something worth reading: two evaluations already at hand, compared sample by sample. The
@@ -46,9 +49,9 @@ export function FirstStudy(props: { progress: StudyProgress; go: (screen: Screen
         {steps.map((step, index) => {
           const current = step.id === next.id;
           return (
-            <li key={step.id} className={classes("flex flex-col gap-1 rounded-md px-2 py-1.5", current && "bg-muted")} aria-current={current ? "step" : undefined}>
+            <li key={step.id} className={classes("flex flex-col gap-1 rounded-md px-2 py-1.5", current && "bg-background ring-1 ring-border")} aria-current={current ? "step" : undefined}>
               <div className="flex items-center gap-2 text-sm">
-                <span aria-hidden="true" className={classes("grid size-5 flex-none place-items-center rounded-full border text-[11px]", step.done ? "border-transparent bg-primary text-primary-foreground" : "border-border text-muted-foreground")}>
+                <span aria-hidden="true" className={classes("grid size-5 flex-none place-items-center rounded-full border text-[11px]", step.done ? "border-transparent bg-good/10 text-good" : current ? "border-transparent bg-primary text-primary-foreground" : "border-border text-muted-foreground")}>
                   {step.done ? "✓" : index + 1}
                 </span>
                 <span className={classes(step.done && "text-muted-foreground line-through decoration-muted-foreground/60")}>{step.title}</span>

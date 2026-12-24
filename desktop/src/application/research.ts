@@ -1,3 +1,4 @@
+import type { Citation, Entry } from "../domain/studio.js";
 import type {
   AcrossRow,
   WorkerPairing,
@@ -34,7 +35,7 @@ import type { RuntimeClient } from "../infrastructure/runtime-client.js";
 import type { ResearchImportRequest, ResearchImportPreview, TrainingMetricsPage } from "../domain/research.js";
 import type { PairedComparison, PairedComparisonRequest } from "../domain/research.js";
 import type { CounterexampleSet } from "../domain/research.js";
-import type { RemoteTarget, RunEvidence } from "../domain/research.js";
+import type { RemoteTarget, RentedMachine, RunEvidence } from "../domain/research.js";
 import type { InspectionSession, ResearchArtifact, ArtifactContent } from "../domain/research.js";
 import type { ResearchBundleExport, ResearchBundlePreview } from "../domain/research.js";
 import type { LanguageSession, ServerLanguage } from "../domain/language-server.js";
@@ -51,6 +52,27 @@ export class ResearchService {
 
   private route(project: string): string {
     return `/projects/${encodeURIComponent(project)}/research`;
+  }
+
+  /** Saved studio documents travel as inert data in the research bundle. */
+  entries(project: string): Promise<RecordList<Entry>> {
+    return this.runtime.request(`${this.route(project)}/studio`);
+  }
+
+  addEntry(project: string, kind: Entry["kind"], title: string, content: string): Promise<Entry> {
+    return this.send(`${this.route(project)}/studio`, "POST", { kind, title, content });
+  }
+
+  editEntry(project: string, entry: Entry, title: string, content: string): Promise<Entry> {
+    return this.send(`${this.route(project)}/studio/${encodeURIComponent(entry.id)}`, "PATCH", { title, content, expectedRevision: entry.revision });
+  }
+
+  literature(project: string, query: string, exact = false,source="crossref"): Promise<{ items: Citation[];atom?:string }> {
+    return this.send(`${this.route(project)}/literature/search`, "POST", { query, exact,source });
+  }
+
+  studyUsage(): Promise<{ runId: string; costUsd: number | null }[]> {
+    return this.runtime.request("/usage");
   }
 
   /** Start an installed language server in this project's runtime-owned session. */
@@ -108,8 +130,13 @@ export class ResearchService {
   }
 
   /** Exports the project's research evidence and static reports, listing uncopied dependencies explicitly. */
-  exportBundle(project: string, path?: string): Promise<ResearchBundleExport> {
-    return this.send(`${this.route(project)}/bundles/export`, "POST", path ? { path } : {});
+  exportBundle(project: string, path?: string, includeLocks=false): Promise<ResearchBundleExport> {
+    return this.send(`${this.route(project)}/bundles/export`, "POST", {path,includeLocks});
+  }
+
+  /** With no confirmation this only lists recoverable files. */
+  rebuild(project:string,versionId:string,confirm?:string):Promise<{command:string;files:{path:string;sha256:string}[];missing:string[];token:string;experimentId?:string}>{
+    return this.send(`${this.route(project)}/bundles/rebuild`,"POST",{versionId,confirm});
   }
 
   previewBundle(project: string, path: string): Promise<ResearchBundlePreview> {
@@ -168,8 +195,28 @@ export class ResearchService {
     return this.send(`${this.route(project)}/remote/install`, "POST");
   }
 
+  /** Whether a GPUtw key is saved; the runtime never hands the key back. */
+  computeSettings(): Promise<{ provider: "gputw"; configured: boolean }> {
+    return this.runtime.request("/compute/gputw");
+  }
+
+  /** Saves the GPUtw key the person pasted, or removes it with an empty one. */
+  setComputeKey(key: string): Promise<{ provider: "gputw"; configured: boolean }> {
+    return this.send("/compute/gputw", "PUT", { key });
+  }
+
+  /** The machines the app rented on GPUtw for the project, with their state there. */
+  rentedMachines(project: string): Promise<{ configured: boolean; machines: RentedMachine[] }> {
+    return this.runtime.request(`${this.route(project)}/compute`);
+  }
+
+  /** Stops a machine the app rented, which ends its billing. */
+  stopRentedMachine(project: string, instance: string): Promise<{ instanceId: string; state: string }> {
+    return this.send(`${this.route(project)}/compute/${encodeURIComponent(instance)}/stop`, "POST");
+  }
+
   /** Records a launch intent; the remote worker persists independently of the desktop and runtime. */
-  startRemote(project: string, request: { versionId: string; clientId: string; timeoutSeconds: number; resumeFrom?: string }): Promise<ExperimentRun> {
+  startRemote(project: string, request: { versionId: string; clientId: string; timeoutSeconds: number; slurm?:import("./queue.js").Allocation; resumeFrom?: string }): Promise<ExperimentRun> {
     return this.send(`${this.route(project)}/remote/runs`, "POST", request);
   }
 
@@ -199,7 +246,7 @@ export class ResearchService {
     return this.runtime.request(`${this.route(project)}/experiments`);
   }
 
-  createExperiment(project: string, fields: Pick<ExperimentDraft, "title" | "command" | "inputs">): Promise<ExperimentDraft> {
+  createExperiment(project: string, fields: Omit<ExperimentDraft, "id" | "revision" | "createdAt" | "updatedAt" | "imported">): Promise<ExperimentDraft> {
     return this.send(`${this.route(project)}/experiments`, "POST", fields);
   }
 
@@ -239,6 +286,11 @@ export class ResearchService {
     return this.send(`${this.route(project)}/runs/${run}/resume`, "POST", { clientId });
   }
 
+  /** A live update needs just the run being watched, even in a project with thousands of runs. */
+  run(project: string, run: string): Promise<ExperimentRun> {
+    return this.runtime.request(`${this.route(project)}/runs/${run}`);
+  }
+
   runs(project: string): Promise<RecordList<ExperimentRun>> {
     return this.runtime.request(`${this.route(project)}/runs`);
   }
@@ -261,6 +313,11 @@ export class ResearchService {
 
   addFinding(project: string, text: string, kind: FindingKind, runIds: string[], inspectionIds?: string[]): Promise<Finding> {
     return this.send(`${this.route(project)}/findings`, "POST", { text, kind, runIds, ...(inspectionIds ? { inspectionIds } : {}) });
+  }
+
+  /** Record the user's decision against the seal they inspected. */
+  reviewAnalysis(project: string, run: ExperimentRun, reviewer: string, text: string): Promise<Finding> {
+    return this.send(`${this.route(project)}/findings`, "POST", {runIds:[run.id],analysisReview:true,expectedSeal:run.samplesSha256,reviewer,text});
   }
 
   questions(project: string): Promise<RecordList<Question>> {
@@ -324,8 +381,12 @@ export class ResearchService {
     return this.send(`${this.route(project)}/runs/${run}/labels`, "POST", { ...sample, label });
   }
 
-  addCounterexample(project: string, run: string, sampleId: string, note: string): Promise<unknown> {
-    return this.send(`${this.route(project)}/counterexamples`, "POST", { runId: run, sampleId, note });
+  counterexamples(project:string):Promise<RecordList<{id:string;runId:string;sampleId:string;note:string;quality?:string;direction?:string}>>{
+    return this.runtime.request(`${this.route(project)}/counterexamples`);
+  }
+
+  addCounterexample(project: string, run: string, sampleId: string, note: string, quality="unassessed",direction="against"): Promise<unknown> {
+    return this.send(`${this.route(project)}/counterexamples`, "POST", { runId: run, sampleId, note, quality,direction });
   }
 
   policy(project: string): Promise<ResearchPolicy> {

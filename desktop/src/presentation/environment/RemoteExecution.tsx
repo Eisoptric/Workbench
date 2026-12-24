@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { desktop } from "../../application/desktop.js";
 import { t } from "../../domain/i18n.js";
-import type { FrozenVersion, RemoteTarget, WorkerPairing } from "../../domain/research.js";
+import type { FrozenVersion, RemoteTarget, RentedMachine, WorkerPairing } from "../../domain/research.js";
 import { Button } from "../ui/base/Button.js";
 import { Choice, Field } from "../ui/base/Field.js";
 import { Input } from "../ui/base/Input.js";
@@ -53,11 +53,11 @@ export function RemoteTargetEditor(props: { projectId: string; notify: (text: st
     finally { setBusy(""); }
   }
   const installable = pairing && (pairing.state === "missing" || pairing.state === "wrong_version" || pairing.state === "broken") && pairing.source;
-  return <section className="my-4 rounded-lg border border-border p-3">
-    <h2 className="mb-2 text-sm font-semibold">{t("Remote execution over SSH")}</h2>
+  return <details className="remote-settings mt-5 rounded-lg border border-border p-3">
+    <summary className="cursor-pointer text-sm font-semibold text-primary">{t("Remote execution over SSH")}{value?.target?.host ? <code className="ml-2 text-xs">{value.target.host}</code> : null}</summary>
     <p className="mb-2 text-xs text-muted-foreground">{t("Name a Linux or macOS host you can already sign in to with ssh, and the project's folder there; the code and data must already be in it. Connecting finds the app's worker on the host and can install it. SSH uses your existing configuration and known_hosts; the app stores no keys or passwords.")}</p>
     <div className="flex flex-wrap gap-2">
-      <Field label={t("SSH host or user@host")} className="min-w-48 flex-1"><Input value={target.host} placeholder="gpu-box" onChange={(event) => change("host", event.target.value)} /></Field>
+      <Field label={t("SSH host, user@host or ssh://user@host:port")} className="min-w-48 flex-1"><Input value={target.host} placeholder="gpu-box" onChange={(event) => change("host", event.target.value)} /></Field>
       <Field label={t("Existing remote project directory")} className="min-w-48 flex-1"><Input value={target.workdir} placeholder="/home/me/research" onChange={(event) => change("workdir", event.target.value)} /></Field>
     </div>
     <details className="mt-2 text-xs">
@@ -72,7 +72,56 @@ export function RemoteTargetEditor(props: { projectId: string; notify: (text: st
       <p className="m-0 mt-1 text-xs">{pairing.source === "this computer" ? t("It is this computer's own the app program, sent over ssh.") : t("It is downloaded from this version's GitHub release, checked against the hash built into this app, and sent over ssh only if it matches.")} {t("It goes into your home folder, needs no administrator rights, and is hashed again on the host.")}</p>
       <div className="mt-2 flex gap-2"><Button onClick={() => void install()}>{t("Install")}</Button><Button variant="outline" onClick={() => setConfirming(false)}>{t("Cancel")}</Button></div>
     </Notice> : null}
-  </section>;
+  </details>;
+}
+
+/** A rented machine's state and cost, in words. */
+function machineText(machine: RentedMachine): string {
+  const price = machine.hourlyRate != null ? t("{price} an hour", { price: String(machine.hourlyRate) }) : t("price not given");
+  const state = machine.state === "rented" ? (machine.status ?? t("rented")) : machine.state === "stopped" ? t("stopped") : t("deleted");
+  return t("{state} · {price} · stops itself {hours} h after it was rented", { state, price, hours: String(machine.autoStopHours) });
+}
+
+/**
+ * The person's GPUtw key, which lets the assistant rent GPU machines for the project, and the machines it rented. The
+ * key goes to the runtime once and never comes back; every rental waits for the person's approval in the chat, and
+ * every machine stops itself when its timer ends. A machine can be stopped here at any time.
+ */
+export function RentedMachines(props: { projectId: string; notify: (text: string) => void }) {
+  const { value, refresh } = useRecords(() => desktop.research.rentedMachines(props.projectId), props.notify);
+  const [key, setKey] = useState("");
+  const [busy, setBusy] = useState("");
+  async function save(text: string) {
+    setBusy("key");
+    try { await desktop.research.setComputeKey(text); setKey(""); await refresh(); }
+    catch (error) { props.notify(messageOf(error)); }
+    finally { setBusy(""); }
+  }
+  async function stop(machine: RentedMachine) {
+    setBusy(machine.instanceId);
+    try { await desktop.research.stopRentedMachine(props.projectId, machine.instanceId); await refresh(); }
+    catch (error) { props.notify(messageOf(error)); }
+    finally { setBusy(""); }
+  }
+  const machines = value?.machines ?? [];
+  const running = machines.filter((machine) => machine.state === "rented");
+  return <details className="mt-3 rounded-lg border border-border p-3" open={running.length > 0}>
+    <summary className="cursor-pointer text-sm font-semibold text-primary">{t("GPU machines on GPUtw")}{running.length ? <span className="ml-2 text-xs text-wait">{t("{count} running", { count: String(running.length) })}</span> : null}</summary>
+    <p className="mb-2 text-xs text-muted-foreground">{t("With your GPUtw API key the assistant can rent a GPU machine for a run, connect it as this project's remote host and stop it afterwards. Each rental is billed by the hour and waits for your approval in the chat, in every mode; each machine stops itself after at most a day. The key stays in the app and is sent only to GPUtw. Add your SSH key in the GPUtw dashboard yourself.")}</p>
+    {value?.configured
+      ? <div className="flex flex-wrap items-center gap-2 text-xs"><span className="text-good">{t("A GPUtw key is saved.")}</span><Button variant="outline" disabled={busy !== ""} onClick={() => void save("")}>{t("Remove key")}</Button></div>
+      : <div className="flex flex-wrap items-end gap-2">
+          <Field label={t("GPUtw API key")} className="min-w-48 flex-1"><Input type="password" autoComplete="off" value={key} placeholder="gputw_live_…" onChange={(event) => setKey(event.target.value)} /></Field>
+          <Button disabled={busy !== "" || !key.trim()} onClick={() => void save(key)}>{t("Save key")}</Button>
+        </div>}
+    {machines.length ? <ul className="mt-3 flex flex-col gap-1.5 p-0 text-xs">
+      {machines.slice().reverse().map((machine) => <li key={machine.instanceId} className="flex flex-wrap items-center gap-2 list-none">
+        <code>{machine.name || machine.instanceId}</code>
+        <span className="text-muted-foreground">{machineText(machine)}</span>
+        {machine.state === "rented" ? <Button variant="outline" disabled={busy !== ""} onClick={() => void stop(machine)}>{busy === machine.instanceId ? t("Stopping…") : t("Stop")}</Button> : null}
+      </li>)}
+    </ul> : null}
+  </details>;
 }
 
 /** Starts an explicit version remotely; the command itself owns loading any supplied resume checkpoint. */

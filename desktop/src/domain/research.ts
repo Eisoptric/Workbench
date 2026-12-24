@@ -10,6 +10,7 @@ export interface ResearchRecord {
 
 /** An experiment's draft. It keeps changing; running it freezes a version. */
 export interface ExperimentDraft extends ResearchRecord {
+  parentVersionId?:string; cwd?:string;
   /** Made by importing results from a file: the app ran nothing of it. */
   imported?: boolean;
   kind?: "evaluation" | "training";
@@ -80,6 +81,7 @@ export interface ModelBinding {
 export type FindingKind = "observation" | "ai_suggestion" | "conclusion";
 
 export interface Finding extends ResearchRecord {
+  analysisReview?: import("./audit.js").AnalysisReview;
   text: string;
   kind: FindingKind;
   /** "assistant" when the assistant wrote it; the person's own have none. */
@@ -116,6 +118,12 @@ export interface ResearchBundlePreview { sha256: string; files: number; activeRu
 export interface ResearchBundleExport { path: string; markdownPath: string; htmlPath: string; files: number; external: unknown[]; unavailable: unknown[]; sha256: string; note: string }
 
 export interface FrozenVersion extends ResearchRecord {
+  rebuiltFrom?:string;
+  declaredInputs?: ExperimentDraft["inputs"]; seeds?:ExperimentDraft["seeds"]; cwd?:string; parentVersionId?:string;
+  questionId?:string; hypothesisId?:string;
+  inputs?: { role: string; path: string; sha256: string }[];
+  sandbox?: SandboxSettings;
+  envNames?: string[];
   archived?: boolean;
   imported?: boolean;
   command?: string;
@@ -130,6 +138,10 @@ export interface FrozenVersion extends ResearchRecord {
 export type RunStatus = "starting" | "running" | "paused" | "stopping" | "stopped" | "completed" | "failed" | "interrupted" | "protocol_error";
 
 export interface ExperimentRun extends ResearchRecord {
+  slurmJobId?:string;
+  threadId?:string;
+  samplesSha256?: string;
+  analysisCheck?: import("./audit.js").AnalysisCheck;
   archived?: boolean;
   remote?: RemoteTarget;
   remoteConnection?: "connecting" | "connected" | "disconnected" | "unresponsive" | "archived";
@@ -184,7 +196,7 @@ export interface RunEvidence {
     cwd: string;
     commit: string | null;
     seeds: unknown[] | null;
-    inputs?: { code?: string[]; data?: string[]; scorer?: string[]; environment?: string[] } | null;
+    inputs?: { code?: string[]; data?: string[]; scorer?: string[]; environment?: string[] } | EvidenceInput[] | null;
     models?: { modelId: string; role: ModelRole; source: string; weightsRevision: string | null; floating: boolean; revisionKind?: "commit" | "hash" | "name" | "none" }[] | null;
     resumeFrom?: string | null;
   };
@@ -217,7 +229,21 @@ export interface RunEvidence {
 }
 
 /** An SSH target names a machine and existing working tree, never keys or passwords. */
-export interface RemoteTarget { host: string; workdir: string; program: string }
+export interface RemoteTarget { host: string; workdir: string; program: string; provisioned?: { provider: "gputw"; instanceId: string } }
+
+/** A GPU machine the app rented on GPUtw for a project, as the project's ledger keeps it. */
+export interface RentedMachine {
+  instanceId: string;
+  name?: string | null;
+  hourlyRate?: number | null;
+  gpuCount?: number | null;
+  autoStopHours: number;
+  createdAt: string;
+  state: "rented" | "stopped" | "deleted";
+  /** GPUtw's own state, for a machine not ended: DEPLOYING, RUNNING, STOPPED… */
+  status?: string;
+  endedAt?: string;
+}
 
 /** What connecting to the SSH host found of this app's worker there, and whether it can be installed from here. */
 export interface WorkerPairing {
@@ -366,6 +392,7 @@ export interface ModelNode extends ResearchRecord {
 
 /** How an experiment measures: what two runs must share to be compared. */
 export interface EvaluationSpec {
+  analysis?: import("./audit.js").AnalysisPlan;
   dataset?: string;
   split?: string;
   sampleSet?: string;
@@ -394,6 +421,7 @@ export interface AcrossRow {
 }
 
 export interface RunLabels {
+  runId: string;
   labels: Record<string, { sampleId: string; trial: number; modelId?: string | null; label: string; note?: string; by?: SetBy; agreesWithScorer?: boolean | null }>;
   agreement: { labeled: number; compared: number; agreed: number };
   /** The raters who labelled apart from the adjudicated labels, and how many samples each did. */
@@ -425,8 +453,8 @@ export function lockedPathOf(event: ResearchEvent): string | null {
 
 export type ResearchEvent =
   | { kind: "refused"; path: string; tool: string; reason: string; runId: string; at: string }
-  | { kind: "integrity_changed"; paths: string[]; afterTool: string; runId: string; at: string }
-  | { kind: "assisted"; path: string; tool: string; policyRevision: number; runId: string; at: string };
+  | { kind: "integrity_changed"; differences?:unknown[]; paths: string[]; afterTool: string; runId: string; at: string }
+  | { kind: "assisted"; recordRevision?:number; changeSha256?:string; path: string; tool: string; policyRevision: number; runId: string; at: string };
 
 /** The evaluation fields two versions share: stated in the spec, and neither different nor missing. */
 export function heldFixed(spec: EvaluationSpec | null | undefined, comparison: Comparison): { field: string; value: string }[] {
@@ -524,7 +552,7 @@ export function runHasResults(status: RunStatus): boolean {
 
 /** A score for showing: enough digits to tell runs apart. */
 export function scoreText(value: number | null | undefined): string {
-  return value === null || value === undefined ? t("No score") : Number(value.toFixed(3)).toString();
+  return value === null || value === undefined ? t("No score") : Number(Math.abs(value)<0.1?value.toPrecision(4):value.toFixed(3)).toString();
 }
 
 /**

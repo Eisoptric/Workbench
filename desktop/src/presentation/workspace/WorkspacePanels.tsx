@@ -1,3 +1,4 @@
+import { useCallback } from "react";
 import { type Finding, type FindingKind, type FrozenVersion, type ExperimentRun, type SampleItem, byAssistant, runStatusLabel, sampleIdParts, sampleText, scoreText } from "../../domain/research";
 import { shortcut, t } from "../../domain/i18n";
 import { Button } from "../ui/base/Button.js";
@@ -66,6 +67,8 @@ export function WorkspaceSamplesPanel(props: {
   onMore: () => void;
 }) {
   const { run, samples, selected, selectedOffset, nextCursor, onSelect, onMore } = props;
+  // Only a new selection should move the viewport. A refresh must not jump back to the selected row.
+  const reveal = useCallback((element: HTMLButtonElement | null) => element?.scrollIntoView({ block: "nearest" }), []);
   return (
     <div className="flex h-full min-h-0">
       <div
@@ -93,7 +96,7 @@ export function WorkspaceSamplesPanel(props: {
               aria-selected={chosen}
               tabIndex={-1}
               key={item.offset}
-              ref={chosen ? (element) => element?.scrollIntoView({ block: "nearest" }) : undefined}
+              ref={chosen ? reveal : undefined}
               className={classes(SAMPLE_ENTRY, chosen ? "bg-muted text-foreground before:bg-primary" : "text-muted-foreground hover:bg-muted/60 hover:text-foreground")}
               title={item.sample?.sampleId}
               onClick={() => onSelect(item.offset)}

@@ -415,3 +415,16 @@ function shortUrl(url: string): string {
     return url;
   }
 }
+
+/** Group only adjacent successful calls within a turn. Never hide a pending action or failure. */
+export function groupedSteps(steps:RunStep[]){
+  const groups:RunStep[][]=[];
+  for(const step of steps){
+    const group=groups.at(-1);
+    const last=group?.at(-1);
+    if(group && last?.kind==="action" && step.kind==="action" && step.action.toolId===last.action.toolId &&
+      step.action.toolId!=="delegate" && step.action.status===last.action.status && ["completed","succeeded","success","called","ok"].includes(step.action.status)) group.push(step);
+    else groups.push([step]);
+  }
+  return groups;
+}

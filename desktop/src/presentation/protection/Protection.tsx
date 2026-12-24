@@ -43,10 +43,11 @@ export function Protection(props: ScreenProps) {
             <span>
               {event.kind === "refused" ? t("Refused: {reason}", { reason: event.reason }) : null}
               {event.kind === "integrity_changed" ? t("Changed, by someone or something: {paths} (noticed after {tool})", { paths: event.paths.join(", "), tool: event.afterTool }) : null}
-              {event.kind === "assisted" ? t("You accepted a change to {path}", { path: event.path }) : null}
+              {event.kind === "integrity_changed" && event.differences && <details><summary>{t("Before and after · bytes and modification time")}</summary><pre className="whitespace-pre-wrap">{JSON.stringify(event.differences,null,2)}</pre></details>}
+              {event.kind === "assisted" ? event.recordRevision ? <span className="wrap-anywhere">{event.tool} · {event.path} · r{event.recordRevision} · {event.changeSha256}</span> : t("You accepted a change to {path}", { path: event.path }) : null}
             </span>
             {locked && !released.includes(locked) ? (
-              <Button variant="outline" title={t("The current version keeps its results. The next run freezes a new version with the changed file.")} onClick={() => void release(locked)}>
+              <Button variant="outline" className="h-auto min-h-8 max-w-full whitespace-normal wrap-anywhere" title={t("The current version keeps its results. The next run freezes a new version with the changed file.")} onClick={() => void release(locked)}>
                 {t("Let it change {path} for the next version", { path: locked })}
               </Button>
             ) : null}

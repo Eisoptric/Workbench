@@ -147,10 +147,10 @@ function TwoPrompts(props: { projectId: string; run: InspectionSource; models: M
   }
 
   return (
-    <section className="mt-3 flex flex-col gap-3 rounded-lg bg-card p-4">
-      <h2 className="mt-0! text-sm font-semibold">{t("Where does the answer come from?")}</h2>
+    <section className="mt-4 flex flex-col gap-3 rounded-lg border border-border bg-card p-4">
+      <h2 className="mt-0! study-heading">{t("Where does the answer come from?")}</h2>
       <div className="text-xs text-muted-foreground">{t("The corrupted prompt runs with one layer and position restored from the clean prompt at a time. Both need the same number of tokens, so change a word for a word.")}</div>
-      <div className="grid grid-cols-[repeat(auto-fit,minmax(260px,1fr))] gap-3">
+      <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,260px),1fr))] gap-3">
         <Field label={t("Clean prompt")}><Textarea value={clean} placeholder="When Mary and John went to the store, John gave a drink to" onChange={(event) => setClean(event.target.value)} /></Field>
         <Field label={t("Corrupted prompt")}><Textarea value={corrupted} placeholder="When Mary and John went to the store, Mary gave a drink to" onChange={(event) => setCorrupted(event.target.value)} /></Field>
       </div>
@@ -223,8 +223,8 @@ function TwoModels(props: { projectId: string; run: InspectionSource; models: Mo
   }
 
   return (
-    <section className="mt-3 flex flex-col gap-3 rounded-lg bg-card p-4">
-      <h2 className="mt-0! text-sm font-semibold">{t("Where do two models part?")}</h2>
+    <section className="mt-4 flex flex-col gap-3 rounded-lg border border-border bg-card p-4">
+      <h2 className="mt-0! study-heading">{t("Where do two models part?")}</h2>
       <Field label={t("Prompt")}><Textarea value={input} placeholder="When Mary and John went to the store, John gave a drink to" onChange={(event) => setInput(event.target.value)} /></Field>
       <div className="flex flex-wrap items-end gap-3">
         <ModelChoice label={t("Model")} models={props.models} value={modelId} onChange={setModelId} />
@@ -298,8 +298,8 @@ function Features(props: { projectId: string; run: InspectionSource; models: Mod
   }
 
   return (
-    <section className="mt-3 flex flex-col gap-3 rounded-lg bg-card p-4">
-      <h2 className="mt-0! text-sm font-semibold">{t("What does a sparse autoencoder find at this layer?")}</h2>
+    <section className="mt-4 flex flex-col gap-3 rounded-lg border border-border bg-card p-4">
+      <h2 className="mt-0! study-heading">{t("What does a sparse autoencoder find at this layer?")}</h2>
       <div className="text-xs text-muted-foreground">{t("The SAE must have been made for this model's residual stream. Layer counts as in a patch: layer 7 is the stream leaving block 7, which SAELens calls blocks.8.hook_resid_pre or blocks.7.hook_resid_post.")}</div>
       <Field label={t("Prompt")}><Textarea value={prompt} placeholder="When Mary and John went to the store, John gave a drink to" onChange={(event) => setPrompt(event.target.value)} /></Field>
       <div className="flex flex-wrap items-end gap-3">

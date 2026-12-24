@@ -1,129 +1,134 @@
 /* The app's colors, type and sizes, in light and dark. Every screen's style uses these names. */
 :root {
-  --bg: #f1f0ec;
-  --stage: rgba(255, 255, 255, 0.3);
-  --panel: rgba(250, 249, 245, 0.55);
-  --fg: #1f1e1c;
-  --muted: #6f6d67;
-  --subtle: #a3a19a;
-  --line: rgba(31, 30, 28, 0.1);
-  --line-strong: rgba(31, 30, 28, 0.17);
-  --card: rgba(255, 255, 255, 0.85);
+  --bg: #faf9f5;
+  --stage: #faf9f5;
+  --panel: #f0eee6;
+  --fg: #1f1a14;
+  --muted: #5e5d59;
+  --subtle: #87867f;
+  --line: #e3e0d6;
+  --line-strong: #c2c0b6;
+  --card: #ffffff;
   --elevated: #ffffff;
-  --hover: rgba(31, 30, 28, 0.06);
-  --input: rgba(255, 255, 255, 0.6);
-  --code-bg: rgba(31, 30, 28, 0.05);
-  --accent: #1f1e1c;
-  --on-accent: #ffffff;
-  --ok: #15803d;
+  --hover: rgba(31, 30, 29, 0.05);
+  --input: #ffffff;
+  --code-bg: #f0eee6;
+  --accent: #23407a;
+  --on-accent: #faf9f5;
+  --ok: #2f6b4f;
   --ok-bg: rgba(21, 128, 61, 0.1);
-  --wait: #b45309;
+  --wait: #86601a;
   --wait-bg: rgba(180, 83, 9, 0.12);
-  --off: #b91c1c;
+  --off: #a8321f;
   --off-bg: rgba(185, 28, 28, 0.1);
-  --shadow-sm: 0 1px 2px rgba(24, 24, 27, 0.05);
-  --shadow-md: 0 8px 24px rgba(24, 24, 27, 0.07);
-  --focus: rgba(31, 30, 28, 0.12);
-  --blue: #2563eb;
-  --blue-hover: #1d4ed8;
-  --on-blue: #ffffff;
+  --shadow-sm: 0 1px 2px rgba(31, 30, 29, 0.05);
+  --shadow-md: 0 8px 24px rgba(31, 30, 29, 0.08);
+  --focus: rgba(35, 64, 122, 0.18);
+  --blue: #23407a;
+  --blue-hover: #1a3263;
+  --on-blue: #faf9f5;
   --violet: #7c3aed;
   --violet-bg: rgba(124, 58, 237, 0.1);
-  --blue-bg: rgba(37, 99, 235, 0.1);
+  --blue-bg: rgba(35, 64, 122, 0.08);
   --nav-width: 226px;
   --inspector-width: 420px;
-  --term-bg: #ffffff;
-  --term-fg: #1f2328;
+  --term-bg: #faf9f5;
+  --term-fg: #1f1a14;
   --term-cmd: #1f2328;
-  --term-prompt: #0969da;
+  --term-prompt: #23407a;
   --term-stdout: #24292f;
   --term-stderr: #cf222e;
   --term-exit-bg: rgba(207, 34, 46, 0.1);
   --term-running: #9a6700;
-  --term-caret: #0969da;
-  --term-selection: rgba(9, 105, 218, 0.2);
+  --term-caret: #3a5ea8;
+  --term-selection: rgba(35, 64, 122, 0.18);
   /*
    * Color says what something is, never how it should feel: states, what the assistant wrote, kinds of data in a chart or
    * a list, and code. Everything else is neutral.
    */
-  --series-1: #2f6fdc;
-  --series-2: #0e8f80;
+  --series-1: #3a5ea8;
+  --series-2: #2f6b4f;
   --series-3: #7c3aed;
-  --series-4: #c9730a;
-  --series-5: #cf3d82;
-  --series-6: #6f6d67;
+  --series-4: #9c7a2e;
+  --series-5: #a8321f;
+  --series-6: #5e5d59;
   --code-keyword: #7c3aed;
-  --code-string: #15803d;
+  --code-string: #006e64;
   --code-number: #b45309;
-  --code-function: #1d63c9;
+  --code-function: #23407a;
   --code-type: #b83280;
   /* Floats over the page, and blurs what is behind it. */
-  --glass: rgba(255, 255, 255, 0.76);
-  /* The soft light behind the translucent surfaces, which is what makes them read as frosted. */
-  --backdrop: radial-gradient(1100px 700px at 12% -10%, rgba(255, 255, 255, 0.95), transparent 70%), radial-gradient(900px 700px at 100% 110%, rgba(31, 30, 28, 0.05), transparent 70%);
+  --glass: rgba(250, 249, 245, 0.92);
   /* The row of where you are, in the rail. */
-  --selected: rgba(31, 30, 28, 0.1);
+  --selected: #e7e9ee;
+  --gilt: #9c7a2e;
+  /* A faint wash in the brand's lapis and gilt over the work area, and a warm gray down the rail, behind everything else. */
+  --stage-wash: radial-gradient(1100px 520px at 100% -8%, rgba(35, 64, 122, 0.06), transparent 62%), radial-gradient(900px 480px at -10% 110%, rgba(201, 166, 90, 0.12), transparent 60%);
+  --rail-wash: linear-gradient(180deg, #f3f1ea 0%, #ece9e0 100%);
   color-scheme: light;
 }
 
 :root[data-theme="dark"] {
-  --bg: #191919;
-  --stage: transparent;
-  --panel: #272625;
-  --fg: #eeeeee;
-  --muted: #9c9c9c;
-  --subtle: #6e6e6e;
-  --line: #303030;
-  --line-strong: #3d3d3d;
-  --card: rgba(255, 255, 255, 0.04);
-  --elevated: #2a2a2a;
+  --bg: #262624;
+  --stage: #262624;
+  --panel: #1f1e1d;
+  --fg: #eee6d6;
+  --muted: #a6a39a;
+  --subtle: #8a877f;
+  --line: #3a3936;
+  --line-strong: #55534e;
+  --card: #30302e;
+  --elevated: #353432;
   /* A light veil, as the light theme's is a dark one, so a highlight shows on whatever it is drawn over. As a solid
      color it was the same as --elevated, and a highlighted row in a dialog or a menu looked like any other. */
-  --hover: rgba(255, 255, 255, 0.075);
-  --input: #202020;
-  --code-bg: #141414;
-  --accent: #eeeeee;
-  --on-accent: #191919;
-  --ok: #4ade80;
+  --hover: rgba(255, 255, 255, 0.06);
+  --input: #1f1e1d;
+  --code-bg: #1f1e1d;
+  --accent: #8fa8e0;
+  --on-accent: #1f1a14;
+  --ok: #6fbf8f;
   --ok-bg: rgba(74, 222, 128, 0.12);
-  --wait: #fbbf24;
+  --wait: #d4a95a;
   --wait-bg: rgba(251, 191, 36, 0.14);
-  --off: #f87171;
+  --off: #e07a62;
   --off-bg: rgba(248, 113, 113, 0.14);
   --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.35);
   --shadow-md: 0 12px 32px rgba(0, 0, 0, 0.45);
-  --focus: rgba(244, 243, 239, 0.14);
-  --blue: #4d8ae6;
-  --blue-hover: #2f6fdc;
-  --on-blue: #f3f7ff;
+  --focus: rgba(143, 168, 224, 0.24);
+  --blue: #8fa8e0;
+  --blue-hover: #a9bde8;
+  --on-blue: #1f1a14;
   --violet: #a78bfa;
   --violet-bg: rgba(167, 139, 250, 0.14);
-  --blue-bg: rgba(96, 165, 250, 0.14);
-  --term-bg: #0d1117;
-  --term-fg: #f0f6fc;
+  --blue-bg: rgba(143, 168, 224, 0.14);
+  --term-bg: #1f1e1d;
+  --term-fg: #eee6d6;
   --term-cmd: #f0f6fc;
-  --term-prompt: #58a6ff;
+  --term-prompt: #8fa8e0;
   --term-stdout: #c9d1d9;
   --term-stderr: #f85149;
   --term-exit-bg: rgba(248, 81, 73, 0.14);
   --term-running: #d29922;
-  --term-caret: #58a6ff;
-  --term-selection: rgba(88, 166, 255, 0.25);
-  --series-1: #6ea3f7;
-  --series-2: #4cc7b5;
+  --term-caret: #8fa8e0;
+  --term-selection: rgba(143, 168, 224, 0.25);
+  --series-1: #8fa8e0;
+  --series-2: #6fbf8f;
   --series-3: #b294fb;
-  --series-4: #eda84e;
-  --series-5: #f283b4;
-  --series-6: #a3a29c;
+  --series-4: #c9a65a;
+  --series-5: #e07a62;
+  --series-6: #a6a39a;
   --code-keyword: #b9a1fb;
-  --code-string: #7ed39a;
+  --code-string: #4eb9ad;
   --code-number: #e9b872;
-  --code-function: #7fb0f5;
+  --code-function: #8fa8e0;
   --code-type: #ef9dc2;
-  --glass: rgba(42, 42, 42, 0.78);
-  --backdrop: radial-gradient(1100px 700px at 12% -10%, rgba(255, 255, 255, 0.07), transparent 70%), radial-gradient(900px 700px at 100% 110%, rgba(255, 255, 255, 0.035), transparent 70%);
+  --glass: rgba(48, 48, 46, 0.92);
   /* The row of where you are, in the rail. */
-  --selected: #474645;
+  --selected: #2e3138;
+  --gilt: #c9a65a;
+  /* A faint wash in the brand's lapis and gilt over the work area, and a warm gray down the rail, behind everything else. */
+  --stage-wash: radial-gradient(1100px 520px at 100% -8%, rgba(143, 168, 224, 0.08), transparent 62%), radial-gradient(900px 480px at -10% 110%, rgba(201, 166, 90, 0.05), transparent 60%);
+  --rail-wash: linear-gradient(180deg, #232322 0%, #1c1b1a 100%);
   color-scheme: dark;
 }
 
@@ -135,13 +140,15 @@
 
 :root {
   --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif;
-  --font-mono: "SF Mono", "JetBrains Mono", Menlo, Monaco, Consolas, monospace;
+  --font-title: "Cormorant Garamond Variable", "Noto Serif TC Variable", Georgia, serif;
+  --font-reading: "EB Garamond Variable", "Noto Serif TC Variable", Georgia, serif;
+  --font-mono: "IBM Plex Mono", "SF Mono", "JetBrains Mono", Menlo, Monaco, Consolas, monospace;
   --text-small: 12px;
   --text-body: 13px;
   --text-title: 18px;
-  --rail-width: 148px;
-  --bar-height: 44px;
-  --radius: 8px;
+  --rail-width: 172px;
+  --bar-height: 48px;
+  --radius: 6px;
   /* Room for the macOS window buttons, and for those the Windows bridge draws. */
   --traffic-space: 0px;
   --window-buttons: var(--workbench-window-buttons, 0px);
@@ -166,7 +173,7 @@ body,
 
 body {
   margin: 0;
-  background: var(--backdrop), var(--bg);
+  background: var(--bg);
   color: var(--fg);
   font: var(--text-body) / 1.5 var(--font-sans);
   -webkit-font-smoothing: antialiased;

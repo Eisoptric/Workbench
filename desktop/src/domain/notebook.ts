@@ -460,3 +460,35 @@ export function outputView(output: unknown): OutputView {
       return { kind: "note", text: t("An output the app does not understand ({type}). It is kept in the file.", { type: String(output.output_type) }) };
   }
 }
+
+/** A visible, opt-in cell. Avoid repr of arbitrary objects or sending notebook values to a model. */
+export const variableCell = `# Workbench variable overview
+def _wb_overview():
+    import sys
+    for name, obj in list(globals().items()):
+        if name.startswith("_") or name in ("In", "Out", "get_ipython", "exit", "quit"): continue
+        print(name, type(obj).__name__, sys.getsizeof(obj), "shallow bytes")
+        if type(obj).__name__ == "DataFrame" and type(obj).__module__.startswith("pandas."):
+            print(obj.shape, "missing:", obj.isna().sum().head(20).to_dict())
+            print(obj.iloc[:5,:10].to_string()[:4000])
+_wb_overview()
+del _wb_overview`;
+
+/** Build a reviewable plain Python program from source cells only. It is never executed by conversion. */
+export function notebookProgram(text:string){
+ const read=parseNotebook(text);
+ if(!("notebook" in read)||notebookLanguage(read.notebook)!=="python")throw Error(t("Select a saved Python notebook"));
+ const cells=runnableCells(read.notebook).filter(c=>c.code!==variableCell);
+ if(!cells.length||cells.some(c=>/^\s*[%!]/m.test(c.code)))throw Error(t("Convert notebook magics and shell cells to plain Python first"));
+ const lines=cells.map((c,i)=>"# Cell "+(i+1)+"\n"+c.code).join("\n\n");
+ return lines+`
+
+# Emit a scored sample only after all cells succeeded.
+import os as _wb_os, json as _wb_json, math as _wb_math
+_wb_values = globals().get("workbench_scores")
+if not isinstance(_wb_values, dict) or not _wb_values or not all(isinstance(k,str) and type(v) in (int,float) and _wb_math.isfinite(v) for k,v in _wb_values.items()):
+    raise ValueError("Set workbench_scores to a nonempty dictionary of finite numeric scores")
+with open(_wb_os.environ["WORKBENCH_RUN_SAMPLES"],"a",encoding="utf-8") as _wb_file:
+    print(_wb_json.dumps(dict(schemaVersion=1,sampleId="notebook",input="all cells",output="completed",scores=_wb_values,error=None),allow_nan=False),file=_wb_file)
+`;
+}

@@ -19,7 +19,7 @@ const service = desktop.research;
 /** Small quiet text. */
 const MUTED = "text-xs text-muted-foreground";
 /** A heading inside the page or the details, and a fact in the details with its value. */
-const SECTION = "mt-5! mb-2 text-sm font-semibold";
+const SECTION = "mt-5! mb-2! study-heading";
 const DETAIL_TITLE = "mt-2! mb-0.5 text-sm font-semibold";
 const DETAIL_ROW = "flex flex-wrap justify-between gap-x-3 gap-y-0.5 text-sm wrap-anywhere";
 /** A row of fields and the buttons that go with them. */
@@ -27,7 +27,7 @@ const FORM = "flex flex-wrap items-end gap-2";
 /** What a Reference model or Parent choice holds while none is chosen, since a choice cannot hold an empty string. */
 const NONE = "__none";
 /** The tree's columns: the model, its score and its status. */
-const TREE_ROW = "grid grid-cols-[minmax(0,1fr)_76px_minmax(96px,150px)] items-center gap-3 px-3";
+const TREE_ROW = "grid grid-cols-[minmax(0,1fr)_min(16%,76px)_min(32%,150px)] items-center gap-3 px-3";
 
 /** What a model's newest run found, and how much of it a person has looked at. */
 interface Latest {
@@ -253,7 +253,7 @@ export function Lineage(props: ScreenProps) {
                 const score = firstScore(value?.latest[model.id]);
                 const compared = value?.compared[model.id];
                 return (
-                  <button type="button" key={model.id} aria-pressed={model.id === current?.id} className={classes(TREE_ROW, "min-h-[34px] w-full border-0 border-b border-border text-left text-foreground last:border-b-0 hover:bg-muted", model.id === current?.id && "bg-muted ")} title={nameOf(model)} onClick={() => setSelected(model.id)}>
+                  <button type="button" key={model.id} aria-pressed={model.id === current?.id} className={classes(TREE_ROW, "min-h-10 w-full border-0 border-b border-border text-left text-foreground last:border-b-0 hover:bg-muted", model.id === current?.id && "bg-(--selected) text-primary")} title={nameOf(model)} onClick={() => setSelected(model.id)}>
                     <span className="flex min-w-0 items-center gap-1.5" style={{ paddingLeft: `${Math.min(depth, 6) * 18}px` }}>
                       {/* The corner joining a model to the one above it, or straight on from it when the line is itself a branch. */}
                       {depth ? <span className={classes("-mt-[9px] h-3.5 w-2.5 flex-none rounded-bl-[3px] border-b border-l border-input", !branch && "mt-0 h-[34px] rounded-bl-none border-b-0")} aria-hidden="true" /> : null}

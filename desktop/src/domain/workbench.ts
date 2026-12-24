@@ -11,7 +11,7 @@ type Words = (text: string, params?: TextParams) => string;
 const english: Words = (text, params) => text.replace(/\{(\w+)\}/g, (whole, name: string) => (params && Object.hasOwn(params, name) ? String(params[name]) : whole));
 
 /** The screens of the workbench. */
-export const SCREENS = ["Home", "Workspace", "Lineage", "Experiments", "Samples", "Data", "Inspect", "Tasks", "Protection", "Environment"] as const;
+export const SCREENS = ["Home", "Workspace", "Lineage", "Experiments", "Samples", "Data", "Inspect", "Tasks", "Protection", "Environment", "Studio"] as const;
 export type Screen = (typeof SCREENS)[number];
 
 /** Each screen's name as shown; the screen itself is known by its English id. */
@@ -27,6 +27,7 @@ export function screenLabels(t: Words = english): Record<Screen, string> {
     Tasks: t("Tasks"),
     Protection: t("Protection"),
     Environment: t("Environment"),
+    Studio: t("Studio"),
   };
 }
 
@@ -136,6 +137,13 @@ export function tourSteps(t: Words = english): TourStep[] {
       screen: "Environment",
       title: t("Environment: the Python it runs in"),
       text: t("Name the Python your experiments run with, or have the app make one in the project. Ask it for its version, packages and devices, install kits of packages, and freeze the lock files with each version, so a changed environment is a new version rather than a surprise."),
+    },
+    {
+      id: "studio",
+      target: "rail-Studio",
+      screen: "Studio",
+      title: t("Studio: from question to report"),
+      text: t("Plan a study, follow assistant turns, check citations and open the evidence behind reports. Figures, paper builds, comparisons and remote monitoring share the same project records."),
     },
     {
       id: "start",

@@ -1,3 +1,4 @@
+import {inputCounts} from "../../domain/study-scope.js";
 import { useEffect, useState } from "react";
 import { desktop } from "../../application/desktop.js";
 import { t } from "../../domain/i18n.js";
@@ -115,14 +116,9 @@ function configText(config: Record<string, unknown> | null | undefined): string 
 }
 
 /** How many files a version names in each role, in a line. */
-function inputsText(inputs: { code?: string[]; data?: string[]; scorer?: string[]; environment?: string[] } | null | undefined): string {
-  const counts = [
-    [inputs?.code?.length ?? 0, t("code")],
-    [inputs?.data?.length ?? 0, t("data")],
-    [inputs?.scorer?.length ?? 0, t("scorer")],
-    [inputs?.environment?.length ?? 0, t("environment")],
-  ] as const;
-  const named = counts.filter(([count]) => count > 0).map(([count, role]) => `${count} ${role}`);
+function inputsText(inputs:unknown): string {
+  const roles=[t("code"),t("data"),t("scorer"),t("environment")];
+  const named=inputCounts(inputs).flatMap((count,i)=>count?[count+" "+roles[i]]:[]);
   return named.length ? named.join(", ") : t("none declared");
 }
 

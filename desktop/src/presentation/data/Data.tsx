@@ -20,8 +20,8 @@ type View = (typeof VIEWS)[number];
 const VIEW_LABELS: Record<View, string> = { Rows: t("Rows"), Profile: t("Profile"), Reads: t("Reads") };
 /** What a column holds, in a word. */
 const KIND_LABELS: Record<string, string> = { number: t("number"), text: t("text"), other: t("other"), mixed: t("mixed"), empty: t("empty") };
-const SECTION = "mt-3 flex flex-col gap-3 rounded-lg bg-card p-4";
-const TITLE = "mt-0! text-sm font-semibold";
+const SECTION = "mt-4 flex min-w-0 flex-col gap-3 rounded-lg border border-border bg-card p-4";
+const TITLE = "mt-0! study-heading";
 const MUTED = "text-xs text-muted-foreground";
 const LEAD = t("What your experiments read: which files, as frozen and as they are now, who used them, and what is in them.");
 
@@ -42,7 +42,9 @@ function Problem(props: { message: string; file?: DataFile; go: ScreenProps["go"
 }
 
 /** The input data: every file an experiment named, then one file's rows and columns, and what two files share. */
+import {useStudy} from "../shell/StudyContext.js";
 export function Data(props: ScreenProps) {
+  const {scope}=useStudy();
   const projectId = props.project.id;
   const { value } = useRecords(
     async () => {
@@ -55,7 +57,15 @@ export function Data(props: ScreenProps) {
     props.notify,
   );
   const [chosen, setChosen] = useState<string | null>(null);
-  const files = value?.list?.items ?? [];
+  const files = (value?.list?.items ?? []).flatMap(item=>{
+    if(!scope.questionId)return [item];
+    const runs=item.runs.filter(r=>scope.runIds.has(r.id));
+    const experiments=item.experiments.filter(d=>scope.experimentIds.has(d.id));
+    const frozenBy=item.frozenBy.filter(v=>scope.versionIds.has(v.versionId));
+    if(!runs.length&&!experiments.length&&!frozenBy.length)return [];
+    const frozen=frozenBy.at(-1)??null;
+    return [{...item,runs,experiments,frozenBy,frozen,changed:frozen?.versionId===item.frozen?.versionId?item.changed:null,testReads:runs.filter(r=>r.testRead).length}];
+  });
   const file = files.find((item) => item.path === chosen) ?? null;
 
   if (!value) {
@@ -75,7 +85,7 @@ export function Data(props: ScreenProps) {
   if (!files.length) {
     return (
       <Page title={t("Data")} lead={LEAD}>
-        <Empty title={t("No data inputs yet")}>{t("Name a file under an experiment's data inputs, and it is listed here with who used it. Files you never name are not known here.")}</Empty>
+        <Empty title={t("No data inputs yet")} action={<Button variant="outline" onClick={() => props.go("Experiments")}>{t("Experiments")}</Button>}>{t("Name a file under an experiment's data inputs, and it is listed here with who used it. Files you never name are not known here.")}</Empty>
       </Page>
     );
   }
@@ -95,7 +105,7 @@ export function Data(props: ScreenProps) {
               return (
                 <tr key={item.path} className={open ? "bg-(--selected)" : undefined}>
                   <td>
-                    <button type="button" className="cursor-pointer appearance-none border-0 bg-transparent p-0 text-left font-mono text-foreground underline-offset-2 hover:underline" aria-pressed={open} onClick={() => setChosen(open ? null : item.path)}>{item.path}</button>
+                    <button type="button" className="cursor-pointer appearance-none border-0 bg-transparent p-0 text-left font-mono text-primary underline-offset-2 hover:underline" aria-pressed={open} onClick={() => setChosen(open ? null : item.path)}>{item.path}</button>
                   </td>
                   <td className="whitespace-nowrap">{bytesText(item.size)}</td>
                   <td><Badge tone={state.tone} title={item.problem ?? undefined}>{state.label}</Badge></td>
@@ -197,7 +207,7 @@ function RowsView(props: { projectId: string; file: DataFile; split: string; onS
             {items.map((item, index) => (
               <tr key={item.offset}>
                 <td>
-                  <button type="button" className="cursor-pointer appearance-none border-0 bg-transparent p-0 text-muted-foreground underline-offset-2 hover:underline" aria-pressed={open === index} aria-label={t("Show row {row} whole", { row: index + 1 })} onClick={() => setOpen(open === index ? null : index)}>{index + 1}</button>
+                  <button type="button" className="cursor-pointer appearance-none border-0 bg-transparent p-0 text-muted-foreground text-primary underline-offset-2 hover:underline" aria-pressed={open === index} aria-label={t("Show row {row} whole", { row: index + 1 })} onClick={() => setOpen(open === index ? null : index)}>{index + 1}</button>
                 </td>
                 {item.problem ? (
                   <td colSpan={Math.max(columns.length, 1)} className="text-muted-foreground"><Badge tone="wait">{t("Left out")}</Badge> {item.problem}</td>

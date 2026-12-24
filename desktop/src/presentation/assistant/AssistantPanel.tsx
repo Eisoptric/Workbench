@@ -1,3 +1,5 @@
+import {onModelsChanged} from "../../application/model-changes.js";
+import {useStudy} from "../shell/StudyContext.js";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { onAskAssistant } from "../../application/assistant-requests.js";
 import { desktop } from "../../application/desktop.js";
@@ -61,6 +63,7 @@ const CHAT_SELECT = "h-6 w-auto max-w-[130px] border-transparent bg-transparent 
 
 /** The assistant beside the work. What it may do follows the mode chosen here, for this chat, and it says so. */
 export function AssistantPanel(props: ScreenProps & { screen: Screen; focus: WorkspaceFocus | null; onOpenSettings: () => void }) {
+  const {scope,destination}=useStudy();
   const { project, screen, focus, notify } = props;
   const [agent, setAgent] = useState<Agent | null>(null);
   const [models, setModels] = useState<Model[]>([]);
@@ -71,6 +74,7 @@ export function AssistantPanel(props: ScreenProps & { screen: Screen; focus: Wor
   const [renaming, setRenaming] = useState<{ id: string; title: string } | null>(null);
   const [mode, setMode] = useState<ChatMode>("manual");
   const [ready, setReady] = useState(false);
+  const [sending, setSending] = useState(false);
   const [text, setText] = useState("");
   // A sample or error output goes along only when asked: what is sent to a model should be a choice. In review, the sample
   // under review is the point.
@@ -92,7 +96,7 @@ export function AssistantPanel(props: ScreenProps & { screen: Screen; focus: Wor
   useEffect(
     () =>
       onAskAssistant((prompt) => {
-        setText(prompt);
+        setText(current=>current.trim()?current+"\n\n"+prompt:prompt);
         window.requestAnimationFrame(() => box.current?.focus());
       }),
     [],
@@ -193,6 +197,7 @@ export function AssistantPanel(props: ScreenProps & { screen: Screen; focus: Wor
   }
 
   useEffect(() => void load(), [load]);
+  useEffect(()=>onModelsChanged(()=>void load()),[load]);
   useEffect(() => {
     if (!picking) return undefined;
     let stale = false;
@@ -226,6 +231,7 @@ export function AssistantPanel(props: ScreenProps & { screen: Screen; focus: Wor
   /** The message with what is attached, in a block the conversation keeps out of sight. */
   async function withContext(typed: string): Promise<string> {
     let input = typed;
+    if(scope.questionId)input+=hiddenContext("selected research question",JSON.stringify({questionId:scope.questionId,view:destination,experimentIds:[...scope.experimentIds].slice(-12),runIds:[...scope.runIds].slice(-12)}));
     const files = [...(attached("file") && focus?.file ? [focus.file] : []), ...extraFiles];
     if (files.length) {
       const items: ContextItem[] = files.map((path) => ({ kind: "file", path, label: path }));
@@ -240,7 +246,8 @@ export function AssistantPanel(props: ScreenProps & { screen: Screen; focus: Wor
   }
 
   async function ask(typed: string, also?: string) {
-    if (!typed.trim() || conversation.busy || !agent) return;
+    if (!typed.trim() || sending || conversation.busy || !agent) return;
+    setSending(true);
     try {
       // A new chat is made now, named by this message and set to the mode chosen for it.
       let into: string | undefined;
@@ -252,9 +259,13 @@ export function AssistantPanel(props: ScreenProps & { screen: Screen; focus: Wor
         rememberChat(project.id, chat.id);
         into = chat.id;
       }
-      if (await conversation.send((await withContext(typed.trim())) + (also ?? ""), assistantRunMode(mode), into)) setText("");
+      if (await conversation.send((await withContext(typed.trim())) + (also ?? ""), assistantRunMode(mode), into)) {
+        setText((draft) => draft === typed ? "" : draft);
+      }
     } catch (error) {
       notify(messageOf(error));
+    } finally {
+      setSending(false);
     }
   }
 
@@ -268,6 +279,8 @@ export function AssistantPanel(props: ScreenProps & { screen: Screen; focus: Wor
       setMode(chatModeOf(await desktop.catalog.setChatMode(threadId, next)));
     } catch (error) {
       notify(messageOf(error));
+    } finally {
+      setSending(false);
     }
   }
 
@@ -326,6 +339,7 @@ export function AssistantPanel(props: ScreenProps & { screen: Screen; focus: Wor
           <Choice ariaLabel={t("How much the assistant may do in this chat")} triggerClassName={MODE_SELECT} value={mode} options={CHAT_MODES.map((item) => ({ value: item.id, label: item.label, hint: item.hint }))} onChange={(next) => void chooseMode(next as ChatMode)} />
         </div>
       </div>
+      {scope.questionId&&<div className="study-caption" title={scope.questions[0]?.title}>{t("Active research question")} · {scope.questions[0]?.title}</div>}
       <InstructionsNotice projectId={props.project.id} onError={props.notify} />
 
       {listing ? (
@@ -377,10 +391,11 @@ export function AssistantPanel(props: ScreenProps & { screen: Screen; focus: Wor
         {ready && !conversation.runs.length ? <p className="m-auto max-w-[220px] text-center text-xs text-muted-foreground">{t("Ask about your work, or how to do something in the app.")}</p> : null}
       </div>
 
-      <div className="flex flex-none flex-col gap-1.5 border-t border-border px-3 py-2.5">
-        <div className="flex flex-none gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+      <div className="flex max-h-[60%] flex-none flex-col gap-2 overflow-y-auto border-t border-border px-3 py-3">
+        <div className="flex max-h-28 flex-none flex-wrap gap-1.5 overflow-y-auto">
+          {focus?.selection&&<Button variant="outline" size="small" onClick={()=>setText(old=>(old.trim()?old+"\n\n":"")+t("Check the selected code and propose a reproducible experiment."))}>{t("Review selection")}</Button>}
           {[...(!focus || mode !== "manual" ? [] : reviewing ? REVIEW_REQUESTS : MANUAL_REQUESTS), ...helpRequests(t)].map((request) => (
-            <Button variant="outline" size="small" key={request.label} className="h-[26px] flex-none rounded-full px-2.5 text-[11.5px]" disabled={conversation.busy} onClick={() => void ask(request.prompt, request.label === t("Explain the error") && focus?.errorOutput && !attached("error") ? errorContext(focus.errorOutput) : undefined)}>
+            <Button variant="outline" size="small" key={request.label} className="h-auto min-h-[26px] max-w-full flex-none rounded-md whitespace-normal px-2.5 text-[11.5px]" disabled={sending || conversation.busy} onClick={() => void ask(request.prompt, request.label === t("Explain the error") && focus?.errorOutput && !attached("error") ? errorContext(focus.errorOutput) : undefined)}>
               {request.label}
             </Button>
           ))}
@@ -437,7 +452,7 @@ export function AssistantPanel(props: ScreenProps & { screen: Screen; focus: Wor
             placeholder={t("Message the assistant")}
             onChange={(event) => setText(event.target.value)}
             onKeyDown={(event) => {
-              if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+              if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) {
                 event.preventDefault();
                 void ask(text);
               }
@@ -456,7 +471,7 @@ export function AssistantPanel(props: ScreenProps & { screen: Screen; focus: Wor
                 {t("Stop")}
               </Button>
             ) : (
-              <Button disabled={!text.trim()} onClick={() => void ask(text)}>
+              <Button disabled={sending || !text.trim()} onClick={() => void ask(text)}>
                 {t("Send")}
               </Button>
             )}

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { commandKey } from "../../domain/command-keys.js";
 import { t } from "../../domain/i18n.js";
 import { Button } from "../ui/base/Button.js";
 import { classes } from "../ui/base/classes.js";
@@ -16,13 +17,16 @@ export interface PaletteCommand {
 export function CommandPalette(props: { commands: PaletteCommand[]; onClose: () => void }) {
   const [query, setQuery] = useState("");
   const [index, setIndex] = useState(0);
+  const active = useRef<HTMLLIElement>(null);
   const input = useRef<HTMLInputElement>(null);
   const shown = useMemo(() => {
     const words = query.toLowerCase().split(/\s+/).filter(Boolean);
     return props.commands.filter((command) => words.every((word) => command.label.toLowerCase().includes(word)));
   }, [props.commands, query]);
 
-  useEffect(() => setIndex(0), [query]);
+  useEffect(() => {
+    active.current?.scrollIntoView({ block: "nearest" });
+  }, [index, query]);
 
   function choose(command?: PaletteCommand) {
     if (!command) return;
@@ -42,20 +46,20 @@ export function CommandPalette(props: { commands: PaletteCommand[]; onClose: () 
           value={query}
           placeholder={t("Type a command")}
           aria-label={t("Type a command")}
-          onChange={(event) => setQuery(event.target.value)}
+          onChange={(event) => { setQuery(event.target.value); setIndex(0); }}
           onKeyDown={(event) => {
-            if (event.key === "ArrowDown") setIndex((current) => Math.min(current + 1, shown.length - 1));
-            else if (event.key === "ArrowUp") setIndex((current) => Math.max(current - 1, 0));
-            else if (event.key === "Enter") choose(shown[index]);
-            else return;
+            const action = commandKey(event.nativeEvent, index, shown.length);
+            if (action === null) return;
+            if (action === "choose") choose(shown[index]);
+            else setIndex(action);
             event.preventDefault();
           }}
         />
         <ul className="m-0 list-none overflow-auto p-1.5">
           {shown.map((command, position) => (
-            <li key={command.id}>
-              <Button variant="ghost" className={classes("h-auto min-h-9 w-full justify-between gap-3 px-2.5 py-1.5 text-left font-normal", position === index && "bg-muted")} onMouseEnter={() => setIndex(position)} onClick={() => choose(command)}>
-                <span>{command.label}</span>
+            <li key={command.id} ref={position === index ? active : undefined}>
+              <Button variant="ghost" className={classes("h-auto min-h-9 w-full justify-between gap-3 px-2.5 py-1.5 text-left font-normal", position === index && "bg-(--selected) text-primary")} onPointerMove={() => setIndex(position)} onClick={() => choose(command)}>
+                <span className="min-w-0 whitespace-normal [overflow-wrap:anywhere]">{command.label}</span>
                 {command.hint ? <span className="text-xs text-muted-foreground">{command.hint}</span> : null}
               </Button>
             </li>

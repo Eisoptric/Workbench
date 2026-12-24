@@ -8,7 +8,7 @@ export function Row({ className, ...props }: ComponentProps<"div">) {
 
 /** A section's heading inside a Page. */
 export function Heading({ className, ...props }: ComponentProps<"h2">) {
-  return <h2 className={classes("mt-5! mb-2! text-sm font-semibold", className)} {...props} />;
+  return <h2 className={classes("section-heading mt-6! mb-2!", className)} {...props} />;
 }
 
 /** A small table that scrolls sideways when it does not fit; `label` names it. */

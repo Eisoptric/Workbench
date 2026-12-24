@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { desktop } from "../../application/desktop.js";
 import { t } from "../../domain/i18n.js";
 import {
-  addCell,
+  variableCell,addCell,
   applyKernelEvent,
   clearAllOutputs,
   deleteCell,
@@ -213,6 +213,15 @@ export function NotebookEditor(props: {
           <Button size="small" disabled={!canRun} onClick={() => run(runnableCells(notebook))}>
             {t("Run all")}
           </Button>
+          <Button size="small" variant="outline" disabled={!canRun||status.state==="busy"||status.state==="restarting"} onClick={()=>void ask(async()=>{
+            if(held)await service.stop(projectId,path);
+            change(clearAllOutputs);
+            return service.run(projectId,path,runnableCells(notebook));
+          })}>{t("Clean kernel and run all")}</Button>
+          <Button size="small" variant="outline" disabled={!canRun} onClick={()=>change(n=>{
+            const cell=addCell(n,"code",n.cells.at(-1)?.key??null);
+            return editCell(cell.notebook,cell.key,variableCell);
+          })}>{t("Insert variable and DataFrame inspector")}</Button>
           <Button variant="outline" size="small" disabled={status.state !== "busy"} onClick={() => void ask(() => service.interrupt(projectId, path))}>
             {t("Interrupt")}
           </Button>

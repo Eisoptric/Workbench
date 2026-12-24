@@ -1,4 +1,6 @@
-import { useState } from "react";
+import type { Destination } from "../../domain/study-scope.js";
+import { StudyProvider } from "./StudyContext.js";
+import { Activity, lazy, Suspense, useState } from "react";
 import { t } from "../../domain/i18n.js";
 import type { Project } from "../../domain/model.js";
 import type { SampleItem } from "../../domain/research.js";
@@ -16,6 +18,8 @@ import { Split } from "../ui/Split.js";
 import { Workspace, type WorkspaceFocus } from "../workspace/Workspace.js";
 import type { Screen } from "./navigation.js";
 
+const Studio = lazy(() => import("../studio/Studio.js"));
+
 /** What the shell gives every screen. */
 export interface ScreenProps {
   project: Project;
@@ -24,25 +28,59 @@ export interface ScreenProps {
 }
 
 /** The current screen, with the assistant beside it when open. The workspace stays mounted so its editor keeps undo history and unsaved text. */
-export function ScreenSwitch(props: ScreenProps & { screen: Screen; assistant: boolean; onOpenSettings: () => void }) {
-  const { screen, assistant, onOpenSettings, ...shared } = props;
+export function ScreenSwitch(
+  props: ScreenProps & {
+    destination: Destination;
+    navigate: (page: Destination) => void;
+    screen: Screen;
+    assistant: boolean;
+    onDismissAssistant: () => void;
+    onOpenSettings: () => void;
+  },
+) {
+  const { destination, navigate, screen, assistant, onDismissAssistant, onOpenSettings, ...shared } = props;
   const [workspaceFocus, setWorkspaceFocus] = useState<WorkspaceFocus | null>(null);
+  const [studioOpened, setStudioOpened] = useState(false);
+  if (screen === "Studio" && !studioOpened) setStudioOpened(true);
   const [reviewed, setReviewed] = useState<SampleItem | null>(null);
-  const focus: WorkspaceFocus | null = screen === "Samples" ? { file: null, selection: null, run: null, errorOutput: "", sample: reviewed } : screen === "Workspace" ? workspaceFocus : null;
+  const focus: WorkspaceFocus | null =
+    screen === "Samples"
+      ? { file: null, selection: null, run: null, errorOutput: "", sample: reviewed }
+      : screen === "Workspace"
+        ? workspaceFocus
+        : null;
   return (
-    <Split id="assistant" side="right" size={340} minimum={260} open={assistant} label={t("Research assistant")} pane={<AssistantPanel {...shared} screen={screen} focus={focus} onOpenSettings={onOpenSettings} />}>
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col [&[hidden]]:hidden" hidden={screen !== "Workspace"}>
-        <Workspace {...shared} onFocus={setWorkspaceFocus} />
-      </div>
-      {screen === "Home" ? <Home {...shared} /> : null}
-      {screen === "Lineage" ? <Lineage {...shared} /> : null}
-      {screen === "Experiments" ? <Experiments {...shared} /> : null}
-      {screen === "Samples" ? <Samples {...shared} onReview={setReviewed} /> : null}
-      {screen === "Data" ? <Data {...shared} /> : null}
-      {screen === "Inspect" ? <Inspect {...shared} /> : null}
-      {screen === "Tasks" ? <Tasks {...shared} onOpenSettings={onOpenSettings} /> : null}
-      {screen === "Protection" ? <Protection {...shared} /> : null}
-      {screen === "Environment" ? <Environment {...shared} /> : null}
-    </Split>
+    <StudyProvider {...shared} destination={destination} navigate={navigate}>
+      <Split
+        id="assistant"
+        side="right"
+        size={340}
+        minimum={260}
+        open={assistant}
+        onDismiss={onDismissAssistant}
+        label={t("Research assistant")}
+        pane={<AssistantPanel {...shared} screen={screen} focus={focus} onOpenSettings={onOpenSettings} />}
+      >
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col [&[hidden]]:hidden" hidden={screen !== "Workspace"}>
+          <Workspace {...shared} onFocus={setWorkspaceFocus} />
+        </div>
+        {studioOpened ? (
+          <Activity mode={screen === "Studio" ? "visible" : "hidden"}>
+            <Suspense>
+              <Studio {...shared} />
+            </Suspense>
+          </Activity>
+        ) : null}
+        {screen === "Home" ? <Home {...shared} /> : null}
+        {screen === "Lineage" ? <Lineage {...shared} /> : null}
+        {screen === "Experiments" ? <Experiments {...shared} /> : null}
+        {screen === "Samples" ? <Samples {...shared} onReview={setReviewed} /> : null}
+        {screen === "Data" ? <Data {...shared} /> : null}
+        {screen === "Inspect" ? <Inspect {...shared} /> : null}
+        {screen === "Tasks" ? <Tasks {...shared} onOpenSettings={onOpenSettings} /> : null}
+        {screen === "Protection" ? <Protection {...shared} /> : null}
+        {screen === "Environment" ? <Environment {...shared} /> : null}
+      </Split>
+    </StudyProvider>
   );
 }

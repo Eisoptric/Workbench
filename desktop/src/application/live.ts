@@ -11,11 +11,15 @@ export type LiveChange = { runs: { id: string; threadId?: string; agentId: strin
 export class LiveService {
   private readonly listeners = new Set<(change: LiveChange) => void>();
   private readonly statusListeners = new Set<(connected: boolean) => void>();
-  private readonly researchListeners = new Set<() => void>();
+  private readonly researchListeners = new Set<(collections?: string[]) => void>();
   private controller: AbortController | null = null;
   connected = false;
 
-  constructor(private readonly runtime: RuntimeClient) {}
+  private readonly runtime: RuntimeClient;
+
+  constructor(runtime: RuntimeClient) {
+    this.runtime = runtime;
+  }
 
   private setConnected(value: boolean) {
     if (this.connected === value) return;
@@ -27,6 +31,7 @@ export class LiveService {
     if (this.controller) return;
     const controller = new AbortController();
     this.controller = controller;
+    let reconnecting = false;
     const loop = async () => {
       let delay = 1000;
       while (!controller.signal.aborted) {
@@ -37,10 +42,13 @@ export class LiveService {
               delay = 1000;
               // Whatever happened while disconnected: everyone refreshes once.
               for (const listener of this.listeners) listener({ runs: [], other: true });
+              if (reconnecting) for (const listener of this.researchListeners) listener();
+              reconnecting = true;
             } else if (event === "change") {
               for (const listener of this.listeners) listener(data as LiveChange);
             } else if (event === "research") {
-              for (const listener of this.researchListeners) listener();
+              const collections = (data as { collections?: string[] })?.collections;
+              for (const listener of this.researchListeners) listener(collections);
             }
           }, controller.signal);
         } catch {
@@ -65,11 +73,14 @@ export class LiveService {
   }
 
   /** Calls `listener` when a research record changed, which it then reads back; returns the unsubscribe. */
-  onResearchChange(listener: () => void): () => void {
-    this.researchListeners.add(listener);
+  onResearchChange(listener: () => void, ...wanted: string[]): () => void {
+    const receive = (collections?: string[]) => {
+      if (!wanted.length || !collections?.length || collections.includes("*") || wanted.some((key) => collections.includes(key))) listener();
+    };
+    this.researchListeners.add(receive);
     this.start();
     return () => {
-      this.researchListeners.delete(listener);
+      this.researchListeners.delete(receive);
     };
   }
 

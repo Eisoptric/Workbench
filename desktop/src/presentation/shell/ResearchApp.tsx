@@ -1,4 +1,8 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import lightMark from "../../assets/eisoptric-mark-vellum.svg";
+import darkMark from "../../assets/eisoptric-mark-nocturne.svg";
+import vellum from "../../assets/eisoptric-glyph-vellum.svg";
+import nocturne from "../../assets/eisoptric-glyph-nocturne.svg";
 import { desktop } from "../../application/desktop.js";
 import { shortcut, t } from "../../domain/i18n.js";
 import { firstLaunchSteps, isWorkScreen, quitQuestion, screenLabels, statusText, windowTitle } from "../../domain/workbench.js";
@@ -7,7 +11,20 @@ import { askToConfirm } from "../../infrastructure/confirm.js";
 import { useRuntimeStatus } from "./useRuntimeStatus.js";
 import { syncWindowControls } from "../../infrastructure/window-controls.js";
 import { AccessDialog, chooseFolder, homeShortened } from "../ProjectAccess.js";
-import { AssistantIcon, BoxIcon, CodeIcon, DataIcon, FlaskIcon, GearIcon, HomeIcon, InspectIcon, LineageIcon, SamplesIcon, ShieldIcon, TasksIcon } from "../ui/Icons.js";
+import {
+  AssistantIcon,
+  BoxIcon,
+  CodeIcon,
+  DataIcon,
+  FlaskIcon,
+  GearIcon,
+  HomeIcon,
+  InspectIcon,
+  LineageIcon,
+  SamplesIcon,
+  ShieldIcon,
+  TasksIcon,
+} from "../ui/Icons.js";
 import { Badge } from "../ui/base/Badge.js";
 import { Button } from "../ui/base/Button.js";
 import { Choice } from "../ui/base/Field.js";
@@ -15,7 +32,8 @@ import { Notice } from "../ui/base/Notice.js";
 import { Empty, messageOf } from "../ui/Parts.js";
 import { CommandPalette, type PaletteCommand } from "./CommandPalette.js";
 import { Guide } from "./Guide.js";
-import { rememberScreen, rememberedScreen, SCREENS, type Screen } from "./navigation.js";
+import { uxShortcut, densityOf, areas, areaOf, readChoice, storeChoice, type Destination, type Subview } from "../../domain/study-scope.js";
+import { subLabels, rememberScreen, rememberedScreen, SCREENS, type Screen } from "./navigation.js";
 import { RuntimeGate } from "./RuntimeGate.js";
 import { ScreenSwitch } from "./ScreenSwitch.js";
 import { SettingsHost } from "./SettingsHost.js";
@@ -24,9 +42,24 @@ import { useNotifications } from "./useNotifications.js";
 import { onAskAssistant } from "../../application/assistant-requests.js";
 
 /** A screen's row in the rail. Its icon is the same color as its name; where you are is marked by a lighter row. */
-const RAIL_ITEM = "flex h-[34px] w-full flex-none cursor-pointer appearance-none items-center gap-2.5 rounded-[7px] border-0 bg-transparent px-2.5 text-[12.5px] font-medium whitespace-nowrap text-foreground transition-colors hover:bg-muted aria-[current=page]:bg-(--selected) aria-[current=page]:font-semibold max-[1080px]:h-[38px] max-[1080px]:justify-center max-[1080px]:px-0 [&>svg]:flex-none";
+const RAIL_ITEM =
+  "flex h-9 w-full flex-none cursor-pointer appearance-none items-center gap-2.5 rounded-md border-0 bg-transparent px-2.5 text-[12.5px] font-medium whitespace-nowrap text-foreground transition-colors hover:bg-muted aria-[current=page]:bg-(--selected) aria-[current=page]:font-semibold aria-[current=page]:text-primary max-[1080px]:h-[38px] max-[1080px]:justify-center max-[1080px]:px-0 [&>svg]:flex-none";
 
 const SCREEN_ICONS: Record<Screen, ReactNode> = {
+  Studio: (
+    <svg
+      width="18"
+      height="18"
+      viewBox="0 0 18 18"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.4"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M2 3h5l2 1.5L11 3h5v12h-5l-2 1-2-1H2zM9 4.5V16M4 7h3m-3 3h3m4-3h3m-3 3h3" />
+    </svg>
+  ),
   Home: <HomeIcon />,
   Workspace: <CodeIcon />,
   Lineage: <LineageIcon />,
@@ -41,6 +74,15 @@ const SCREEN_ICONS: Record<Screen, ReactNode> = {
 
 /** Each screen's name as shown. */
 const SCREEN_LABELS = screenLabels(t);
+const titles = { ...SCREEN_LABELS, ...subLabels };
+const groupNames = {
+  overview: t("Overview"),
+  knowledge: t("Knowledge"),
+  experiments: t("Experiments"),
+  analysis: t("Analysis"),
+  publication: t("Publishing"),
+  lab: t("Lab"),
+};
 
 function storedTheme(): "light" | "dark" {
   try {
@@ -60,11 +102,23 @@ export function ResearchApp() {
   const [projects, setProjects] = useState<Project[]>([]);
   const [projectId, setProjectId] = useState<string | null>(null);
   const [screen, setScreen] = useState<Screen>(rememberedScreen);
+  const [subview, selectView] = useState<Subview>(() => {
+    const saved = readChoice("studio");
+    return Object.hasOwn(subLabels, saved) ? (saved as Subview) : "study";
+  });
+  const destination: Destination = screen === "Studio" ? subview : screen;
+  const currentGroup = areaOf(destination);
   const [theme, setTheme] = useState(storedTheme);
+  const [density, setDensity] = useState(() => densityOf(readChoice("density")));
+  const [collapsed, collapse] = useState(() => readChoice("collapsed") === "yes");
+  useEffect(() => {
+    storeChoice("density", density);
+    storeChoice("collapsed", collapsed ? "yes" : "no");
+  }, [density, collapsed]);
   const [palette, setPalette] = useState(false);
   const [settings, setSettings] = useState(false);
   // Beside the screens where work is read and written unless closed; on the others, opened when wanted.
-  const [assistantAtWork, setAssistantAtWork] = useState(true);
+  const [assistantAtWork, setAssistantAtWork] = useState(() => !window.matchMedia("(max-width: 951px)").matches);
   const [assistantElsewhere, setAssistantElsewhere] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
@@ -88,20 +142,18 @@ export function ResearchApp() {
   useEffect(() => onAskAssistant(() => (isWorkScreen(screen) ? setAssistantAtWork : setAssistantElsewhere)(true), false), [screen]);
 
   // The window's own title, which is what computer use and assistive technology find it by.
-  const title = windowTitle(SCREEN_LABELS[screen], project?.name ?? null);
+  const title = windowTitle(titles[destination], project?.name ?? null);
   useEffect(() => {
     document.title = title;
     void window.workbenchDesktop?.setTitle?.(title);
   }, [title]);
 
   const syncProjects = useCallback(async () => {
-    const list = await desktop.projects.list();
+    const [list, active] = await Promise.all([desktop.projects.list(), desktop.projects.getActive().catch(() => null)]);
     setProjects(list);
-    const active = await desktop.projects.getActive().catch(() => null);
     // A project that is gone, removed here or elsewhere, gives way to the runtime's active one.
     setProjectId((current) => (current && list.some((item) => item.id === current) ? current : (active?.id ?? list[0]?.id ?? null)));
-    setProfile(await desktop.catalog.settings());
-    setModels(await desktop.catalog.listModels());
+    await Promise.all([desktop.catalog.settings().then(setProfile), desktop.catalog.listModels().then(setModels)]);
   }, []);
 
   // Loads once the runtime answers, and again each time it comes back.
@@ -128,12 +180,34 @@ export function ResearchApp() {
   }, []);
 
   const go = useCallback((next: Screen) => {
+    if (next === "Studio") {
+      selectView("study");
+      storeChoice("studio", "study");
+    }
     setScreen(next);
     rememberScreen(next);
   }, []);
 
+  const navigate = useCallback(
+    (page: Destination) => {
+      if (Object.hasOwn(subLabels, page)) {
+        selectView(page as Subview);
+        storeChoice("studio", page);
+        setScreen("Studio");
+        rememberScreen("Studio");
+      } else go(page as Screen);
+    },
+    [go],
+  );
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
+      if (event.isComposing || event.keyCode === 229 || event.defaultPrevented) return;
+      const jump = uxShortcut(event);
+      if (jump && !settings && !palette && !accessRequest) {
+        event.preventDefault();
+        navigate(jump);
+        return;
+      }
       const command = event.metaKey || event.ctrlKey;
       if (command && event.key.toLowerCase() === "k") {
         event.preventDefault();
@@ -151,7 +225,7 @@ export function ResearchApp() {
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [go, toggleAssistant]);
+  }, [go, toggleAssistant, navigate, settings, palette, accessRequest]);
 
   // Closing the window (outside macOS, where that quits) asks first while something still works, since quitting stops it.
   useEffect(() => window.workbenchDesktop?.onCloseRequested?.(() => void confirmQuit()), []);
@@ -169,7 +243,9 @@ export function ResearchApp() {
   }
 
   async function allowAccess(request: { path: string; projectId?: string }) {
-    const allowed = request.projectId ? await desktop.projects.setAccess(request.projectId, true) : await desktop.projects.create({ path: request.path, grant: true });
+    const allowed = request.projectId
+      ? await desktop.projects.setAccess(request.projectId, true)
+      : await desktop.projects.create({ path: request.path, grant: true });
     await syncProjects();
     await chooseProject(allowed.id);
   }
@@ -185,17 +261,49 @@ export function ResearchApp() {
 
   const commands = useMemo<PaletteCommand[]>(
     () => [
-      ...SCREENS.map((item, index) => ({ id: `go-${item}`, label: t("Go to {screen}", { screen: SCREEN_LABELS[item] }), hint: index < 9 ? shortcut(`⌘${index + 1}`) : "", run: () => go(item) })),
-      ...projects.filter((item) => item.id !== projectId).map((item) => ({ id: `project-${item.id}`, label: t("Switch to {project}", { project: item.name }), run: () => void chooseProject(item.id) })),
+      ...areas.map((a, i) => ({
+        id: "area-" + a.id,
+        label: groupNames[a.id],
+        hint: shortcut("⌘⌥" + (i + 1)),
+        run: () => navigate(a.pages[0]),
+      })),
+      ...(["compact", "standard", "comfortable"] as const).map((mode) => ({
+        id: "density-" + mode,
+        label: t("Display density") + " · " + { compact: t("Compact"), standard: t("Standard"), comfortable: t("Comfortable") }[mode],
+        run: () => setDensity(mode),
+      })),
+      ...SCREENS.map((item, index) => ({
+        id: `go-${item}`,
+        label: t("Go to {screen}", { screen: SCREEN_LABELS[item] }),
+        hint: index < 9 ? shortcut(`⌘${index + 1}`) : "",
+        run: () => go(item),
+      })),
+      ...(Object.keys(subLabels) as Subview[]).map((page) => ({ id: "view-" + page, label: subLabels[page], run: () => navigate(page) })),
+      ...projects
+        .filter((item) => item.id !== projectId)
+        .map((item) => ({
+          id: `project-${item.id}`,
+          label: t("Switch to {project}", { project: item.name }),
+          run: () => void chooseProject(item.id),
+        })),
       { id: "add-project", label: t("Add a project folder"), run: () => void addProject() },
-      { id: "assistant", label: assistant ? t("Hide the research assistant") : t("Show the research assistant"), hint: shortcut("⌘J"), run: toggleAssistant },
-      { id: "theme", label: theme === "dark" ? t("Use the light theme") : t("Use the dark theme"), run: () => setTheme(theme === "dark" ? "light" : "dark") },
+      {
+        id: "assistant",
+        label: assistant ? t("Hide the research assistant") : t("Show the research assistant"),
+        hint: shortcut("⌘J"),
+        run: toggleAssistant,
+      },
+      {
+        id: "theme",
+        label: theme === "dark" ? t("Use the light theme") : t("Use the dark theme"),
+        run: () => setTheme(theme === "dark" ? "light" : "dark"),
+      },
       { id: "settings", label: t("Open Settings"), hint: shortcut("⌘,"), run: () => setSettings(true) },
       { id: "tour", label: t("Take the tour"), run: () => setTour(true) },
       ...(runtime.restart ? [{ id: "restart-runtime", label: t("Restart the app's runtime"), run: () => void runtime.restart?.() }] : []),
     ],
     // The commands close over the latest state each time they are rebuilt.
-    [assistant, go, projectId, projects, runtime.restart, theme, toggleAssistant],
+    [assistant, go, navigate, projectId, projects, runtime.restart, theme, toggleAssistant],
   );
 
   let body: ReactNode;
@@ -203,18 +311,42 @@ export function ResearchApp() {
     body = null;
   } else if (!project) {
     body = (
-      <Empty title={t("Choose a project")} action={<Button onClick={() => void addProject()}>{t("Add a project folder")}</Button>}>
+      <Empty
+        mark={theme === "dark" ? darkMark : lightMark}
+        title={t("Choose a project")}
+        action={<Button onClick={() => void addProject()}>{t("Add a project folder")}</Button>}
+      >
         {t("Research records live in a project's own folder, as plain files you can keep.")}
       </Empty>
     );
   } else if (!project.access) {
     body = (
-      <Empty title={t("Allow access to {project}", { project: project.name })} action={<Button onClick={() => setAccessRequest({ path: project.path, name: project.name, projectId: project.id })}>{t("Review access")}</Button>}>
+      <Empty
+        title={t("Allow access to {project}", { project: project.name })}
+        action={
+          <Button onClick={() => setAccessRequest({ path: project.path, name: project.name, projectId: project.id })}>
+            {t("Review access")}
+          </Button>
+        }
+      >
         {t("The app reads and writes this folder only after you allow it.")}
       </Empty>
     );
   } else {
-    body = <ScreenSwitch key={project.id} project={project} screen={screen} assistant={assistant} go={go} notify={setNotice} onOpenSettings={() => setSettings(true)} />;
+    body = (
+      <ScreenSwitch
+        destination={destination}
+        navigate={navigate}
+        key={project.id}
+        project={project}
+        screen={screen}
+        assistant={assistant}
+        onDismissAssistant={toggleAssistant}
+        go={go}
+        notify={setNotice}
+        onOpenSettings={() => setSettings(true)}
+      />
+    );
   }
 
   const touring = loaded && (tour || Boolean(profile && !profile.onboardedAt));
@@ -230,17 +362,70 @@ export function ResearchApp() {
   }
 
   return (
-    <div className="fixed inset-0 flex min-w-0 overflow-hidden">
-      <nav className="flex w-[148px] flex-none flex-col gap-0.5 border-r border-border bg-panel px-2 pt-1.5 pb-2 max-[1080px]:w-[72px]" aria-label={t("Screens")} data-tour="rail">
-        <div className="h-[34px] flex-none [--app-region:drag]" />
-        {SCREENS.map((item, index) => (
-          <button type="button" key={item} className={RAIL_ITEM} title={SCREEN_LABELS[item]} data-tour={`rail-${item}`} aria-current={screen === item ? "page" : undefined} aria-keyshortcuts={index < 9 ? `Meta+${index + 1}` : undefined} onClick={() => go(item)}>
-            {SCREEN_ICONS[item]}
-            <span className="max-[1080px]:sr-only">{SCREEN_LABELS[item]}</span>
-          </button>
-        ))}
+    <div className="fixed inset-0 flex min-w-0 overflow-hidden app-frame" data-density={density} data-collapsed={collapsed}>
+      <nav
+        className="flex w-(--rail-width) flex-none flex-col gap-0.5 overflow-y-auto border-r border-border bg-panel px-2 pt-1.5 pb-2 max-[1080px]:w-[72px]"
+        aria-label={t("Screens")}
+        data-tour="rail"
+      >
+        <div className="brand-header [--app-region:drag]">
+          <img alt="" src={theme === "dark" ? nocturne : vellum} width="36" height="36" draggable={false} />
+          <span className="max-[1080px]:sr-only">
+            Eisoptric <span>Workbench</span>
+          </span>
+        </div>
+        {areas.map((group) => {
+          const active = currentGroup.id === group.id;
+          const item = group.pages[0];
+          return (
+            <div key={group.id} className="area-set">
+              <button
+                type="button"
+                className={RAIL_ITEM}
+                title={groupNames[group.id]}
+                data-tour={`rail-${item}`}
+                aria-current={active ? "page" : undefined}
+                onClick={() => navigate(item)}
+              >
+                {SCREEN_ICONS[group.icon]}
+                <span className="max-[1080px]:sr-only">{groupNames[group.id]}</span>
+              </button>
+              {active && (
+                <div className="area-links">
+                  {group.pages.map((page) => (
+                    <button
+                      key={page}
+                      type="button"
+                      data-tour={page === item ? undefined : page === "study" ? "rail-Studio" : "rail-" + page}
+                      aria-current={destination === page ? "page" : undefined}
+                      onClick={() => navigate(page)}
+                    >
+                      {titles[page]}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          );
+        })}
         <div className="flex-1" />
-        <button type="button" className={RAIL_ITEM} title={t("Settings")} data-tour="settings" aria-keyshortcuts="Meta+," onClick={() => setSettings(true)}>
+        <button
+          type="button"
+          aria-label={t("Collapse navigation")}
+          aria-pressed={collapsed}
+          className="rail-toggle"
+          onClick={() => collapse(!collapsed)}
+        >
+          {collapsed ? "»" : "« " + t("Collapse navigation")}
+        </button>
+        <button
+          type="button"
+          className={RAIL_ITEM}
+          title={t("Settings")}
+          data-tour="settings"
+          aria-keyshortcuts="Meta+,"
+          onClick={() => setSettings(true)}
+        >
           <GearIcon />
           <span className="max-[1080px]:sr-only">{t("Settings")}</span>
         </button>
@@ -248,40 +433,135 @@ export function ResearchApp() {
       <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-stage">
         <header className="flex min-h-(--bar-height) flex-none items-center gap-2.5 border-b border-border py-1 pr-[calc(12px+var(--window-buttons))] pl-3 [--app-region:drag] [&_button]:[--app-region:no-drag]">
           {/* The project's name, as wide as it needs up to a limit; the list says where each project is, with adding one set apart. */}
-          <div data-tour="project" className="min-w-40 max-w-80 flex-none">
-            <Choice ariaLabel={t("Project")} placeholder={t("No project")} value={projectId ?? ""} triggerClassName="border-transparent bg-transparent font-semibold shadow-none hover:bg-muted" options={[...projects.map((item) => ({ value: item.id, label: item.name, hint: homeShortened(item.path) })), { value: "+", label: t("Add a project folder…"), separated: true }]} onChange={(value) => void (value === "+" ? addProject() : chooseProject(value))} />
+          <div data-tour="project" className="min-w-0 max-w-80 shrink">
+            <Choice
+              ariaLabel={t("Project")}
+              placeholder={t("No project")}
+              value={projectId ?? ""}
+              triggerClassName="border-transparent bg-transparent font-semibold shadow-none hover:bg-muted"
+              options={[
+                ...projects.map((item) => ({ value: item.id, label: item.name, hint: homeShortened(item.path) })),
+                { value: "+", label: t("Add a project folder…"), separated: true },
+              ]}
+              onChange={(value) => void (value === "+" ? addProject() : chooseProject(value))}
+            />
           </div>
-          <span className="text-xs text-muted-foreground">{SCREEN_LABELS[screen]}</span>
+          {/* Where the page sits: its area first, since the rail shows only the area's icon in a narrow window. */}
+          <span className="shrink-0 border-l border-border pl-3 text-xs text-muted-foreground max-[760px]:hidden">
+            {groupNames[currentGroup.id] !== titles[destination] ? (
+              <>
+                {groupNames[currentGroup.id]}
+                <span aria-hidden="true" className="px-1.5">›</span>
+              </>
+            ) : null}
+            <span className="text-foreground">{titles[destination]}</span>
+          </span>
           <div className="min-w-0 flex-1" />
-          <Badge tone={runtimeReady ? "good" : "wait"} title={runtime.status.state === "ready" ? t("Runtime {version}", { version: runtime.status.version }) : t("Runtime not answering")}>
+          <Badge
+            tone={runtimeReady ? "good" : "wait"}
+            title={
+              runtime.status.state === "ready" ? t("Runtime {version}", { version: runtime.status.version }) : t("Runtime not answering")
+            }
+          >
             <span className="size-1.5 rounded-full bg-current" />
             {runtimeReady ? t("Runtime") : t("Runtime off")}
           </Badge>
+          <Choice
+            ariaLabel={t("Display density")}
+            className="density-switch"
+            value={density}
+            options={[
+              { value: "comfortable", label: t("Comfortable") },
+              { value: "standard", label: t("Standard") },
+              { value: "compact", label: t("Compact") },
+            ]}
+            onChange={(v) => setDensity(densityOf(v))}
+          />
+          <button
+            className="switch-theme"
+            type="button"
+            title={theme === "dark" ? t("Use the light theme") : t("Use the dark theme")}
+            aria-label={theme === "dark" ? t("Use the light theme") : t("Use the dark theme")}
+            onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
+          >
+            {theme === "dark" ? "☀" : "☾"}
+          </button>
           <Button variant="ghost" data-tour="commands" aria-keyshortcuts="Meta+K" onClick={() => setPalette(true)}>
-            {t("Commands")} <span className="text-xs text-muted-foreground">{shortcut("⌘K")}</span>
+            {t("Commands")}{" "}
+            <span className="rounded border border-border px-1 font-mono text-xs text-muted-foreground max-[760px]:hidden">
+              {shortcut("⌘K")}
+            </span>
           </Button>
-          <Button variant={assistant ? "soft" : "ghost"} data-tour="assistant" aria-pressed={assistant} aria-keyshortcuts="Meta+J" onClick={toggleAssistant}>
+          <Button
+            variant={assistant ? "soft" : "ghost"}
+            data-tour="assistant"
+            aria-pressed={assistant}
+            aria-keyshortcuts="Meta+J"
+            onClick={toggleAssistant}
+          >
             <AssistantIcon /> {t("Assistant")}
           </Button>
         </header>
         {notice ? (
           <Notice tone="bad" className="m-2 flex items-start justify-between gap-3">
             {notice}
-            <Button variant="ghost" size="small" onClick={() => setNotice(null)}>{t("Dismiss")}</Button>
+            <Button variant="ghost" size="small" onClick={() => setNotice(null)}>
+              {t("Dismiss")}
+            </Button>
           </Notice>
         ) : null}
-        <div className="sr-only" role="status">{statusText({ screen, project: project?.name ?? null, runtime: runtimeReady ? "ready" : "not answering" }, t)}</div>
-        <main className="flex min-h-0 flex-1 flex-col" aria-label={SCREEN_LABELS[screen]}>{body}</main>
+        <div className="sr-only" role="status">
+          {statusText({ screen, project: project?.name ?? null, runtime: runtimeReady ? "ready" : "not answering" }, t)}
+        </div>
+        <main className="flex min-h-0 flex-1 flex-col" aria-label={titles[destination]}>
+          <div className="area-mobile">
+            {currentGroup.pages.map((page) => (
+              <button key={page} aria-current={destination === page ? "page" : undefined} onClick={() => navigate(page)}>
+                {titles[page]}
+              </button>
+            ))}
+          </div>
+          {body}
+        </main>
         <RuntimeGate status={runtime.status} restart={runtime.restart} />
       </div>
       <Guide go={go} />
       {palette ? <CommandPalette commands={commands} onClose={() => setPalette(false)} /> : null}
-      {accessRequest ? <AccessDialog path={accessRequest.path} name={accessRequest.name} onClose={() => setAccessRequest(null)} onAllow={() => allowAccess(accessRequest)} /> : null}
-      {settings ? <SettingsHost projects={projects} theme={theme} onSetTheme={setTheme} onClose={() => setSettings(false)} onProfile={setProfile} onProjectRemoved={() => { setSettings(false); void syncProjects(); }} notify={setNotice} /> : null}
+      {accessRequest ? (
+        <AccessDialog
+          path={accessRequest.path}
+          name={accessRequest.name}
+          onClose={() => setAccessRequest(null)}
+          onAllow={() => allowAccess(accessRequest)}
+        />
+      ) : null}
+      {settings ? (
+        <SettingsHost
+          projects={projects}
+          theme={theme}
+          onSetTheme={setTheme}
+          onClose={() => setSettings(false)}
+          onProfile={setProfile}
+          onProjectRemoved={() => {
+            setSettings(false);
+            void syncProjects();
+          }}
+          notify={setNotice}
+        />
+      ) : null}
       {touring ? (
         // Out of sight, not gone, under what its last step opens: it picks up where it was when that closes.
         <div hidden={settings || Boolean(accessRequest)}>
-          <Tour covered={settings || Boolean(accessRequest)} steps={tour ? undefined : FIRST_LAUNCH} project={project?.access ? project : null} models={models} go={go} onAddProject={addProject} onOpenSettings={() => setSettings(true)} onFinish={finishTour} />
+          <Tour
+            covered={settings || Boolean(accessRequest)}
+            steps={tour ? undefined : FIRST_LAUNCH}
+            project={project?.access ? project : null}
+            models={models}
+            go={go}
+            onAddProject={addProject}
+            onOpenSettings={() => setSettings(true)}
+            onFinish={finishTour}
+          />
         </div>
       ) : null}
     </div>

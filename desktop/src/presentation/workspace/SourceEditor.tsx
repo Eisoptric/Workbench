@@ -60,6 +60,8 @@ function positionOf(state: EditorState) {
 export function SourceEditor(props: {
   documentKey: string;
   initialContent: string;
+  jump?: { line: number };
+  onLine?: (line: number) => void;
   language: EditorLanguage;
   documents?: EditorDocuments;
   cacheKey?: string;
@@ -86,8 +88,8 @@ export function SourceEditor(props: {
   const [languageStatus, setLanguageStatus] = useState<LanguageStatus | null>(null);
   const languageBinding = useRef<LanguageBinding | null>(null);
   const [help, setHelp] = useState(false);
-  const handlers = useRef({ onChange: props.onChange, onSave: props.onSave, onSelection: props.onSelection, onRun: props.onRun });
-  handlers.current = { onChange: props.onChange, onSave: props.onSave, onSelection: props.onSelection, onRun: props.onRun };
+  const handlers = useRef({ onLine: props.onLine, onChange: props.onChange, onSave: props.onSave, onSelection: props.onSelection, onRun: props.onRun });
+  handlers.current = { onLine: props.onLine, onChange: props.onChange, onSave: props.onSave, onSelection: props.onSelection, onRun: props.onRun };
 
   useLayoutEffect(() => {
     if (!host.current) return undefined;
@@ -104,6 +106,7 @@ export function SourceEditor(props: {
         if (!props.fit && (update.docChanged || update.selectionSet || diagnosticCount(update.startState) !== diagnosticCount(update.state))) setPosition(positionOf(update.state));
         if (update.selectionSet) {
           const range = update.state.selection.main;
+          handlers.current.onLine?.(update.state.doc.lineAt(range.head).number);
           handlers.current.onSelection?.(
             range.empty ? null : { text: update.state.sliceDoc(range.from, range.to), line: update.state.doc.lineAt(range.from).number },
           );
@@ -132,6 +135,14 @@ export function SourceEditor(props: {
     };
     // Only a new document replaces the editor: its content then lives in the editor.
   }, [props.documentKey, props.language, props.documents, props.cacheKey, props.languageServices, props.path]);
+
+  useLayoutEffect(() => {
+    const view = editor.current;
+    if (!view || !props.jump) return;
+    const anchor = view.state.doc.line(Math.max(1,Math.min(props.jump.line,view.state.doc.lines))).from;
+    view.dispatch({selection:{anchor},scrollIntoView:true});
+    view.focus();
+  },[props.jump]);
 
   return <div className={props.fit ? "min-w-0 overflow-hidden rounded-sm border border-border [&_.cm-editor]:h-auto" : "flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"}>
     <div ref={host} className={props.fit ? "min-w-0" : "min-h-0 flex-1 overflow-hidden [&_.cm-editor]:h-full"} />

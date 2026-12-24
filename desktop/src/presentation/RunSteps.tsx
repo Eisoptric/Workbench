@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from "react";
 import {
-  actionLine,
+  groupedSteps, actionLine,
   isWaitingStep,
   formatDuration,
   formatPayload,
@@ -59,7 +59,8 @@ export function RunSteps(props: { run: Run; busy: boolean; nested?: boolean }) {
       </Button>
       {open ? (
         <div className="flex flex-col gap-[3px] pl-0.5">
-          {steps.map((step) =>
+          {groupedSteps(steps).map(group=>{
+            const items=group.map((step) =>
             step.kind === "thought" ? (
               <ThoughtRow key={step.key} thought={step.thought} />
             ) : (
@@ -67,7 +68,10 @@ export function RunSteps(props: { run: Run; busy: boolean; nested?: boolean }) {
                 {step.action.toolId === "delegate" && run.children?.length ? <SubAgentRuns runs={run.children} /> : null}
               </ActionRow>
             ),
-          )}
+          );
+            const first=group[0];
+            return first.kind==="action" && group.length>1?<details key={first.key}><summary className="cursor-pointer text-xs">{first.action.toolId} × {group.length}</summary>{items}</details>:items;
+          })}
           {busy ? <WorkingRow /> : null}
         </div>
       ) : null}

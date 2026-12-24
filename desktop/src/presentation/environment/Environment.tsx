@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { ProgramStatus } from "../../application/admin.js";
+import { coalesce } from "../../application/refresh.js";
 import { desktop } from "../../application/desktop.js";
 import { t } from "../../domain/i18n.js";
 import { bytesText, devicesText, kitState, type EnvironmentKit, type ExperimentDraft } from "../../domain/research.js";
@@ -14,7 +15,7 @@ import { Field } from "../ui/base/Field.js";
 import { Input } from "../ui/base/Input.js";
 import { messageOf, Page } from "../ui/Parts.js";
 import { useRecords } from "../ui/useRecords.js";
-import { RemoteTargetEditor } from "./RemoteExecution.js";
+import { RemoteTargetEditor, RentedMachines } from "./RemoteExecution.js";
 
 const service = desktop.research;
 const PANEL = "border-0 bg-panel px-3.5 py-3";
@@ -42,7 +43,7 @@ const KIT_TEXT: Record<string, { title: string; what: string }> = {
 function UvDownload(props: { hasPython: boolean; onInstalled: () => void; notify: (message: string) => void }) {
   const [status, setStatus] = useState<ProgramStatus | null>(null);
   const { notify, onInstalled } = props;
-  const load = useCallback(() => desktop.admin.program("uv").then(setStatus, (error) => notify(messageOf(error))), [notify]);
+  const load = useMemo(() => coalesce(() => desktop.admin.program("uv").then(setStatus, (error) => notify(messageOf(error)))), [notify]);
 
   useEffect(() => {
     void load();
@@ -169,6 +170,7 @@ export function Environment(props: ScreenProps) {
   return (
     <Page title={t("Environment")} lead={t("Experiments and looking inside run with this Python. The app can make one in the project and fill it with what the work needs; it installs nothing you did not ask for.")}>
       <RemoteTargetEditor projectId={projectId} notify={props.notify} />
+      <RentedMachines projectId={projectId} notify={props.notify} />
       <Heading data-tour="environment-managed">{t("Managed environment")}</Heading>
       <Field label={t("Job timeout (minutes)")} hint={timeoutValid ? t("For making it and for every install, kits included.") : null}>
         <Input type="number" min={1} max={1440} step={1} className="max-w-60" value={timeoutMinutes} onChange={(event) => setTimeoutMinutes(event.target.value)} />

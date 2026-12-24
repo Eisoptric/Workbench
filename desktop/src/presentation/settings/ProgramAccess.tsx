@@ -195,7 +195,7 @@ export function CodexLogin() {
         </RowText>
         <RowActions>
           {status ? <Status ok={status.loggedIn} label={status.loggedIn ? t("Signed in") : t("Signed out")} /> : null}
-          {status?.loggedIn ? (
+          {status?.external ? <span>{t("Managed by the selected Codex CLI")}</span> : status?.loggedIn ? (
             <Button type="button" variant="default" size="small" disabled={busy !== null} onClick={() => void signOut()}>
               {busy === "signing_out" ? t("Signing out…") : t("Sign Out")}
             </Button>
