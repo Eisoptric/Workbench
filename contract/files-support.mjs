@@ -29,6 +29,12 @@ export const shellPython = notOnWindows("its Python is a shell script around pyt
 
 export const sha = (bytes) => createHash("sha256").update(bytes).digest("hex");
 
+/**
+ * Where a test keeps what a sandboxed program has to see beside its project: on Linux the sandbox gives a program a `/tmp`
+ * of its own, so what lies there does not count.
+ */
+export const SEEN_BY_PROGRAMS = process.platform === "linux" ? "/var/tmp" : os.tmpdir();
+
 /** Runs git in `cwd` as a throwaway identity, and gives back what it printed. */
 export const git = (cwd, ...args) => execFileSync("git", args, {
   cwd,

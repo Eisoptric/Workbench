@@ -3,21 +3,20 @@ import assert from "node:assert/strict";
 import { chmod, cp, mkdir, readFile, rename, stat, symlink, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { mkdtemp, realpath, rm } from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
 import { after, before, test } from "node:test";
 import { createHash } from "node:crypto";
 import { createServer } from "node:http";
 import { api as apiCall } from "./client.mjs";
 import { startRuntime } from "./runtime.mjs";
-import { commitAll, git, until } from "./files-support.mjs";
+import { commitAll, git, SEEN_BY_PROGRAMS, until } from "./files-support.mjs";
 
 let runtime, folder, remote, binaries, data, origin, releases, served, runtimeEnv;
 const worker = path.resolve("target/debug", process.platform === "win32" ? "workbench-server.exe" : "workbench-server");
 /** A JSON request to the isolated runtime. */
 const api = (method, route, body) => apiCall({ origin, dataDir: data }, method, route, body);
 before(async () => {
-  folder = await realpath(await mkdtemp(path.join(os.tmpdir(), "workbench-remote-contract-")));
+  folder = await realpath(await mkdtemp(path.join(SEEN_BY_PROGRAMS, "workbench-remote-contract-")));
   remote = path.join(folder, "remote"); binaries = path.join(folder, "bin"); data = path.join(folder, "state");
   await mkdir(remote); await mkdir(binaries);
   const fake = path.join(binaries, "ssh");
@@ -492,7 +491,7 @@ async function changingWorker() {
 }
 
 test("a run that is going when the app is updated says which worker its host needs, and comes in once that is named", { skip: process.platform === "win32" }, async () => {
-  const goOn = path.join(remote, "go-on");
+  const goOn = path.join(folder, `go-on-${Date.now()}`);
   await writeFile(path.join(remote, "across.mjs"), `import { appendFileSync, existsSync } from "node:fs";
     const say = (id) => appendFileSync(process.env.WORKBENCH_RUN_SAMPLES, JSON.stringify({ schemaVersion: 1, sampleId: id, scores: { s: 1 } }) + "\\n");
     say("a"); const timer = setInterval(() => { if (existsSync(${JSON.stringify(goOn)})) { say("b"); clearInterval(timer); } }, 100);`);

@@ -150,7 +150,7 @@ async fn place(from: &Path, to: &Path) -> Result<&'static str, CoreError> {
     let size = tokio::fs::metadata(from).await?.len();
     if links(size) {
         let _ = tokio::fs::remove_file(to).await;
-        make_link(from, to).await?;
+        link_to(from, to).await?;
         return Ok("linked");
     }
     let (from, to) = (from.to_path_buf(), to.to_path_buf());
@@ -308,6 +308,21 @@ async fn make_link(to: &Path, at: &Path) -> std::io::Result<()> {
     } else {
         Err(refused)
     }
+}
+
+/// Makes `at` a link to something of the project. What is a link there itself, such as a data folder on shared storage, is
+/// followed first: the sandbox hides the project on Linux, and with it a link on the way.
+async fn link_to(from: &Path, at: &Path) -> std::io::Result<()> {
+    let is_link = tokio::fs::symlink_metadata(from)
+        .await
+        .is_ok_and(|info| info.is_symlink());
+    if cfg!(unix)
+        && is_link
+        && let Ok(real) = tokio::fs::canonicalize(from).await
+    {
+        return make_link(&real, at).await;
+    }
+    make_link(from, at).await
 }
 
 /// The program that unpacks an archive: Windows' own tar, since a `tar` first on the PATH there may be one that reads
@@ -731,7 +746,7 @@ async fn link_among(own: &Path, tree: &Path, path: &str, to: &Path) -> std::io::
                 tokio::fs::create_dir(&at).await?;
                 let mut reading = tokio::fs::read_dir(&from).await?;
                 while let Some(item) = reading.next_entry().await? {
-                    make_link(&item.path(), &at.join(item.file_name())).await?;
+                    link_to(&item.path(), &at.join(item.file_name())).await?;
                 }
             }
             Ok(_) => {}
@@ -739,7 +754,7 @@ async fn link_among(own: &Path, tree: &Path, path: &str, to: &Path) -> std::io::
     }
     at.push(parts[parts.len() - 1]);
     if tokio::fs::symlink_metadata(&at).await.is_err() {
-        make_link(to, &at).await?;
+        link_to(to, &at).await?;
     }
     Ok(())
 }
@@ -751,7 +766,7 @@ async fn link_beside(from: PathBuf, to: PathBuf) -> Result<(), CoreError> {
         // The empty folder git leaves in the place of another repository.
         let _ = tokio::fs::remove_dir(&to).await;
         match tokio::fs::symlink_metadata(&to).await {
-            Err(_) => make_link(&from, &to).await?,
+            Err(_) => link_to(&from, &to).await?,
             Ok(info) if info.is_dir() => {
                 let Ok(mut reading) = tokio::fs::read_dir(&from).await else {
                     continue;
@@ -1201,7 +1216,7 @@ pub(super) async fn fill(
                     left_out.push(name);
                     continue;
                 }
-                make_link(&item.path(), &tree.join(&name)).await?;
+                link_to(&item.path(), &tree.join(&name)).await?;
                 let kind = if item.file_type().await?.is_dir() {
                     "folder"
                 } else {
@@ -1232,7 +1247,7 @@ pub(super) async fn fill(
                 let Ok(info) = tokio::fs::metadata(&from).await else {
                     continue;
                 };
-                make_link(&from, &target).await?;
+                link_to(&from, &target).await?;
                 let kind = if info.is_dir() { "folder" } else { "file" };
                 uncontrolled.push(json!({ "path": name, "kind": kind }));
             }

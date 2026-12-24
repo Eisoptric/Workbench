@@ -8,7 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import { after, before, test } from "node:test";
 import { tokenOf } from "./client.mjs";
-import { bench, cannotPause, commitAll, sha, until } from "./files-support.mjs";
+import { bench, cannotPause, commitAll, SEEN_BY_PROGRAMS, sha, until } from "./files-support.mjs";
 import { placeProgram } from "./programs.mjs";
 
 let workbench;
@@ -323,7 +323,7 @@ async function environment(place, torch) {
 }
 
 test("the Python recorded is of the environment the command turns on, whatever else the app's own path has", { skip: process.platform === "win32" ? "its programs lie elsewhere there" : realPython.skip }, async () => {
-  const home = await realpath(await mkdtemp(path.join(os.tmpdir(), "workbench-environments-")));
+  const home = await realpath(await mkdtemp(path.join(SEEN_BY_PROGRAMS, "workbench-environments-")));
   await environment(path.join(home, "base"), "1.0.0");
   const on = await bench({ env: { PATH: `${path.join(home, "base/bin")}:${process.env.PATH}` } });
   try {
