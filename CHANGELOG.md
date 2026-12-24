@@ -2,6 +2,12 @@
 
 The major changes in each Eisoptric Workbench release, for deciding whether to upgrade and what changes when you do. Every release is on [GitHub Releases](https://github.com/eisoptric/Workbench/releases) with its downloads, checksums and build provenance; versions below 1.0.0 are previews. Security fixes are also published as [GitHub security advisories](https://github.com/eisoptric/Workbench/security/advisories).
 
+## Unreleased
+
+### Security
+
+- **Claude Code now asks before every tool change in Approve mode.** Browser, computer, research, Origin and external MCP writes now show an approval card, as file edits and commands already did; tools declared read-only still run without a card.
+
 ## 0.7.2 (2026-12-13)
 
 ### Security

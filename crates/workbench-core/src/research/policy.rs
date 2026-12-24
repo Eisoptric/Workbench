@@ -262,18 +262,6 @@ impl Kernel {
         self.refusal_for(run, tool, &targets, action_id).await
     }
 
-    /// Why an agent's program may not write this file, recorded as a confirmed violation.
-    pub(crate) async fn research_refusal_for_file(
-        &self,
-        run: &Value,
-        tool: &str,
-        file: &str,
-        action_id: &str,
-    ) -> Option<String> {
-        self.refusal_for(run, tool, &[file.to_owned()], action_id)
-            .await
-    }
-
     async fn refusal_for(
         &self,
         run: &Value,
@@ -337,14 +325,6 @@ impl Kernel {
                     .then(|| format!("This chat is in Approve mode: {tool} needs your approval"))
             }
         }
-    }
-
-    /// The same for a file a program writes.
-    pub(crate) async fn research_file_needs_approval(&self, run: &Value, file: &str) -> bool {
-        matches!(
-            self.verdict_on(run, &[file.to_owned()]).await,
-            Some((PolicyVerdict::NeedsApproval, _, _))
-        )
     }
 
     /// A change the user accepted in a Pair chat: what it was, and under which policy.
