@@ -113,10 +113,6 @@ The major changes in each Eisoptric Workbench release, for deciding whether to u
 - Studio runs an editable research plan in a new Auto chat, with optional Crossref searches and two independent read-only reviews. Save reports, follow their evidence and export project bundles.
 - Compare papers, check quoted passages, version figures and compile LaTeX beside its PDF. Replay project records and chat actions, run single-option ablations and follow SSH jobs from the same project.
 
-### Security
-
-- Updated DOMPurify to 3.5.1 for HTML sanitization and serde_json to 1.0.157 for JSON parsing.
-
 ### Fixed
 
 - With Crossref enabled, Studio checks citations in newly archived Markdown reports linked in the final answer, even if the assistant only gives a short summary in chat.
@@ -136,6 +132,12 @@ The major changes in each Eisoptric Workbench release, for deciding whether to u
 - The desktop app now uses Eisoptric’s Vellum and Nocturne palettes and locally bundled typefaces. Home puts the workspace and sample review first and shows progress through the first study.
 - Chat shares one live stream per active turn. Workspace and Experiments reload only the affected lists when the runtime identifies what changed.
 - Long training charts keep peaks and dips while limiting the number of points drawn. Drafts are written in batches while typing.
+
+## 0.7.2 (2026-12-13)
+
+### Security
+
+- **Two libraries with published security advisories are updated.** serde_json, which reads the JSON the app receives from model providers, MCP servers and agents, is now 1.0.157: before it, parsing a value from untrusted input could overflow the stack (RUSTSEC-2026-0650), and reading a raw value out of a map skipped its validation (RUSTSEC-2026-0649). DOMPurify, which cleans the documentation a language server shows when you hover over code, is now 3.5.1, past two high-severity advisories (GHSA-qm7q-q8h9-jg8q, GHSA-hrxw-jjj6-2g2j).
 
 ## 0.7.1 (2026-11-23)
 

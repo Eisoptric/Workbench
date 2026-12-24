@@ -20,7 +20,7 @@ pub fn iso_time(millis: i64) -> String {
     );
     let at = Timestamp::from_millisecond(millis.clamp(earliest, latest))
         .unwrap_or(Timestamp::UNIX_EPOCH);
-    let time = at.to_zoned(TimeZone::UTC).datetime();
+    let time = at.to_zoned_datetime(TimeZone::UTC).datetime();
     format!(
         "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}Z",
         time.year(),
@@ -39,7 +39,7 @@ pub fn civil_date(days: i64) -> (i64, u32, u32) {
     let seconds = days.saturating_mul(86_400).clamp(earliest, latest);
     let date = Timestamp::from_second(seconds)
         .unwrap_or(Timestamp::UNIX_EPOCH)
-        .to_zoned(TimeZone::UTC)
+        .to_zoned_datetime(TimeZone::UTC)
         .date();
     (
         i64::from(date.year()),
@@ -52,7 +52,7 @@ pub fn civil_date(days: i64) -> (i64, u32, u32) {
 /// outside 1 to 12. A day past the end of its month runs on into the next, as it always has here.
 fn checked_days_from_civil(year: i64, month: u32, day: u32) -> Option<i64> {
     let first = Date::new(i16::try_from(year).ok()?, i8::try_from(month).ok()?, 1).ok()?;
-    let start = first.at(0, 0, 0, 0).to_zoned(TimeZone::UTC).ok()?;
+    let start = first.at(0, 0, 0, 0).to_zoned_datetime(TimeZone::UTC).ok()?;
     Some(start.timestamp().as_second().div_euclid(86_400) + i64::from(day) - 1)
 }
 
