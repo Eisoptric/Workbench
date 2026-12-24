@@ -428,7 +428,7 @@ fn decode(bytes: &[u8]) -> Result<(Value, Vec<Entry>), CoreError> {
     Ok((bundle, entries))
 }
 
-/// Archived contexts carry evidence, not permission to execute an imported command or interpreter.
+/// Imported experiments and archived contexts carry evidence, not permission to execute a command or interpreter.
 fn archive(entries: &mut [Entry]) -> Result<(), CoreError> {
     let samples: BTreeMap<String, Vec<u8>> = entries
         .iter()
@@ -441,14 +441,21 @@ fn archive(entries: &mut [Entry]) -> Result<(), CoreError> {
         .collect();
     for entry in entries {
         let is_run = entry.path.starts_with("runs/") && entry.path.ends_with("/run.json");
+        let is_experiment =
+            entry.path.starts_with("experiments/") && entry.path.split('/').count() == 2;
         let is_context = entry.path.starts_with("versions/")
             || entry.path.starts_with("inspection_sessions/") && entry.path.split('/').count() == 2;
-        if !is_run && !is_context {
+        if !is_experiment && !is_run && !is_context {
             continue;
         }
         let mut record: Value = serde_json::from_slice(&entry.bytes)
             .map_err(|_| CoreError::new(422, "Invalid execution context."))?;
-        record["archived"] = json!(true);
+        if is_experiment {
+            // Not `imported`, which marks results that came without a program.
+            record["fromBundle"] = json!(true);
+        } else {
+            record["archived"] = json!(true);
+        }
         if is_run {
             if workbench_domain::research::run_is_active(text(&record, "status")) {
                 record["status"] = json!("interrupted");

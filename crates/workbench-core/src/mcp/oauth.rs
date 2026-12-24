@@ -1,11 +1,15 @@
 //! Signing in to a server with OAuth 2.1: finding its authorization server, registering a client (or using one the user
 //! registered), PKCE, tokens and their refresh. Everything is kept in the runtime's secrets file.
+use std::net::SocketAddr;
+
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use reqwest::redirect::Policy;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use url::Url;
-use workbench_telemetry::network::SendNoted;
+use url::{Host, Url};
+use workbench_telemetry::network::{SendNoted, client_builder};
+use workbench_tools::public_address::is_private_host;
 
 use super::{McpClient, McpError, Target, locked, secret_key};
 
@@ -46,18 +50,99 @@ fn challenge_value(header: Option<&str>, key: &str) -> Option<String> {
     })
 }
 
-/// Only web addresses may be opened in the browser or sent a credential; a server's metadata could name anything else.
-fn web_address(value: &str, name: &str) -> Result<String, McpError> {
+/// A web address without credentials; origin and network policy are applied separately.
+fn web_address(value: &str, name: &str) -> Result<Url, McpError> {
     let parsed = Url::parse(value)
         .map_err(|_| McpError::failed(format!("The server's {name} is not an address")))?;
-    let local = matches!(parsed.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"));
-    if parsed.scheme() == "https" || (parsed.scheme() == "http" && local) {
-        Ok(value.to_owned())
-    } else {
-        Err(McpError::failed(format!(
+    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+        return Err(McpError::failed(format!(
             "The server's {name} must use https"
-        )))
+        )));
     }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(McpError::failed(format!(
+            "The server's {name} must not contain credentials"
+        )));
+    }
+    Ok(parsed)
+}
+
+/// A server-selected address that must stay at an already trusted origin.
+fn same_origin_address(
+    value: &str,
+    name: &str,
+    origin: &str,
+    origin_name: &str,
+) -> Result<Url, McpError> {
+    let parsed = web_address(value, name)?;
+    if parsed.origin().ascii_serialization() != origin {
+        return Err(McpError::failed(format!(
+            "The server's {name} must use the {origin_name}'s origin"
+        )));
+    }
+    Ok(parsed)
+}
+
+/// A derived address may share its trusted origin or use a public HTTPS origin.
+fn origin_or_public_address(
+    value: &str,
+    name: &str,
+    trusted_origin: &str,
+    origin_name: &str,
+) -> Result<Url, McpError> {
+    let parsed = web_address(value, name)?;
+    let same_origin = parsed.origin().ascii_serialization() == trusted_origin;
+    if !same_origin
+        && (parsed.scheme() != "https" || is_private_host(parsed.host_str().unwrap_or_default()))
+    {
+        return Err(McpError::failed(format!(
+            "The server's {name} must use the {origin_name}'s origin or a public https address"
+        )));
+    }
+    Ok(parsed)
+}
+
+/// A no-redirect client whose DNS answers are checked and pinned for this OAuth request.
+async fn oauth_client(
+    address: &Url,
+    target_origin: &str,
+    name: &str,
+) -> Result<reqwest::Client, McpError> {
+    let same_origin = address.origin().ascii_serialization() == target_origin;
+    let host = address
+        .host_str()
+        .ok_or_else(|| McpError::failed(format!("The server's {name} has no host")))?;
+    let explicitly_private = same_origin && is_private_host(host);
+    if !same_origin && (address.scheme() != "https" || is_private_host(host)) {
+        return Err(McpError::failed(format!(
+            "The server's {name} must use its origin or a public https address"
+        )));
+    }
+
+    let mut builder = client_builder().redirect(Policy::none()).no_proxy();
+    if let Some(Host::Domain(domain)) = address.host() {
+        let port = address
+            .port_or_known_default()
+            .ok_or_else(|| McpError::failed(format!("The server's {name} has no port")))?;
+        let destinations: Vec<SocketAddr> = tokio::net::lookup_host((domain, port))
+            .await
+            .map_err(|_| McpError::failed(format!("Could not resolve the server's {name}")))?
+            .collect();
+        if destinations.is_empty()
+            || (!explicitly_private
+                && destinations
+                    .iter()
+                    .any(|answer| is_private_host(&answer.ip().to_string())))
+        {
+            return Err(McpError::failed(format!(
+                "The server's {name} resolved to an address that is not allowed"
+            )));
+        }
+        builder = builder.resolve_to_addrs(domain, &destinations);
+    }
+    builder
+        .build()
+        .map_err(|error| McpError::failed(error.without_url().to_string()))
 }
 
 impl McpClient {
@@ -67,28 +152,45 @@ impl McpClient {
         saved.get("access_token")?.as_str().map(str::to_owned)
     }
 
-    async fn get_json(&self, url: &str) -> Option<Value> {
-        let response = self
-            .http
-            .get(url)
+    async fn get_json(
+        &self,
+        target_origin: &str,
+        url: &str,
+        name: &str,
+    ) -> Result<Option<Value>, McpError> {
+        let address = web_address(url, name)?;
+        let http = oauth_client(&address, target_origin, name).await?;
+        let response = match http
+            .get(address)
             .header("accept", "application/json")
             .send_noted()
             .await
-            .ok()?;
+        {
+            Ok(response) => response,
+            Err(_) => return Ok(None),
+        };
         if !response.status().is_success() {
-            return None;
+            return Ok(None);
         }
-        serde_json::from_str(&response.text().await.ok()?).ok()
+        let Ok(text) = response.text().await else {
+            return Ok(None);
+        };
+        Ok(serde_json::from_str(&text).ok())
     }
 
     /// The first of a set of well-known addresses that answers.
-    async fn first_json(&self, candidates: Vec<String>) -> Option<Value> {
+    async fn first_json(
+        &self,
+        target_origin: &str,
+        candidates: Vec<String>,
+        name: &str,
+    ) -> Result<Option<Value>, McpError> {
         for candidate in candidates {
-            if let Some(found) = self.get_json(&candidate).await {
-                return Some(found);
+            if let Some(found) = self.get_json(target_origin, &candidate, name).await? {
+                return Ok(Some(found));
             }
         }
-        None
+        Ok(None)
     }
 
     /// Finds the server's protected-resource metadata and its authorization server's.
@@ -97,19 +199,23 @@ impl McpClient {
         target: &Target,
         challenge: Option<&str>,
     ) -> Result<Endpoints, McpError> {
-        let server = Url::parse(&target.url)
-            .map_err(|_| McpError::failed("The server's address is not valid"))?;
+        let server = web_address(&target.url, "address")?;
         let origin = server.origin().ascii_serialization();
         let path = server.path().trim_end_matches('/');
         let mut candidates = Vec::new();
         if let Some(named) = challenge_value(challenge, "resource_metadata") {
-            candidates.push(named);
+            candidates.push(
+                same_origin_address(&named, "protected-resource metadata", &origin, "MCP server")?
+                    .to_string(),
+            );
         }
         candidates.push(format!(
             "{origin}/.well-known/oauth-protected-resource{path}"
         ));
         candidates.push(format!("{origin}/.well-known/oauth-protected-resource"));
-        let resource_metadata = self.first_json(candidates).await;
+        let resource_metadata = self
+            .first_json(&origin, candidates, "protected-resource metadata")
+            .await?;
         let issuer = resource_metadata
             .as_ref()
             .and_then(|metadata| {
@@ -120,8 +226,8 @@ impl McpClient {
                     .map(str::to_owned)
             })
             .unwrap_or_else(|| origin.clone());
-        let issuer_url = Url::parse(&issuer)
-            .map_err(|_| McpError::failed("The server's authorization server is not an address"))?;
+        let issuer_url =
+            origin_or_public_address(&issuer, "authorization server", &origin, "MCP server")?;
         let issuer_origin = issuer_url.origin().ascii_serialization();
         let issuer_path = issuer_url.path().trim_end_matches('/');
         let mut places = vec![format!(
@@ -135,7 +241,9 @@ impl McpClient {
         } else {
             places.push(format!("{issuer_origin}/.well-known/openid-configuration"));
         }
-        let metadata = self.first_json(places).await;
+        let metadata = self
+            .first_json(&origin, places, "authorization-server metadata")
+            .await?;
         let named = |key: &str, fallback: &str| {
             metadata
                 .as_ref()
@@ -164,16 +272,33 @@ impl McpClient {
         });
         Ok(Endpoints {
             secret_in_header,
-            authorization: web_address(
+            authorization: origin_or_public_address(
                 &named("authorization_endpoint", "/authorize"),
                 "sign-in page",
-            )?,
-            token: web_address(&named("token_endpoint", "/token"), "token endpoint")?,
+                &issuer_origin,
+                "authorization server",
+            )?
+            .to_string(),
+            token: origin_or_public_address(
+                &named("token_endpoint", "/token"),
+                "token endpoint",
+                &issuer_origin,
+                "authorization server",
+            )?
+            .to_string(),
             registration: match metadata
                 .as_ref()
                 .and_then(|found| found.get("registration_endpoint")?.as_str())
             {
-                Some(address) => Some(web_address(address, "registration endpoint")?),
+                Some(address) => Some(
+                    origin_or_public_address(
+                        address,
+                        "registration endpoint",
+                        &issuer_origin,
+                        "authorization server",
+                    )?
+                    .to_string(),
+                ),
                 None if metadata.is_none() => Some(format!("{issuer_origin}/register")),
                 None => None,
             },
@@ -202,9 +327,13 @@ impl McpClient {
             "response_types": ["code"],
             "token_endpoint_auth_method": "none",
         });
-        let response = self
-            .http
-            .post(register)
+        let origin = web_address(&target.url, "address")?
+            .origin()
+            .ascii_serialization();
+        let address = web_address(register, "registration endpoint")?;
+        let http = oauth_client(&address, &origin, "registration endpoint").await?;
+        let response = http
+            .post(address)
             .header("content-type", "application/json")
             .body(body.to_string())
             .send_noted()
@@ -256,8 +385,12 @@ impl McpClient {
             .await
             .map_err(|error| McpError::failed(error.to_string()))?;
         let challenge_text = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
-        let mut address = Url::parse(&endpoints.authorization)
-            .map_err(|_| McpError::failed("The server's sign-in page is not an address"))?;
+        let mut address = web_address(&endpoints.authorization, "sign-in page")?;
+        let origin = web_address(&target.url, "address")?
+            .origin()
+            .ascii_serialization();
+        // The browser resolves the name itself, so check it again immediately before handing the address over.
+        oauth_client(&address, &origin, "sign-in page").await?;
         {
             let mut query = address.query_pairs_mut();
             query.append_pair("response_type", "code");
@@ -314,9 +447,13 @@ impl McpClient {
             }
             pairs.finish()
         };
-        let mut request = self
-            .http
-            .post(endpoint)
+        let origin = web_address(&target.url, "address")?
+            .origin()
+            .ascii_serialization();
+        let address = web_address(endpoint, "token endpoint")?;
+        let http = oauth_client(&address, &origin, "token endpoint").await?;
+        let mut request = http
+            .post(address)
             .header("content-type", "application/x-www-form-urlencoded")
             .header("accept", "application/json")
             .body(body);
@@ -433,5 +570,79 @@ impl McpClient {
         )
         .await
         .is_ok()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn oauth_addresses_keep_their_trusted_origins() {
+        let target_origin = "https://mcp.example";
+        assert!(
+            same_origin_address(
+                "https://mcp.example/oauth-metadata",
+                "protected-resource metadata",
+                target_origin,
+                "MCP server",
+            )
+            .is_ok()
+        );
+        assert!(
+            same_origin_address(
+                "https://127.0.0.1/oauth-metadata",
+                "protected-resource metadata",
+                target_origin,
+                "MCP server",
+            )
+            .is_err()
+        );
+
+        let issuer = origin_or_public_address(
+            "https://login.example/tenant",
+            "authorization server",
+            target_origin,
+            "MCP server",
+        )
+        .expect("a public authorization server");
+        let issuer_origin = issuer.origin().ascii_serialization();
+        assert!(
+            origin_or_public_address(
+                "https://tokens.example/token",
+                "token endpoint",
+                &issuer_origin,
+                "authorization server",
+            )
+            .is_ok()
+        );
+        assert!(
+            origin_or_public_address(
+                "https://169.254.169.254/token",
+                "token endpoint",
+                &issuer_origin,
+                "authorization server",
+            )
+            .is_err()
+        );
+        assert!(
+            origin_or_public_address(
+                "http://login.example/",
+                "authorization server",
+                target_origin,
+                "MCP server",
+            )
+            .is_err()
+        );
+        assert!(
+            origin_or_public_address(
+                "http://127.0.0.1:3000/",
+                "authorization server",
+                "http://127.0.0.1:3000",
+                "MCP server",
+            )
+            .is_ok(),
+            "an explicitly configured local server remains supported"
+        );
     }
 }
