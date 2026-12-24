@@ -25,13 +25,15 @@ const HANDSHAKE: Duration = Duration::from_secs(15);
 /// How long a request may take, as the official SDKs allow by default.
 const REQUEST: Duration = Duration::from_secs(60);
 
-/// A local server to start and talk to over stdio, already allowed by the user.
+/// A local server to start and talk to over stdio, already allowed by the user and confined to its workspace.
 #[derive(Clone, Debug, Default)]
 pub struct LocalCommand {
     pub program: String,
     pub args: Vec<String>,
     pub env: BTreeMap<String, String>,
-    pub cwd: Option<PathBuf>,
+    pub cwd: PathBuf,
+    pub data_root: PathBuf,
+    pub readable: Vec<String>,
 }
 
 /// What the client needs to reach one MCP server.

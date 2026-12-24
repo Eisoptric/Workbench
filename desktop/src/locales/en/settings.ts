@@ -53,8 +53,8 @@ export default {
   "Local Program": "Local program",
   "An MCP server reached over HTTP(S). Tools are discovered automatically.": "An MCP server you reach over HTTP(S). The app finds its tools automatically.",
   "Connect MCP": "Connect server",
-  "A server the app starts on this computer and talks to over stdio. It runs only after you allow its exact command. No shell is used, so ~, $VARIABLES and pipes are not expanded: write full paths.":
-    "A server the app starts on this computer and talks to over stdio. It runs only after you allow its exact command. Commands don't run in a shell, so ~, $VARIABLES, and pipes aren't expanded. Use full paths.",
+  "A server the app starts on this computer and talks to over stdio. It runs in the command sandbox only after you allow its exact command. No shell is used, so ~, $VARIABLES and pipes are not expanded: write full paths.":
+    "A server the app starts on this computer and talks to over stdio. It runs in the command sandbox only after you allow its exact command. Commands don't run in a shell, so ~, $VARIABLES, and pipes aren't expanded. Use full paths.",
   "Add Local Server": "Add local server",
   "Installed MCP Servers": "Installed MCP servers",
   "Could not save tool configuration": "Could not save the tool settings",

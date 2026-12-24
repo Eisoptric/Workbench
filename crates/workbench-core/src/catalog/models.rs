@@ -266,6 +266,20 @@ impl Kernel {
                 ),
             );
         }
+        let readable = server
+            .get("pluginName")
+            .and_then(Value::as_str)
+            .filter(|name| !name.is_empty())
+            .map(|name| {
+                vec![self
+                    .store
+                    .root()
+                    .join("plugins")
+                    .join(name)
+                    .to_string_lossy()
+                    .into_owned()]
+            })
+            .unwrap_or_default();
         Ok(Target {
             id: id.to_owned(),
             url: text(server, "url").to_owned(),
@@ -274,7 +288,9 @@ impl Kernel {
                 program: text(command, "program").to_owned(),
                 args: strings(command, "args"),
                 env: variables,
-                cwd: Some(self.store.root().join("workspace")),
+                cwd: self.store.root().join("workspace"),
+                data_root: self.store.root().to_path_buf(),
+                readable,
             }),
         })
     }

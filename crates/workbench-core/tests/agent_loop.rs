@@ -391,7 +391,7 @@ async fn a_hook_gets_the_call_on_stdin_and_a_post_tool_hook_can_add_feedback() {
 // Its commands are sh; on Windows they run in cmd.exe, where hooks and checks are not yet tested.
 #[cfg(unix)]
 #[tokio::test]
-async fn a_project_s_hooks_run_only_once_that_exact_set_is_allowed() {
+async fn a_project_s_hooks_run_only_once_that_exact_set_is_allowed_and_in_the_sandbox() {
     let setup = setup(
         vec![
             json!([call("code", json!({ "command": "echo hi" }))]),
@@ -404,7 +404,9 @@ async fn a_project_s_hooks_run_only_once_that_exact_set_is_allowed() {
     .await;
     std::fs::create_dir_all(setup.folder.join(".workbench")).expect("a folder");
     let marker = setup.folder.join("hook-ran");
-    std::fs::write(setup.folder.join(".workbench/hooks.json"), json!({ "hooks": [{ "event": "pre_tool", "command": format!("touch '{}'", marker.display()) }] }).to_string()).expect("a file");
+    let script = setup.folder.join(".workbench/hook.sh");
+    std::fs::write(&script, format!("touch '{}'\n", marker.display())).expect("a script");
+    std::fs::write(setup.folder.join(".workbench/hooks.json"), json!({ "hooks": [{ "event": "pre_tool", "command": "sh .workbench/hook.sh" }] }).to_string()).expect("a file");
     let run = setup.turn("go").await;
     assert_eq!(run["status"], "completed", "{run}");
     assert!(
@@ -426,8 +428,22 @@ async fn a_project_s_hooks_run_only_once_that_exact_set_is_allowed() {
         .approve_hooks(&setup.project, ".workbench/hooks.json", &print)
         .await
         .expect("allowed");
+    let escaped = setup._data.path().join("hook-escaped");
+    std::fs::write(
+        &script,
+        format!(
+            "touch '{}'\ntouch '{}'\n",
+            escaped.display(),
+            marker.display()
+        ),
+    )
+    .expect("the approved script changed");
     setup.turn("again").await;
-    assert!(marker.exists());
+    assert!(marker.exists(), "the hook may still write in its project");
+    assert!(
+        !escaped.exists(),
+        "changed hook bytes cannot write into the app's data folder"
+    );
 }
 
 // Its commands are sh; on Windows they run in cmd.exe, where hooks and checks are not yet tested.

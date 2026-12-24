@@ -6,6 +6,7 @@ The major changes in each Eisoptric Workbench release, for deciding whether to u
 
 ### Security
 
+- **Project hooks and local MCP servers stay inside the command sandbox after approval.** A project could replace a script named by an approved hook or local MCP command and have the new bytes run with the user's full authority. These processes now get workspace access while the app's data and credential folders stay hidden, and they do not start when the operating-system sandbox is unavailable.
 - **Two libraries with published security advisories are updated.** serde_json, which reads the JSON the app receives from model providers, MCP servers and agents, is now 1.0.157: before it, parsing a value from untrusted input could overflow the stack (RUSTSEC-2026-0650), and reading a raw value out of a map skipped its validation (RUSTSEC-2026-0649). DOMPurify, which cleans the documentation a language server shows when you hover over code, is now 3.5.1, past two high-severity advisories (GHSA-qm7q-q8h9-jg8q, GHSA-hrxw-jjj6-2g2j).
 
 ## 0.7.1 (2026-11-23)

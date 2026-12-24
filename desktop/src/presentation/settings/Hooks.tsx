@@ -146,7 +146,7 @@ export function HooksPage(props: { projects: Project[]; onError: (message: strin
                 </Button>
               </div>
               <HookList hooks={set.hooks} />
-              {!set.approved ? <RowDescription>{t("These commands come with the folder and run with your permissions. Read them before allowing.")}</RowDescription> : null}
+              {!set.approved ? <RowDescription>{t("These commands come with the folder and run in the command sandbox. Read them before allowing.")}</RowDescription> : null}
             </SettingsRow>
           ))) : <RowDescription>{t("No project has hooks in either file:")} <code>.workbench/hooks.json</code>, <code>.claude/settings.json</code></RowDescription>}
         </SettingsCard>

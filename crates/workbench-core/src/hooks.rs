@@ -1,6 +1,6 @@
 //! Running hooks around an agent's tool calls and at the end of its turn. The user's hooks (Settings → Hooks) run as set. A
 //! project's (`.workbench/hooks.json`, and the hooks of its `.claude/settings.json`) come with the folder, so they run only once
-//! the user has allowed that exact set; any change asks again.
+//! the user has allowed that exact set, and only in the command sandbox; any change asks again.
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -61,10 +61,38 @@ pub(crate) struct HookOutcome {
     pub reason: Option<String>,
 }
 
+/// One runnable hook, with whether its repository-controlled command requires the sandbox.
+struct ActiveHook {
+    hook: Hook,
+    sandboxed: bool,
+}
+
 /// Runs one hook with its JSON on stdin, in the chat's folder.
-async fn run_hook(hook: &Hook, input: &Value, cwd: &Path) -> Captured {
+async fn run_hook(
+    hook: &Hook,
+    input: &Value,
+    cwd: &Path,
+    sandboxed: bool,
+    data_root: &Path,
+) -> Option<Captured> {
     let env = process_env();
-    let shell = shell_invocation(&hook.command, "/bin/sh", Platform::current(), &env);
+    let mut shell = shell_invocation(&hook.command, "/bin/sh", Platform::current(), &env);
+    if sandboxed {
+        shell = match crate::research::required_sandboxed_invocation(data_root, shell, cwd, &[]) {
+            Ok(invocation) => invocation,
+            Err(reason) => {
+                log(
+                    "agent",
+                    "warning",
+                    &format!(
+                        "hook did not run because its required sandbox is unavailable ({reason}): {}",
+                        hook.command
+                    ),
+                );
+                return None;
+            }
+        };
+    }
     let timeout = hook
         .timeout_ms
         .unwrap_or(DEFAULT_TIMEOUT_MS)
@@ -87,7 +115,7 @@ async fn run_hook(hook: &Hook, input: &Value, cwd: &Path) -> Captured {
     .await;
     result.stdout = js::suffix(js::trim(&result.stdout), OUTPUT_LIMIT).to_owned();
     result.stderr = js::suffix(js::trim(&result.stderr), OUTPUT_LIMIT).to_owned();
-    result
+    Some(result)
 }
 
 /// How a hook failed, for the log.
@@ -289,20 +317,26 @@ impl Kernel {
         run: &Value,
         event: HookEvent,
         tool: &str,
-    ) -> Option<(Vec<Hook>, PathBuf)> {
+    ) -> Option<(Vec<ActiveHook>, PathBuf)> {
         let thread = self.find_thread(text(run, "threadId"));
         let project = thread
             .as_ref()
             .map(|thread| text(thread, "projectId"))
             .filter(|id| !id.is_empty());
         let sets = self.hook_sets(project).await;
-        let hooks: Vec<Hook> = sets
+        let hooks: Vec<ActiveHook> = sets
             .into_iter()
             .filter(|set| set.approved)
-            .flat_map(|set| set.hooks)
-            .filter(|hook| {
-                hook.event == event
-                    && (event == HookEvent::Stop || matches_tool(hook.matcher.as_deref(), tool))
+            .flat_map(|set| {
+                let sandboxed = matches!(set.source, "project-file" | "claude-file");
+                set.hooks
+                    .into_iter()
+                    .map(move |hook| ActiveHook { hook, sandboxed })
+            })
+            .filter(|active| {
+                active.hook.event == event
+                    && (event == HookEvent::Stop
+                        || matches_tool(active.hook.matcher.as_deref(), tool))
             })
             .collect();
         if hooks.is_empty() {
@@ -336,14 +370,25 @@ impl Kernel {
             return HookOutcome::default();
         };
         let mut outcome = HookOutcome::default();
-        for hook in &hooks {
+        for active in &hooks {
+            let hook = &active.hook;
             let input = payload(
                 HookEvent::PreTool,
                 agent,
                 run,
                 json!({ "tool": tool, "tool_name": tool, "arguments": arguments, "tool_input": arguments }),
             );
-            let result = run_hook(hook, &input, &cwd).await;
+            let Some(result) = run_hook(
+                hook,
+                &input,
+                &cwd,
+                active.sandboxed,
+                self.store.root(),
+            )
+            .await
+            else {
+                continue;
+            };
             if result.code == Some(2) {
                 let reason = if result.stderr.is_empty() {
                     format!("Blocked by the hook: {}", hook.command)
@@ -406,7 +451,8 @@ impl Kernel {
         let result_value = action.get("result").cloned().unwrap_or(Value::Null);
         let arguments = action.get("arguments").cloned().unwrap_or(Value::Null);
         let mut feedback = Vec::new();
-        for hook in &hooks {
+        for active in &hooks {
+            let hook = &active.hook;
             let input = payload(
                 HookEvent::PostTool,
                 agent,
@@ -416,7 +462,17 @@ impl Kernel {
                     "status": text(&action, "status"), "result": result_value, "tool_response": result_value,
                 }),
             );
-            let result = run_hook(hook, &input, &cwd).await;
+            let Some(result) = run_hook(
+                hook,
+                &input,
+                &cwd,
+                active.sandboxed,
+                self.store.root(),
+            )
+            .await
+            else {
+                continue;
+            };
             if result.code == Some(2) && !result.stderr.is_empty() {
                 feedback.push(result.stderr);
             } else if result.code != Some(0) {
@@ -472,14 +528,25 @@ impl Kernel {
             .filter_map(|file| file.get("path").cloned())
             .collect();
         let mut messages = Vec::new();
-        for hook in &hooks {
+        for active in &hooks {
+            let hook = &active.hook;
             let input = payload(
                 HookEvent::Stop,
                 &agent,
                 run,
                 json!({ "input": text(run, "input"), "output": text(run, "output"), "changed_files": changed }),
             );
-            let result = run_hook(hook, &input, &cwd).await;
+            let Some(result) = run_hook(
+                hook,
+                &input,
+                &cwd,
+                active.sandboxed,
+                self.store.root(),
+            )
+            .await
+            else {
+                continue;
+            };
             if result.code == Some(2) {
                 messages.push(if result.stderr.is_empty() {
                     format!("The stop hook `{}` asked you to continue.", hook.command)

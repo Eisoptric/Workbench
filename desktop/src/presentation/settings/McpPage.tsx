@@ -251,7 +251,7 @@ export function McpPage(props: {
         ) : (
           <>
             <p className="text-[12.5px] text-muted-foreground">
-              {t("A server the app starts on this computer and talks to over stdio. It runs only after you allow its exact command. No shell is used, so ~, $VARIABLES and pipes are not expanded: write full paths.")}
+              {t("A server the app starts on this computer and talks to over stdio. It runs in the command sandbox only after you allow its exact command. No shell is used, so ~, $VARIABLES and pipes are not expanded: write full paths.")}
             </p>
             <div className="mt-2 grid gap-2">
               <Input aria-label={t("Server name")} value={commandName} placeholder={t("Name (optional)")} onChange={(event) => setCommandName(event.target.value)} />

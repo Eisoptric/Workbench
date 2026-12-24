@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 use tokio::process::Command;
 use workbench_tools::confine::{Confinement, confine, credential_folders, shared_caches};
-use workbench_tools::sandbox::Platform;
+use workbench_tools::sandbox::{Platform, SandboxMode, SandboxSettings};
 use workbench_tools::shell::Invocation;
 
 /// The folder in a run's records that its program writes its own files to.
@@ -511,6 +511,35 @@ pub(crate) fn sandboxed_invocation(
         &workbench_tools::shell::process_env(),
     )
     .invocation
+}
+
+/// A repository-controlled program in a required workspace sandbox, without an unsafe unsandboxed fallback.
+pub(crate) fn required_sandboxed_invocation(
+    data_root: &Path,
+    invocation: Invocation,
+    root: &Path,
+    readable: &[String],
+) -> Result<Invocation, String> {
+    let plan = workbench_tools::sandbox::wrap_command(
+        invocation,
+        SandboxSettings {
+            mode: SandboxMode::WorkspaceWrite,
+            network: true,
+        },
+        &root.to_string_lossy(),
+        &[],
+        &hidden_from_commands(data_root),
+        readable,
+        workbench_tools::sandbox::Platform::current(),
+        &workbench_tools::shell::process_env(),
+    );
+    if plan.sandboxed {
+        Ok(plan.invocation)
+    } else {
+        Err(plan
+            .reason
+            .unwrap_or_else(|| "the operating-system sandbox is unavailable".to_owned()))
+    }
 }
 
 /// What a sandboxed command may neither read nor write: the app's data folders (the runtime's token, the keys, every

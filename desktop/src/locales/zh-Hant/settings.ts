@@ -103,8 +103,8 @@ export default {
   "Local Program": "本機程式",
   "An MCP server reached over HTTP(S). Tools are discovered automatically.": "透過 HTTP(S) 連線的 MCP 伺服器。本 App 會自動偵測它的工具。",
   "Connect MCP": "連線伺服器",
-  "A server the app starts on this computer and talks to over stdio. It runs only after you allow its exact command. No shell is used, so ~, $VARIABLES and pipes are not expanded: write full paths.":
-    "由本 App 在這台電腦上啟動，並透過 stdio 通訊的伺服器。你必須先允許它的確切指令，它才會執行。指令不經過 shell，因此 ~、$VARIABLES 與管線都不會展開，請使用完整路徑。",
+  "A server the app starts on this computer and talks to over stdio. It runs in the command sandbox only after you allow its exact command. No shell is used, so ~, $VARIABLES and pipes are not expanded: write full paths.":
+    "由本 App 在這台電腦上啟動，並透過 stdio 通訊的伺服器。你必須先允許它的確切指令，它才會在指令沙盒中執行。指令不經過 shell，因此 ~、$VARIABLES 與管線都不會展開，請使用完整路徑。",
   "Name (optional)": "名稱（選填）",
   "Environment variables, one per line (optional)\nGITHUB_TOKEN=…": "環境變數，每行一個（選填）\nGITHUB_TOKEN=…",
   "Add Local Server": "新增本機伺服器",

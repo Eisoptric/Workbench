@@ -31,7 +31,9 @@ mod trash;
 mod workers;
 
 pub use data::DataOverlapRequest;
-pub(crate) use isolation::{hidden_from_commands, sandboxed_invocation};
+pub(crate) use isolation::{
+    hidden_from_commands, required_sandboxed_invocation, sandboxed_invocation,
+};
 pub use labels::RunDigest;
 pub use remote::worker_entry;
 

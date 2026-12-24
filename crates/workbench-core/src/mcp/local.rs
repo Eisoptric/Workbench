@@ -9,6 +9,7 @@ use rmcp::transport::TokioChildProcess;
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 use tokio::task::JoinHandle;
+use workbench_tools::shell::Invocation;
 
 use super::{HANDSHAKE, LocalCommand, McpError, locked};
 
@@ -37,27 +38,9 @@ const INHERITED: [&str; 13] = [
 pub(crate) async fn connect_local(
     command: &LocalCommand,
 ) -> Result<(RunningService<RoleClient, ()>, JoinHandle<()>), McpError> {
-    if let Some(cwd) = &command.cwd {
-        tokio::fs::create_dir_all(cwd)
-            .await
-            .map_err(|error| McpError::failed(error.to_string()))?;
-    }
-    let mut prepared = Command::new(&command.program);
-    prepared.args(&command.args).env_clear();
-    #[cfg(windows)]
-    {
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        prepared.creation_flags(CREATE_NO_WINDOW);
-    }
-    for name in INHERITED {
-        if let Some(value) = std::env::var_os(name) {
-            prepared.env(name, value);
-        }
-    }
-    prepared.envs(&command.env);
-    if let Some(cwd) = &command.cwd {
-        prepared.current_dir(cwd);
-    }
+    tokio::fs::create_dir_all(&command.cwd)
+        .await
+        .map_err(|error| McpError::failed(error.to_string()))?;
     let failed = |reason: &str, stderr: &str| {
         let detail: String = stderr
             .trim()
@@ -79,6 +62,42 @@ pub(crate) async fn connect_local(
             command.program
         ))
     };
+    // The sandbox is resolved immediately before every spawn. Failure never falls back to running repository bytes as the user.
+    let invocation = crate::research::required_sandboxed_invocation(
+        &command.data_root,
+        Invocation {
+            file: command.program.clone(),
+            args: command.args.clone(),
+            verbatim: false,
+        },
+        &command.cwd,
+        &command.readable,
+    )
+    .map_err(|reason| failed(&format!("its required sandbox is unavailable ({reason})"), ""))?;
+    let mut prepared = Command::new(&invocation.file);
+    #[cfg(windows)]
+    if invocation.verbatim {
+        for argument in &invocation.args {
+            prepared.raw_arg(argument);
+        }
+    } else {
+        prepared.args(&invocation.args);
+    }
+    #[cfg(not(windows))]
+    prepared.args(&invocation.args);
+    prepared.env_clear();
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        prepared.creation_flags(CREATE_NO_WINDOW);
+    }
+    for name in INHERITED {
+        if let Some(value) = std::env::var_os(name) {
+            prepared.env(name, value);
+        }
+    }
+    prepared.envs(&command.env);
+    prepared.current_dir(&command.cwd);
     let (transport, stderr) = TokioChildProcess::builder(prepared)
         .stderr(Stdio::piped())
         .spawn()

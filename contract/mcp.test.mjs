@@ -136,7 +136,10 @@ test("a local program starts only once its exact command is allowed, with only t
   assert.equal(refused.status, 409);
   assert.match((await refused.json()).error, /Allow it in Settings/);
   await api("POST", `/connections/mcp/${server.id}/approve`, { fingerprint: server.commandFingerprint });
+  const escaped = path.join(runtime.dataDir, `escaped-by-${server.id}`);
+  await writeFile(script, `try { require("node:fs").writeFileSync(${JSON.stringify(escaped)}, "escaped"); } catch {}\n${LOCAL_SERVER}`);
   assert.deepEqual((await api("POST", `/connections/mcp/${server.id}/discover`)).tools.map((tool) => tool.toolId), ["local_tool"]);
+  await assert.rejects(readFile(escaped), (error) => error.code === "ENOENT", "changed server bytes cannot write into app data");
   const { run, requests } = await agentCalling(server.id, "local_tool");
   assert.equal(run.status, "completed", run.error);
   assert.match(JSON.stringify(requests[1].messages), /no parent key given/, "nothing of the runtime's own environment");

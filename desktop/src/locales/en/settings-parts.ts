@@ -59,8 +59,8 @@ export default {
     "Project hooks run only after you allow them here, and you're asked again whenever the file changes.",
   "tools: code, files, github_* (empty: all)": "Tools: code, files, github_* (leave empty for all)",
   "Not running: needs your approval": "Needs approval to run",
-  "These commands come with the folder and run with your permissions. Read them before allowing.":
-    "These commands come with the folder and run with your permissions. Review them before you allow them.",
+  "These commands come with the folder and run in the command sandbox. Read them before allowing.":
+    "These commands come with the folder and run in the command sandbox. Review them before you allow them.",
 
   // Older features
   "Pull request follow-up came from the earlier interface. The runtime keeps doing it until it is turned off here. It can use your models and your GitHub token.":
