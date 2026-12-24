@@ -4,13 +4,17 @@ use std::path::{Path, PathBuf};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
-use tokio::io::AsyncReadExt;
 use workbench_domain::research::{
     id_prefix, is_id, new_record, sample_identity, sha256_hex, unusable,
 };
+use workbench_domain::skills::workspace::Workspace;
 use workbench_domain::time::{iso_time, now_millis};
+use workbench_tools::anchored::{
+    create_workspace_file, read_workspace_directory, read_workspace_limited,
+    read_workspace_optional, remove_workspace_file, workspace_file_kind,
+};
 
-use super::{is_link, pretty, read_folder, write_whole};
+use super::{is_link, pretty};
 use crate::records::text;
 use crate::{CoreError, Kernel};
 
@@ -113,14 +117,21 @@ async fn destination(root: &Path, relative: &str) -> Result<PathBuf, CoreError> 
     Ok(path)
 }
 
-/// Reads a bounded snapshot rather than a changing source's eventual full size.
-async fn bounded(path: &Path, limit: u64) -> Result<Vec<u8>, CoreError> {
-    let mut bytes = Vec::new();
-    tokio::fs::File::open(path)
-        .await?
-        .take(limit + 1)
-        .read_to_end(&mut bytes)
-        .await?;
+/// Reads a bounded file through root-anchored handles and keeps link failures at the bundle boundary.
+async fn bounded_workspace(
+    workspace: &Workspace,
+    relative: &str,
+    limit: u64,
+) -> Result<Vec<u8>, CoreError> {
+    let bytes = read_workspace_limited(workspace, relative, Some(limit))
+        .await
+        .map_err(|error| {
+            if error.kind() == std::io::ErrorKind::PermissionDenied {
+                CoreError::new(403, "Research bundles never follow symbolic links.")
+            } else {
+                error.into()
+            }
+        })?;
     if bytes.len() as u64 > limit {
         return Err(CoreError::new(
             413,
@@ -128,6 +139,108 @@ async fn bounded(path: &Path, limit: u64) -> Result<Vec<u8>, CoreError> {
         ));
     }
     Ok(bytes)
+}
+
+/// Whether a bundle destination exists, without reopening a checked host pathname.
+async fn workspace_exists(workspace: &Workspace, relative: &str) -> Result<bool, CoreError> {
+    match workspace_file_kind(workspace, relative).await {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => Err(CoreError::new(
+            403,
+            "Research bundles never follow symbolic links.",
+        )),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// A record decoded from an anchored workspace file, with the ordinary damaged-record wording.
+async fn workspace_record(workspace: &Workspace, relative: &str) -> Result<Option<Value>, String> {
+    let Some(bytes) = read_workspace_optional(workspace, relative)
+        .await
+        .map_err(|error| error.to_string())?
+    else {
+        return Ok(None);
+    };
+    let record: Value =
+        serde_json::from_slice(&bytes).map_err(|error| format!("It cannot be read: {error}."))?;
+    match unusable(&record) {
+        Some(reason) => Err(reason),
+        None => Ok(Some(record)),
+    }
+}
+
+/// Research records decoded from a directory that cannot be redirected after its link check.
+async fn workspace_records(
+    workspace: &Workspace,
+    folder: &str,
+) -> Result<(Vec<Value>, Vec<Value>), CoreError> {
+    let entries = match read_workspace_directory(workspace, folder).await {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok((Vec::new(), Vec::new()));
+        }
+        Err(error) => return Err(error.into()),
+    };
+    let mut items = Vec::new();
+    let mut problems = Vec::new();
+    for entry in entries {
+        let Some(id) = entry.name.strip_suffix(".json").filter(|id| is_id(id)) else {
+            continue;
+        };
+        match workspace_record(workspace, &format!("{folder}/{}", entry.name)).await {
+            Ok(Some(record)) => items.push(record),
+            Ok(None) => {}
+            Err(error) => problems.push(json!({ "id": id, "error": error })),
+        }
+    }
+    items.sort_by_key(|item| {
+        (
+            item.get("createdAt")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned(),
+            item.get("id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned(),
+        )
+    });
+    Ok((items, problems))
+}
+
+/// Run records decoded from anchored run directories.
+async fn workspace_runs(
+    workspace: &Workspace,
+    records: &str,
+) -> Result<(Vec<Value>, Vec<Value>), CoreError> {
+    let folder = format!("{records}/runs");
+    let entries = match read_workspace_directory(workspace, &folder).await {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok((Vec::new(), Vec::new()));
+        }
+        Err(error) => return Err(error.into()),
+    };
+    let mut items = Vec::new();
+    let mut problems = Vec::new();
+    for entry in entries {
+        if !is_id(&entry.name) {
+            continue;
+        }
+        match workspace_record(workspace, &format!("{folder}/{}/run.json", entry.name)).await {
+            Ok(Some(record)) => items.push(record),
+            Ok(None) => {}
+            Err(error) => problems.push(json!({ "id": entry.name, "error": error })),
+        }
+    }
+    items.sort_by_key(|item| {
+        (
+            text(item, "createdAt").to_owned(),
+            text(item, "id").to_owned(),
+        )
+    });
+    Ok((items, problems))
 }
 
 /// Escapes user/model content for static HTML, including titles and observations.
@@ -436,6 +549,9 @@ impl Kernel {
     /// Collects this project's research evidence only. Referenced weights/data/environments are never fetched.
     async fn collect_bundle(&self, project: &str) -> Result<Value, CoreError> {
         let root = self.records_folder(project).await?;
+        let workspace = Workspace::new(self.workdir(project)?);
+        let records_root = workspace.relative(&root);
+        let record_path = |relative: &str| format!("{records_root}/{relative}");
         let lock = self.records_lock(&root);
         let _reading = lock.lock().await;
         let mut records = BTreeMap::new();
@@ -443,8 +559,8 @@ impl Kernel {
         let mut external = Vec::new();
         let mut missing = Vec::new();
         for collection in COLLECTIONS {
-            let folder = Self::collection_folder(&root, collection).await?;
-            let (items, problems) = read_folder(&folder).await?;
+            Self::collection_folder(&root, collection).await?;
+            let (items, problems) = workspace_records(&workspace, &record_path(collection)).await?;
             if !problems.is_empty() {
                 return Err(CoreError::new(
                     422,
@@ -481,7 +597,7 @@ impl Kernel {
                 external.push(json!({ "kind": "artifact_reference", "artifactId": artifact["id"], "uri": artifact.get("uri"), "path": artifact.get("sourcePath"), "sha256": artifact.get("sha256"), "packaged": false }));
             }
         }
-        let (runs, problems) = super::runs::read_runs(&root).await?;
+        let (runs, problems) = workspace_runs(&workspace, &records_root).await?;
         if !problems.is_empty() {
             return Err(CoreError::new(
                 422,
@@ -492,13 +608,14 @@ impl Kernel {
             let id = text(run, "id");
             for name in STREAMS {
                 let path = format!("runs/{id}/{name}");
-                let target = destination(&root, &path).await?;
-                if tokio::fs::try_exists(target).await? {
+                destination(&root, &path).await?;
+                if workspace_exists(&workspace, &record_path(&path)).await? {
                     paths.insert(path);
                 }
             }
             let labels = format!("labels/{id}.json");
-            if tokio::fs::try_exists(destination(&root, &labels).await?).await? {
+            destination(&root, &labels).await?;
+            if workspace_exists(&workspace, &record_path(&labels)).await? {
                 paths.insert(labels);
             }
         }
@@ -525,13 +642,22 @@ impl Kernel {
                 if is_link(&root.join(namespace).join(&id)).await || is_link(&folder).await {
                     return Err(CoreError::new(403, "Bundle evidence is a symbolic link."));
                 }
-                if let Ok(mut entries) = tokio::fs::read_dir(folder).await {
-                    while let Some(entry) = entries.next_entry().await? {
-                        let name = entry.file_name().to_string_lossy().into_owned();
-                        if name.ends_with(".json") {
-                            paths.insert(format!("{namespace}/{id}/inside/{name}"));
+                match read_workspace_directory(
+                    &workspace,
+                    &record_path(&format!("{namespace}/{id}/inside")),
+                )
+                .await
+                {
+                    Ok(entries) => {
+                        for entry in entries {
+                            let name = entry.name;
+                            if name.ends_with(".json") {
+                                paths.insert(format!("{namespace}/{id}/inside/{name}"));
+                            }
                         }
                     }
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(error.into()),
                 }
             }
         }
@@ -544,13 +670,14 @@ impl Kernel {
             ));
         }
         for relative in paths {
-            let path = destination(&root, &relative).await?;
-            if !tokio::fs::try_exists(&path).await? {
+            destination(&root, &relative).await?;
+            let path = record_path(&relative);
+            if !workspace_exists(&workspace, &path).await? {
                 missing
                     .push(json!({ "path": relative, "reason": "Saved evidence is unavailable" }));
                 continue;
             }
-            let bytes = bounded(&path, (MAX_DATA - total) as u64).await?;
+            let bytes = bounded_workspace(&workspace, &path, (MAX_DATA - total) as u64).await?;
             total += bytes.len();
             let hash = sha256_hex(&bytes);
             if (relative.starts_with("objects/") || relative.starts_with("artifact_data/"))
@@ -597,41 +724,40 @@ impl Kernel {
         let base = path.strip_suffix(".json").unwrap_or(path);
         let md_path = format!("{base}.md");
         let html_path = format!("{base}.html");
-        let targets = [path, md_path.as_str(), html_path.as_str()];
-        for name in targets {
-            let (target, _) = self.source_path(project, name, None).await?;
-            if tokio::fs::try_exists(target).await? {
+        let targets = [
+            (path, bytes.as_slice()),
+            (
+                md_path.as_str(),
+                text(&bundle["report"], "markdown").as_bytes(),
+            ),
+            (
+                html_path.as_str(),
+                text(&bundle["report"], "html").as_bytes(),
+            ),
+        ];
+        let workspace = Workspace::new(self.research_source(project, None)?);
+        let mut outputs = Vec::new();
+        for (name, content) in targets {
+            let (_, relative) = self.source_path(project, name, None).await?;
+            if workspace_exists(&workspace, &relative).await? {
                 return Err(CoreError::new(
                     409,
                     "An export file already exists. Choose a new path.",
                 ));
             }
+            outputs.push((relative, content));
         }
-        // writeSource's revision check makes a concurrent creation a conflict instead of overwriting it.
-        self.research_source_write(
-            project,
-            path,
-            std::str::from_utf8(&bytes).map_err(|_| CoreError::new(500, "Invalid bundle text."))?,
-            None,
-            None,
-        )
-        .await?;
-        self.research_source_write(
-            project,
-            &md_path,
-            text(&bundle["report"], "markdown"),
-            None,
-            None,
-        )
-        .await?;
-        self.research_source_write(
-            project,
-            &html_path,
-            text(&bundle["report"], "html"),
-            None,
-            None,
-        )
-        .await?;
+        for (relative, content) in outputs {
+            create_workspace_file(&workspace, &relative, content)
+                .await
+                .map_err(|error| {
+                    if error.kind() == std::io::ErrorKind::AlreadyExists {
+                        CoreError::new(409, "An export file already exists. Choose a new path.")
+                    } else {
+                        error.into()
+                    }
+                })?;
+        }
         Ok(
             json!({ "path": path, "markdownPath": md_path, "htmlPath": html_path, "files": bundle["files"].as_array().map_or(0, Vec::len), "external": bundle["external"], "unavailable": bundle["unavailable"], "sha256": sha256_hex(&bytes), "note": NOTE }),
         )
@@ -644,10 +770,11 @@ impl Kernel {
         request: &Value,
         preview: bool,
     ) -> Result<Value, CoreError> {
-        let (source, _) = self
+        let (_, source_relative) = self
             .source_path(project, text(request, "path"), None)
             .await?;
-        let bytes = bounded(&source, MAX_BUNDLE).await?;
+        let workspace = Workspace::new(self.research_source(project, None)?);
+        let bytes = bounded_workspace(&workspace, &source_relative, MAX_BUNDLE).await?;
         let hash = sha256_hex(&bytes);
         if request
             .get("expectedSha256")
@@ -674,6 +801,8 @@ impl Kernel {
         }
         archive(&mut entries)?;
         let root = self.records_for_writing(project).await?;
+        let records = workspace.relative(&root);
+        let record_path = |relative: &str| format!("{records}/{relative}");
         let lock = self.records_lock(&root);
         let _writing = lock.lock().await;
         // Evidence for a run this project already has may come only with that same run: a bundle cannot attach its labels,
@@ -696,7 +825,8 @@ impl Kernel {
                 .or_else(|| entry.path.strip_prefix("labels/")?.strip_suffix(".json"));
             if let Some(run) = run
                 && !carried.contains(run)
-                && tokio::fs::try_exists(root.join("runs").join(run).join("run.json")).await?
+                && workspace_exists(&workspace, &record_path(&format!("runs/{run}/run.json")))
+                    .await?
             {
                 return Err(CoreError::new(
                     409,
@@ -710,45 +840,42 @@ impl Kernel {
         let mut planned = Vec::new();
         let mut reused = 0;
         for entry in entries {
-            let target = destination(&root, &entry.path).await?;
-            if tokio::fs::try_exists(&target).await? {
-                let current = bounded(&target, MAX_DATA as u64).await?;
-                if current == entry.bytes
-                    || serde_json::from_slice::<Value>(&current)
-                        .ok()
-                        .zip(serde_json::from_slice::<Value>(&entry.bytes).ok())
-                        .is_some_and(|(a, b)| a == b)
-                {
-                    reused += 1;
-                    continue;
+            destination(&root, &entry.path).await?;
+            let target = record_path(&entry.path);
+            match bounded_workspace(&workspace, &target, MAX_DATA as u64).await {
+                Ok(current) => {
+                    if current == entry.bytes
+                        || serde_json::from_slice::<Value>(&current)
+                            .ok()
+                            .zip(serde_json::from_slice::<Value>(&entry.bytes).ok())
+                            .is_some_and(|(a, b)| a == b)
+                    {
+                        reused += 1;
+                        continue;
+                    }
+                    return Err(CoreError::new(
+                        409,
+                        format!(
+                            "Research evidence already exists at {} with different contents. Import into a new project; nothing was overwritten.",
+                            entry.path
+                        ),
+                    ));
                 }
-                return Err(CoreError::new(
-                    409,
-                    format!(
-                        "Research evidence already exists at {} with different contents. Import into a new project; nothing was overwritten.",
-                        entry.path
-                    ),
-                ));
+                Err(error) => {
+                    let missing = !workspace_exists(&workspace, &target).await?;
+                    if !missing {
+                        return Err(error);
+                    }
+                }
             }
             planned.push(entry);
         }
-        let stage = root.join(format!(".import-{}", workbench_domain::random_hex(8)?));
-        tokio::fs::create_dir(&stage).await?;
-        let mut linked: Vec<(PathBuf, String)> = Vec::new();
+        let mut linked: Vec<(String, String)> = Vec::new();
         let result: Result<(), CoreError> = async {
             for entry in &planned {
-                let path = stage.join(&entry.path);
-                if let Some(parent) = path.parent() {
-                    tokio::fs::create_dir_all(parent).await?;
-                }
-                write_whole(&path, &entry.bytes).await?;
-            }
-            for entry in &planned {
-                let target = destination(&root, &entry.path).await?;
-                if let Some(parent) = target.parent() {
-                    tokio::fs::create_dir_all(parent).await?;
-                }
-                tokio::fs::hard_link(stage.join(&entry.path), &target)
+                destination(&root, &entry.path).await?;
+                let target = record_path(&entry.path);
+                create_workspace_file(&workspace, &target, &entry.bytes)
                     .await
                     .map_err(|error| {
                         CoreError::new(
@@ -765,15 +892,14 @@ impl Kernel {
         .await;
         if result.is_err() {
             for (path, expected) in &linked {
-                if super::freeze::hash_file(path)
+                if read_workspace_limited(&workspace, path, Some(MAX_DATA as u64))
                     .await
-                    .is_ok_and(|(hash, _)| hash == *expected)
+                    .is_ok_and(|bytes| sha256_hex(&bytes) == *expected)
                 {
-                    let _ = tokio::fs::remove_file(path).await;
+                    let _ = remove_workspace_file(&workspace, path).await;
                 }
             }
         }
-        let _ = tokio::fs::remove_dir_all(&stage).await;
         result?;
         self.research_changed();
         Ok(

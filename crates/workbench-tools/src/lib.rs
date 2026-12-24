@@ -5,6 +5,7 @@ use serde_json::Value;
 use workbench_domain::Arguments;
 use workbench_domain::js;
 
+pub mod anchored;
 pub mod code;
 pub mod file;
 pub mod general;
