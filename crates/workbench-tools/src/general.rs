@@ -92,22 +92,28 @@ impl GeneralSkills {
     }
 
     async fn call_mcp(&self, arguments: &Arguments) -> ToolResult {
-        let tool = either(arguments, "tool", "toolId");
-        if tool.is_empty() {
-            return Err("Name the MCP tool to call".to_owned());
-        }
-        if DIRECT_SKILLS.contains(&tool.as_str()) {
-            return Err("Call that skill directly".to_owned());
-        }
+        let (tool, nested) = parse_mcp_call(arguments)?;
         let caller = self
             .caller
             .as_ref()
             .ok_or("No other MCP server is enabled")?;
-        let nested = arguments
-            .get("arguments")
-            .and_then(serde_json::Value::as_object)
-            .cloned()
-            .unwrap_or_default();
         caller.call(&tool, nested).await
     }
+}
+
+/// The target and its arguments from the built-in MCP wrapper.
+pub fn parse_mcp_call(arguments: &Arguments) -> Result<(String, Arguments), String> {
+    let tool = either(arguments, "tool", "toolId");
+    if tool.is_empty() {
+        return Err("Name the MCP tool to call".to_owned());
+    }
+    if DIRECT_SKILLS.contains(&tool.as_str()) {
+        return Err("Call that skill directly".to_owned());
+    }
+    let nested = arguments
+        .get("arguments")
+        .and_then(serde_json::Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    Ok((tool, nested))
 }

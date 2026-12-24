@@ -19,18 +19,18 @@ regex = "1"
 reqwest = { version = "0.13", default-features = false, features = ["native-tls", "stream"] }
 rmcp = { version = "3", default-features = false, features = ["client", "transport-child-process", "transport-streamable-http-client-reqwest"] }
 sse-stream = "0.2"
-workbench-browser = { path = "../../../workbench-sdk/crates/workbench-browser" }
-workbench-computer = { path = "../../../workbench-sdk/crates/workbench-computer" }
+workbench-browser = "0.7.0"
+workbench-computer = "0.7.0"
 workbench-domain = { path = "../workbench-domain" }
 workbench-llm = { path = "../workbench-llm" }
-workbench-programs = { path = "../../../workbench-sdk/crates/workbench-programs" }
+workbench-programs = "0.7.0"
 workbench-store = { path = "../workbench-store" }
 workbench-telemetry = { path = "../workbench-telemetry" }
 workbench-tools = { path = "../workbench-tools" }
 serde_json = { version = "1", features = ["float_roundtrip", "preserve_order"] }
 sha2 = "0.11"
 thiserror = "2"
-tokio = { version = "1", features = ["fs", "io-util", "macros", "process", "rt", "sync", "time"] }
+tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process", "rt", "sync", "time"] }
 url = "2"
 
 [dev-dependencies]

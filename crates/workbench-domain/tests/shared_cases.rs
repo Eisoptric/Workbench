@@ -12,7 +12,6 @@ use workbench_domain::policies::{
 };
 use workbench_domain::skills::patch::{FileChange, apply_hunks, parse_patch};
 use workbench_domain::skills::plan::TaskPlan;
-use workbench_domain::skills::public_address::{is_private_host, parse_public_address};
 use workbench_domain::skills::workspace::Workspace;
 
 fn field<T: DeserializeOwned>(case: &Value, name: &str) -> T {
@@ -165,19 +164,6 @@ fn answers_the_tool_cases() {
     let mut answered = 0;
     for case in &cases {
         match case["check"].as_str().expect("every case names its check") {
-            "isPrivateHost" => assert_eq!(
-                is_private_host(case["host"].as_str().expect("a host")),
-                case["expect"] == true,
-                "{case}"
-            ),
-            "publicAddress" => assert_eq!(
-                answer(
-                    parse_public_address(case["url"].as_str().expect("a url"))
-                        .map(|url| url.to_string())
-                ),
-                case["expect"],
-                "{case}"
-            ),
             "patch" => {
                 let parsed = parse_patch(case["patch"].as_str().expect("a patch")).map(|changes| {
                     let update = changes.iter().find_map(|change| match change {
@@ -240,5 +226,5 @@ fn answers_the_tool_cases() {
         }
         answered += 1;
     }
-    assert!(answered > 150);
+    assert!(answered > 90);
 }

@@ -173,6 +173,150 @@ pub fn command_segments(command: &str) -> Vec<String> {
         .collect()
 }
 
+/// Whether shell syntax can make the shell execute something other than the raw command words permission rules see.
+/// These forms differ across `/bin/sh`, cmd and PowerShell, so they never inherit an allow for their textual prefix.
+fn shell_syntax_needs_approval(command: &str) -> bool {
+    let characters: Vec<char> = command.chars().collect();
+    let mut quote: Option<char> = None;
+    let mut word_start = true;
+    let mut index = 0;
+    while index < characters.len() {
+        let character = characters[index];
+        let next = characters.get(index + 1).copied();
+        match quote {
+            Some('\'') => {
+                if character == '\'' {
+                    quote = None;
+                // cmd does not quote with single quotes, so its active grammar must remain visible here.
+                } else if matches!(
+                    character,
+                    '&' | '|' | '<' | '>' | '(' | ')' | '%' | '!' | '\n' | '\r'
+                ) {
+                    return true;
+                }
+            }
+            Some('"') => {
+                if character == '"' {
+                    quote = None;
+                } else if matches!(character, '$' | '`' | '%' | '!') {
+                    return true;
+                } else if character == '\\' && matches!(next, Some('"' | '\n' | '\r')) {
+                    // POSIX shells consume this escape while cmd and PowerShell can end the quote instead.
+                    return true;
+                }
+            }
+            Some(_) => unreachable!("only shell quote characters are recorded"),
+            None => match character {
+                '\'' | '"' => {
+                    quote = Some(character);
+                    word_start = false;
+                }
+                // Substitutions, expansions, redirections, grouping and globbing all change what raw text means.
+                '$' | '`' | '%' | '!' | '^' | '<' | '>' | '(' | ')' | '{' | '}' | '*' | '?'
+                | '[' | ']' => return true,
+                '\r' | '\0' => return true,
+                // PowerShell splatting and shell home expansion are dynamic only at the start of a word.
+                '@' | '~' if word_start => return true,
+                // A POSIX escape can hide grammar that cmd or PowerShell still executes.
+                '\\' if next.is_some_and(|next| {
+                    matches!(next, '&' | '|' | ';' | '<' | '>' | '(' | ')' | '\n' | '\r')
+                }) =>
+                {
+                    return true;
+                }
+                character if character.is_whitespace() || matches!(character, ';' | '&' | '|') => {
+                    word_start = true;
+                }
+                _ => word_start = false,
+            },
+        }
+        index += 1;
+    }
+    if quote.is_some() {
+        return true;
+    }
+
+    // Quotes and escapes in the executable word are removed differently by the supported shells. Plain quoted
+    // arguments remain eligible for prefix rules when they contain none of the dynamic grammar above.
+    command_segments(command).iter().any(|segment| {
+        shell_words(segment)
+            .iter()
+            .find(|word| !shell_assignment(word))
+            .is_some_and(|program| program.contains(['\'', '"', '\\']))
+    })
+}
+
+/// Shell words as the permission segmenter sees them, retaining their spelling for ambiguity checks.
+fn shell_words(segment: &str) -> Vec<String> {
+    let characters: Vec<char> = segment.chars().collect();
+    let mut words = Vec::new();
+    let mut current = String::new();
+    let mut quote: Option<char> = None;
+    let mut index = 0;
+    while index < characters.len() {
+        let character = characters[index];
+        let next = characters.get(index + 1).copied();
+        if let Some(open) = quote {
+            current.push(character);
+            if character == open {
+                quote = None;
+            } else if character == '\\'
+                && open == '"'
+                && let Some(next) = next
+            {
+                current.push(next);
+                index += 1;
+            }
+        } else if character == '\'' || character == '"' {
+            quote = Some(character);
+            current.push(character);
+        } else if character == '\\'
+            && let Some(next) = next
+        {
+            current.push(character);
+            current.push(next);
+            index += 1;
+        } else if character.is_whitespace() {
+            if !current.is_empty() {
+                words.push(std::mem::take(&mut current));
+            }
+        } else {
+            current.push(character);
+        }
+        index += 1;
+    }
+    if !current.is_empty() {
+        words.push(current);
+    }
+    words
+}
+
+/// Whether a shell word is a leading POSIX environment assignment rather than the executable word.
+fn shell_assignment(word: &str) -> bool {
+    let Some((name, _)) = word.split_once('=') else {
+        return false;
+    };
+    let mut characters = name.chars();
+    characters
+        .next()
+        .is_some_and(|first| first == '_' || first.is_ascii_alphabetic())
+        && characters.all(|character| character == '_' || character.is_ascii_alphanumeric())
+}
+
+/// The built-in decision for shell grammar that cannot safely inherit a raw-text allow rule.
+fn shell_syntax_decision() -> Decision {
+    Decision {
+        effect: Effect::Ask,
+        rule: Rule {
+            tool: "code".to_owned(),
+            pattern: "dynamic shell syntax".to_owned(),
+            effect: Effect::Ask,
+        },
+        scope: Scope::User,
+        path: Some("built-in safety".to_owned()),
+    }
+}
+
 /// Collapses runs of whitespace so `npm   test` and `npm test` read the same.
 fn normalize_command(command: &str) -> String {
     command.split_whitespace().collect::<Vec<_>>().join(" ")
@@ -284,12 +428,16 @@ pub fn patch_pieces(arguments: &Arguments) -> Option<Vec<Arguments>> {
     Some(pieces)
 }
 
+/// Whether a rule is about this tool: by its name, a pattern of names, or every tool.
+fn names_tool(rule: &Rule, tool: &str) -> bool {
+    rule.tool == "*"
+        || rule.tool == tool
+        || (rule.tool.contains('*') && matches_glob(&rule.tool, tool, false))
+}
+
 /// Whether one rule covers one tool call (for the shell: one command segment).
 pub fn matches_rule(rule: &Rule, tool: &str, arguments: &Arguments, segment: Option<&str>) -> bool {
-    if rule.tool != "*"
-        && rule.tool != tool
-        && !(rule.tool.contains('*') && matches_glob(&rule.tool, tool, false))
-    {
+    if !names_tool(rule, tool) {
         return false;
     }
     if tool == "code" {
@@ -367,7 +515,8 @@ pub fn resolve_permission(layers: &[Layer], tool: &str, arguments: &Arguments) -
     if tool != "code" {
         return judge(arguments, None);
     }
-    let segments = command_segments(&argument_text(arguments, "command"));
+    let command = argument_text(arguments, "command");
+    let segments = command_segments(&command);
     if segments.is_empty() {
         return None;
     }
@@ -376,7 +525,20 @@ pub fn resolve_permission(layers: &[Layer], tool: &str, arguments: &Arguments) -
         .filter_map(|segment| judge(arguments, Some(segment)))
         .collect();
     let covered = decided.len() == segments.len();
-    let strict = strongest(decided)?;
+    let strict = strongest(decided);
+    if shell_syntax_needs_approval(&command) {
+        // An allow rule does not cover such a line, so the agent's own approval setting decides, as without a rule. Where
+        // a rule forbids or holds back commands, the line may hide what that rule names, so it asks.
+        return match strict {
+            Some(decision) if decision.effect != Effect::Allow => Some(decision),
+            _ => layers
+                .iter()
+                .flat_map(|layer| &layer.rules)
+                .any(|rule| rule.effect != Effect::Allow && names_tool(rule, tool))
+                .then(shell_syntax_decision),
+        };
+    }
+    let strict = strict?;
     // Allowed only when every segment is covered by an allow rule.
     (strict.effect != Effect::Allow || covered).then_some(strict)
 }

@@ -142,7 +142,8 @@ export default {
   "These allow rules came with the folder, so they apply only after you allow them; until then these commands ask like any other. Allow them only if you trust whoever wrote this file:":
     "這些允許規則隨資料夾而來，因此必須經你允許才會生效；在此之前，這些指令會和其他指令一樣先詢問。只有在你信任此檔案的撰寫者時才允許：",
   "Allow these rules": "允許這些規則",
-  "You allowed this file's allow rules; a change to them asks again.": "你已允許此檔案的允許規則；規則若有變更，會再次詢問你。",
+  "You allowed this file's allow rules under its complete policy; any effective rule change asks again.":
+    "你已依此檔案的完整政策允許其允許規則；任何生效規則若有變更，會再次詢問你。",
   Revoke: "撤銷",
   "Never applied, since they would allow every call:": "永不套用，因為它們會允許所有呼叫：",
   "Read from this file in the project folder; edit it to change them:": "讀取自專案資料夾中的此檔案；若要變更，請編輯該檔案：",

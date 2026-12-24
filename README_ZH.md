@@ -176,7 +176,6 @@ macOS 版本尚未以 Apple Developer ID 簽章：首次開啟時請到 **系統
 ### 開發模式執行
 
 ```bash
-git clone https://github.com/Eisoptric/workbench-sdk.git    # Runtime 的一部分，須與 Workbench 放在同一層資料夾
 git clone https://github.com/eisoptric/Workbench.git
 cd Workbench
 npm install --prefix desktop
