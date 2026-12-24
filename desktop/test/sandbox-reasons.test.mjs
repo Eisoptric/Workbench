@@ -1,11 +1,16 @@
 // The runtime's reasons the sandbox is off are shown in the interface's language, and each one the interface knows is
 // one the runtime really gives, word for word.
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { sandboxReason } from "../src/domain/sandbox.ts";
 
-const sandbox = new URL("../../../workbench-sdk/crates/workbench-sandbox/src/", import.meta.url);
+// The sandbox is a crate from crates.io: cargo knows where it keeps the source of the version in the lock file.
+const root = fileURLToPath(new URL("../../", import.meta.url));
+const { packages } = JSON.parse(execFileSync("cargo", ["metadata", "--format-version", "1", "--locked"], { cwd: root, encoding: "utf8", maxBuffer: 1 << 28, stdio: ["ignore", "pipe", "ignore"] }));
+const sandbox = new URL("src/", pathToFileURL(packages.find((item) => item.name === "workbench-sandbox").manifest_path));
 const core = new URL("../../crates/workbench-core/src/", import.meta.url);
 const runtime = ["sandbox.rs", "appcontainer.rs"].map((name) => readFileSync(new URL(name, sandbox), "utf8")).join("\n") + readFileSync(new URL("admin.rs", core), "utf8");
 const known = [...readFileSync(new URL("../src/domain/sandbox.ts", import.meta.url), "utf8").matchAll(/case "(.+)":/g)].map((match) => match[1]);

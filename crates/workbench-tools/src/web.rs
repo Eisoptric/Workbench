@@ -7,8 +7,8 @@ use serde_json::json;
 use url::Url;
 use workbench_domain::Arguments;
 use workbench_domain::js;
-use workbench_domain::skills::public_address::parse_public_address;
 
+use crate::public_address::parse_public_address;
 use crate::public_host::{Lookup, SystemLookup, fetch_public};
 use crate::{ToolResult, clip, text};
 

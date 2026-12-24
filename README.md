@@ -181,7 +181,6 @@ On first launch, a short tour shows where the screens and the assistant are, the
 ### Run in development
 
 ```bash
-git clone https://github.com/Eisoptric/workbench-sdk.git    # parts of the runtime, built from the folder beside it
 git clone https://github.com/eisoptric/Workbench.git
 cd Workbench
 npm install --prefix desktop

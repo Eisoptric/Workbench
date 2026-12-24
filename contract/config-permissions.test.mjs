@@ -142,52 +142,78 @@ test("a rule is checked before it is saved, and allow-everything is never a rule
   await workbench.api("DELETE", "/permissions/rules", { scope: "user", rule: rule("files", "*", "ask") });
 });
 
-test("a project's settings file cannot pre-approve commands: its allow rules wait for that exact set, and allow-everything is refused", async () => {
+test("a project's settings file cannot pre-approve commands: its allow rules wait for that exact policy, and allow-everything is refused", async () => {
   const root = await workbench.folder("cloned", {
-    ".workbench/settings.json": { permissions: { rules: [rule("code", "echo *", "allow"), rule("code", "*", "allow"), rule("*", "*", "allow"), rule("code", "rm *", "deny")] } },
+    ".workbench/settings.json": { permissions: { rules: [rule("code", "echo *", "allow"), rule("code", "*", "allow"), rule("*", "*", "allow"), rule("code", "echo blocked *", "deny"), rule("code", "echo review *", "ask")] } },
   });
   const file = path.join(root, ".workbench/settings.json");
-  const setup = await workbench.chat({ root });
+  const setup = await workbench.chat({ root, autonomy: "review" });
   const projectId = setup.project.id;
   const layer = async () => (await workbench.api("GET", `/permissions?projectId=${projectId}`)).find((item) => item.scope === "project-file");
 
   const seen = await layer();
-  assert.deepEqual(seen.rules, [rule("code", "rm *", "deny")], "a deny makes things stricter, so it applies at once");
+  assert.deepEqual(seen.rules, [rule("code", "echo blocked *", "deny"), rule("code", "echo review *", "ask")], "deny and ask make things stricter, so they apply at once");
   assert.deepEqual(seen.held, [rule("code", "echo *", "allow")]);
   assert.deepEqual(seen.refused, [rule("code", "*", "allow"), rule("*", "*", "allow")]);
   assert.equal(seen.approved, false);
+  assert.equal(seen.fingerprint.length, 64, "the approval stores the complete SHA-256 digest");
   assert.equal(seen.path, ".workbench/settings.json");
   assert.equal(await workbench.verdict(setup, "echo held"), "asked", "the file does not skip the card");
-  assert.equal(await workbench.verdict(setup, "rm -rf dist"), "denied");
+  assert.equal(await workbench.verdict(setup, "echo blocked now"), "denied");
+  assert.equal(await workbench.verdict(setup, "echo review this"), "asked");
 
-  await workbench.refused("POST", `/projects/${projectId}/permissions/approve`, { file: ".workbench/settings.json", fingerprint: "0000000000000000" }, 409, /changed since you looked/);
+  await workbench.refused("POST", `/projects/${projectId}/permissions/approve`, { file: ".workbench/settings.json", fingerprint: "0".repeat(64) }, 409, /changed since you looked/);
   await workbench.refused("POST", `/projects/${projectId}/permissions/approve`, { file: ".claude/settings.json", fingerprint: seen.fingerprint }, 404, /no allow rules/);
   assert.equal(await workbench.verdict(setup, "echo still-held"), "asked");
 
   const allowed = (await workbench.api("POST", `/projects/${projectId}/permissions/approve`, { file: ".workbench/settings.json", fingerprint: seen.fingerprint })).find((item) => item.scope === "project-file");
   assert.equal(allowed.approved, true);
   assert.deepEqual(allowed.held, []);
-  assert.deepEqual(allowed.rules.map((item) => `${item.effect} ${item.pattern}`), ["allow echo *", "deny rm *"]);
+  assert.deepEqual(allowed.rules.map((item) => `${item.effect} ${item.pattern}`), ["allow echo *", "deny echo blocked *", "ask echo review *"]);
   assert.deepEqual(allowed.refused.length, 2, "still never allow-everything");
   assert.equal(await workbench.verdict(setup, "echo allowed"), "completed");
+  assert.equal(await workbench.verdict(setup, "echo blocked still"), "denied", "the overlapping deny still overrides the allow");
+  assert.equal(await workbench.verdict(setup, "echo review still"), "asked", "the overlapping ask still overrides the allow");
   assert.equal(await workbench.verdict(setup, "pwd"), "asked", "no rule allows pwd, whatever the refused rules said");
 
-  // The approval lasts over a restart.
+  // An unchanged complete policy keeps its approval over a restart.
   await workbench.restart();
   assert.equal((await layer()).approved, true);
   assert.equal(await workbench.verdict(setup, "echo after-restart"), "completed");
 
-  // A changed deny rule asks nothing again; a changed allow rule holds them all.
-  await writeFile(file, JSON.stringify({ permissions: { rules: [rule("code", "echo *", "allow"), rule("code", "rm *", "deny"), rule("code", "sudo *", "deny")] } }));
-  assert.equal((await layer()).approved, true);
-  await writeFile(file, JSON.stringify({ permissions: { rules: [rule("code", "echo *", "allow"), rule("code", "pwd *", "allow")] } }));
+  // Removing an overlapping deny invalidates the approval and holds the unchanged broad allow.
+  await writeFile(file, JSON.stringify({ permissions: { rules: [rule("code", "echo *", "allow"), rule("code", "*", "allow"), rule("*", "*", "allow"), rule("code", "echo review *", "ask")] } }));
+  const removedDeny = await layer();
+  assert.equal(removedDeny.approved, false);
+  assert.deepEqual(removedDeny.rules, [rule("code", "echo review *", "ask")]);
+  assert.deepEqual(removedDeny.held, [rule("code", "echo *", "allow")]);
+  assert.notEqual(removedDeny.fingerprint, seen.fingerprint);
+  assert.equal(await workbench.verdict(setup, "echo blocked now"), "asked", "the removed deny does not inherit approval for the broad allow");
+  await workbench.refused("POST", `/projects/${projectId}/permissions/approve`, { file: ".workbench/settings.json", fingerprint: seen.fingerprint }, 409, /changed since you looked/);
+
+  await workbench.api("POST", `/projects/${projectId}/permissions/approve`, { file: ".workbench/settings.json", fingerprint: removedDeny.fingerprint });
+  assert.equal(await workbench.verdict(setup, "echo ordinary"), "completed");
+
+  // Weakening an overlapping ask also invalidates approval before the unchanged broad allow can apply.
+  await writeFile(file, JSON.stringify({ permissions: { rules: [rule("code", "echo *", "allow"), rule("code", "*", "allow"), rule("*", "*", "allow"), rule("code", "echo review safe *", "ask")] } }));
+  const weakenedAsk = await layer();
+  assert.equal(weakenedAsk.approved, false);
+  assert.deepEqual(weakenedAsk.rules, [rule("code", "echo review safe *", "ask")]);
+  assert.deepEqual(weakenedAsk.held, [rule("code", "echo *", "allow")]);
+  assert.notEqual(weakenedAsk.fingerprint, removedDeny.fingerprint);
+  assert.equal(await workbench.verdict(setup, "echo review dangerous"), "asked", "the weaker ask does not inherit approval for the broad allow");
+  await workbench.refused("POST", `/projects/${projectId}/permissions/approve`, { file: ".workbench/settings.json", fingerprint: removedDeny.fingerprint }, 409, /changed since you looked/);
+
+  // A changed allow still holds every allow rule under the current restrictive policy.
+  await workbench.api("POST", `/projects/${projectId}/permissions/approve`, { file: ".workbench/settings.json", fingerprint: weakenedAsk.fingerprint });
+  await writeFile(file, JSON.stringify({ permissions: { rules: [rule("code", "echo *", "allow"), rule("code", "pwd *", "allow"), rule("code", "echo review safe *", "ask")] } }));
   const changed = await layer();
   assert.equal(changed.approved, false);
-  assert.deepEqual(changed.rules, []);
+  assert.deepEqual(changed.rules, [rule("code", "echo review safe *", "ask")]);
   assert.equal(changed.held.length, 2);
-  assert.notEqual(changed.fingerprint, seen.fingerprint);
+  assert.notEqual(changed.fingerprint, weakenedAsk.fingerprint);
   assert.equal(await workbench.verdict(setup, "echo changed"), "asked");
-  await workbench.refused("POST", `/projects/${projectId}/permissions/approve`, { file: ".workbench/settings.json", fingerprint: seen.fingerprint }, 409, /changed since you looked/);
+  await workbench.refused("POST", `/projects/${projectId}/permissions/approve`, { file: ".workbench/settings.json", fingerprint: weakenedAsk.fingerprint }, 409, /changed since you looked/);
 
   // Allowed again, then revoked: held again.
   await workbench.api("POST", `/projects/${projectId}/permissions/approve`, { file: ".workbench/settings.json", fingerprint: changed.fingerprint });
@@ -199,22 +225,32 @@ test("a project's settings file cannot pre-approve commands: its allow rules wai
 
 test("Claude Code's settings file is held the same way: Bash(*) is refused, its deny applies at once, and an approval is per file", async () => {
   const root = await workbench.folder("claude-file", {
-    ".claude/settings.json": { permissions: { allow: ["Bash(*)", "Bash(echo:*)", "Task"], deny: ["Bash(rm:*)"] } },
+    ".claude/settings.json": { permissions: { allow: ["Bash(*)", "Bash(echo:*)", "Task"], deny: ["Bash(echo blocked:*)"] } },
     ".workbench/settings.json": { permissions: { rules: [rule("code", "pwd *", "allow")] } },
   });
-  const setup = await workbench.chat({ root });
+  const file = path.join(root, ".claude/settings.json");
+  const setup = await workbench.chat({ root, autonomy: "review" });
   const projectId = setup.project.id;
   const layers = await workbench.api("GET", `/permissions?projectId=${projectId}`);
   const claude = layers.find((item) => item.scope === "claude-file");
-  assert.deepEqual(claude.rules, [rule("code", "rm *", "deny")]);
+  assert.deepEqual(claude.rules, [rule("code", "echo blocked *", "deny")]);
   assert.deepEqual(claude.held, [rule("code", "echo *", "allow")], "what does not translate is left out");
   assert.equal(claude.refused.length, 1);
   assert.equal(await workbench.verdict(setup, "echo held"), "asked");
-  assert.equal(await workbench.verdict(setup, "rm -rf dist"), "denied");
+  assert.equal(await workbench.verdict(setup, "echo blocked now"), "denied");
 
   await workbench.api("POST", `/projects/${projectId}/permissions/approve`, { file: ".claude/settings.json", fingerprint: claude.fingerprint });
   assert.equal(await workbench.verdict(setup, "echo allowed"), "completed");
+  assert.equal(await workbench.verdict(setup, "echo blocked still"), "denied");
   assert.equal(await workbench.verdict(setup, "pwd -P"), "asked", "the other file is still held");
+
+  await writeFile(file, JSON.stringify({ permissions: { allow: ["Bash(*)", "Bash(echo:*)", "Task"] } }));
+  const changed = (await workbench.api("GET", `/permissions?projectId=${projectId}`)).find((item) => item.scope === "claude-file");
+  assert.equal(changed.approved, false);
+  assert.deepEqual(changed.rules, []);
+  assert.deepEqual(changed.held, [rule("code", "echo *", "allow")]);
+  assert.notEqual(changed.fingerprint, claude.fingerprint);
+  assert.equal(await workbench.verdict(setup, "echo blocked now"), "asked", "removing the Claude deny cannot reuse approval for the broad allow");
 });
 
 test("Always allow saves a rule where the user chose and approves the call; a card that is gone or a rule that is too wide is refused", async () => {

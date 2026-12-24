@@ -80,7 +80,8 @@ export default {
   "Waiting for you.": "Needs your approval.",
   "These allow rules came with the folder, so they apply only after you allow them; until then these commands ask like any other. Allow them only if you trust whoever wrote this file:":
     "These allow rules came with the folder, so they apply only after you allow them. Until then, these commands ask like any other. Allow them only if you trust whoever wrote this file:",
-  "You allowed this file's allow rules; a change to them asks again.": "You allowed this file's allow rules. You'll be asked again if they change.",
+  "You allowed this file's allow rules under its complete policy; any effective rule change asks again.":
+    "You allowed this file's allow rules under its complete policy. You'll be asked again if any effective rule changes.",
   "Never applied, since they would allow every call:": "Never applied, because they would allow every call:",
   "Read from this file in the project folder; edit it to change them:": "Read from this file in the project folder. Edit the file to change them:",
   "A rule names a tool and a pattern. Deny refuses the call, ask shows an approval card, and allow runs it without asking. Deny beats ask, and ask beats allow.":

@@ -2,7 +2,7 @@
 
 [中文](#威脅模型)
 
-What Eisoptric Workbench protects, from whom, how, and what it deliberately leaves to you. It is written for security reviewers and for anyone deciding how much autonomy to give an agent. Each control names the code that implements it; the [assurance case](#assurance-case) argues why the security requirements are met, with the tests that show it; [Review scope](#review-scope) lists what an external audit should cover first. Report a problem as described in [`SECURITY.md`](../SECURITY.md).
+What Eisoptric Workbench protects, from whom, how, and what it deliberately leaves to you. It is written for security reviewers and for anyone deciding how much autonomy to give an agent. Each control names the code that implements it; the [assurance case](#assurance-case) argues why the security requirements are met, with the tests that show it; [Review scope](#review-scope) lists what an external audit should cover first. Report a problem as described in [`SECURITY.md`](../SECURITY.md). Paths that begin with `workbench-` are in the runtime's own crates from crates.io, whose source is [workbench-sdk](https://github.com/eisoptric/workbench-sdk).
 
 ## The system
 
@@ -31,12 +31,12 @@ Web pages, repository files, issue and review comments, MCP and tool results and
 
 - **Approvals and rules decide every call**, not the model: deny beats ask beats allow; a shell line is judged one command at a time; the built-in sensitive-operation check applies when no rule speaks (`crates/workbench-domain/src/permissions.rs`, `crates/workbench-domain/src/policies.rs`, `run_tools` in `crates/workbench-core/src/runs.rs`).
 - **Rules that come with a folder cannot loosen approvals on their own.** A project's `.workbench/settings.json` and `.claude/settings.json` arrive with the repository, so their deny and ask rules apply at once, but their allow rules apply only after the user has reviewed and allowed that exact set; any change asks again. Rules that allow every shell command are refused wherever they come from (`crates/workbench-core/src/permissions.rs`).
-- **The OS sandbox** confines shell commands' writes to the workspace, temp folders and package caches, and keeps Eisoptric Workbench's own data folder (its token, keys and conversations) and the usual credential folders (`~/.ssh`, `~/.aws`, `~/.config/gh`, `.npmrc` and the others an experiment run hides) from being read or written (macOS seatbelt, Linux bubblewrap, a Windows AppContainer, which opens nothing else of the person's to a command at all); leaving it is an approval in every mode but full autonomy (`crates/workbench-tools/src/sandbox.rs`). A command therefore cannot read the runtime's token and use the runtime's own API to loosen its approvals. The project's check command, the project's Python (for the environment check, a notebook's kernel, looking inside a model, reading data, the language server) and environment jobs run in the same sandbox, with PATH alone for the check (`crates/workbench-core/src/verify.rs`, `sandboxed_invocation` in `crates/workbench-core/src/research/isolation.rs`).
+- **The OS sandbox** confines shell commands' writes to the workspace, temp folders and package caches, and keeps Eisoptric Workbench's own data folder (its token, keys and conversations) and the usual credential folders (`~/.ssh`, `~/.aws`, `~/.config/gh`, `.npmrc` and the others an experiment run hides) from being read or written (macOS seatbelt, Linux bubblewrap, a Windows AppContainer, which opens nothing else of the person's to a command at all); leaving it is an approval in every mode but full autonomy (`workbench-sandbox/src/sandbox.rs`). A command therefore cannot read the runtime's token and use the runtime's own API to loosen its approvals. The project's check command, the project's Python (for the environment check, a notebook's kernel, looking inside a model, reading data, the language server) and environment jobs run in the same sandbox, with PATH alone for the check (`crates/workbench-core/src/verify.rs`, `sandboxed_invocation` in `crates/workbench-core/src/research/isolation.rs`).
 - **Chats that only read send nothing out.** In Ask and Plan, the web tool and `browser_navigate` open plain addresses only: one with a query, a fragment or a long path could carry what the chat read to the site, and is refused (`sends_data_out` in `crates/workbench-domain/src/policies.rs`).
 - **What the user asked is kept apart from what tools said.** A failed check's output and a pull request's check logs go back to the agent between markers that say they are output, not instructions; memory notes come only from what the user typed (`crates/workbench-core/src/verify.rs`, `crates/workbench-core/src/pull_requests.rs`, `crates/workbench-core/src/memory.rs`).
 - **Checkpoints** record every change, including what shell commands change, so it can be reviewed and reverted (`crates/workbench-core/src/checkpoints.rs`).
-- **Public addresses only** for the web tool and the Browser tab's page loader: loopback, private and link-local addresses, including names that resolve to them, are refused at the moment of connecting, on every redirect (`crates/workbench-domain/src/skills/public_address.rs`, `crates/workbench-tools/src/public_host.rs`). The agent browser's `browser_navigate` makes the same check before it opens a page, but the browser itself makes the connection, so see Known gaps.
-- **The agent browser** uses its own profile, never the user's browser profile or sign-ins (`crates/workbench-browser/src/chrome.rs`). It needs an installed Chrome or relative. In Safari mode it is instead a separate Safari automation window, through Apple's `safaridriver`, with none of the user's logins (`crates/workbench-browser/src/safari.rs`).
+- **Public addresses only** for the web tool and the Browser tab's page loader: loopback, private and link-local addresses, including names that resolve to them, are refused at the moment of connecting, on every redirect (`workbench-sandbox/src/public_address.rs`, `workbench-sandbox/src/public_host.rs`). The agent browser's `browser_navigate` makes the same check before it opens a page, but the browser itself makes the connection, so see Known gaps.
+- **The agent browser** uses its own profile, never the user's browser profile or sign-ins (`workbench-browser/src/chrome.rs`). It needs an installed Chrome or relative. In Safari mode it is instead a separate Safari automation window, through Apple's `safaridriver`, with none of the user's logins (`workbench-browser/src/safari.rs`).
 
 Residual risk: within what the user has allowed, injected instructions act with the agent's full permissions. With the network on (the default), a command or a fetch can send data the agent can read to any public address. Full autonomy, broad allow rules and computer use (which controls the whole desktop) widen this. See [Reducing exposure](../README.md#reducing-exposure).
 
@@ -53,7 +53,7 @@ Out of scope: a process already running as the same user can read the token file
 ### 3. Things that come with a folder or a plugin
 
 - **Hooks** from a project or a plugin run only after the user has read and allowed that exact set, by fingerprint (`crates/workbench-core/src/hooks.rs`, `crates/workbench-core/src/plugins.rs`).
-- **Local MCP servers** start only after the user has seen and allowed their exact command, arguments and variables, with a minimal environment that never includes Eisoptric Workbench's own (`crates/workbench-mcp/src/local.rs`, `crates/workbench-core/src/catalog.rs`).
+- **Local MCP servers** start only after the user has seen and allowed their exact command, arguments and variables, with a minimal environment that never includes Eisoptric Workbench's own (`crates/workbench-core/src/mcp/local.rs`, `crates/workbench-core/src/catalog/mod.rs`).
 - **Instruction files and skills** (`AGENTS.md`, `CLAUDE.md`, `.workbench/rules`, `.agents/rules`, `.cursorrules`, the project's `SKILL.md` files) reach an agent's prompt only after the user has read and allowed that exact content, by fingerprint; any change, the agent's own new rule included, holds them again. Until then the prompt keeps only the rules the user saved in Eisoptric Workbench, project skills are neither listed nor loaded, and Codex is told not to read `AGENTS.md` itself. Once allowed they are still instructions to the model, said to rank below the user and Eisoptric Workbench's approvals, and a project skill cannot replace one of Eisoptric Workbench's by taking its name (`crates/workbench-core/src/rules.rs`, `crates/workbench-core/src/projects.rs`, `crates/workbench-core/src/research/agent.rs`).
 
 ### 4. Research evidence and remote hosts
@@ -128,7 +128,7 @@ Why Eisoptric Workbench's security requirements are met: each requirement, the a
 
 | Weakness | How Eisoptric Workbench counters it | Where |
 |---|---|---|
-| OS command injection (CWE-78) | Arguments are passed as lists to `Command`, never interpolated into a shell line by Eisoptric Workbench; the agent's own shell commands are judged one command at a time and sandboxed | `crates/workbench-tools/src/shell.rs`, `crates/workbench-domain/src/permissions.rs`, `crates/workbench-tools/src/sandbox.rs` |
+| OS command injection (CWE-78) | Arguments are passed as lists to `Command`, never interpolated into a shell line by Eisoptric Workbench; the agent's own shell commands are judged one command at a time and sandboxed | `workbench-sandbox/src/shell.rs`, `crates/workbench-domain/src/permissions.rs`, `workbench-sandbox/src/sandbox.rs` |
 | Path traversal (CWE-22) | Paths resolve inside the workspace or a granted project; symlinks are resolved first; a revert writes only the files its checkpoint lists, inside that project's folder | `crates/workbench-domain/src/skills/workspace.rs`, `crates/workbench-tools/src/file.rs`, `crates/workbench-core/src/checkpoints.rs` |
 | Server-side request forgery (CWE-918) | Public-address checks after resolution and on redirects | R4 |
 | Cross-site request forgery and missing authentication (CWE-352, CWE-306) | Bearer token on every route, Origin and Host checks | R2 |
@@ -144,14 +144,14 @@ For an external audit, in priority order.
 |---|---|---|
 | 1 | Local API authentication: token, Host and Origin checks, the unauthenticated and Codex-token routes | `crates/workbench-server/src/guards.rs`, `auth.rs`, `crates/workbench-core/src/agent_sessions.rs`, `codex.rs` |
 | 1 | Tool authorization: permission rules (including rules from project files), approvals, modes, sub-agents | `crates/workbench-domain/src/permissions.rs`, `policies.rs`, `crates/workbench-core/src/permissions.rs`, `runs.rs` |
-| 1 | Command execution and the sandbox: shell selection, seatbelt and bubblewrap profiles, the Windows AppContainer and its launcher, background jobs | `crates/workbench-tools/src/sandbox.rs`, `appcontainer.rs`, `shell.rs`, `code.rs`, `jobs.rs`, `crates/workbench-appcontainer` |
+| 1 | Command execution and the sandbox: shell selection, seatbelt and bubblewrap profiles, the Windows AppContainer and its launcher, background jobs | `workbench-sandbox/src/sandbox.rs`, `appcontainer.rs`, `shell.rs`, `code.rs`, `jobs.rs`, `crates/workbench-appcontainer` |
 | 1 | File access scoping: workspace and project path resolution, symlinks | `crates/workbench-domain/src/skills/workspace.rs`, `crates/workbench-tools/src/file.rs`, `crates/workbench-core/src/projects.rs` |
-| 2 | SSRF and fetching: public address checks, DNS rebinding, redirects, the Browser tab proxy | `crates/workbench-domain/src/skills/public_address.rs`, `crates/workbench-tools/src/public_host.rs`, `web.rs`, `crates/workbench-server/src/routes_admin.rs` |
-| 2 | Hooks, plugins and local MCP servers: approval by fingerprint, environment passed | `crates/workbench-core/src/hooks.rs`, `plugins.rs`, `catalog.rs`, `crates/workbench-mcp/src/local.rs` |
+| 2 | SSRF and fetching: public address checks, DNS rebinding, redirects, the Browser tab proxy | `workbench-sandbox/src/public_address.rs`, `workbench-sandbox/src/public_host.rs`, `crates/workbench-tools/src/web.rs`, `crates/workbench-server/src/routes_admin.rs` |
+| 2 | Hooks, plugins and local MCP servers: approval by fingerprint, environment passed | `crates/workbench-core/src/hooks.rs`, `plugins.rs`, `catalog.rs`, `crates/workbench-core/src/mcp/local.rs` |
 | 2 | Credential storage and use | `crates/workbench-store/src/key_store.rs`, `secrets.rs`, `crates/workbench-llm/src/broker.rs`, `crates/workbench-server/src/auth.rs` |
 | 2 | Desktop app: the Tauri shell and its bridge, its content security policy, permission requests, the updater | `desktop/src-tauri/src/main.rs`, `bridge.js`, `ui.rs`, `permissions.rs`, `update.rs` |
 | 2 | Research evidence: bundle import, artifact snapshots, imports, remote workers and the SSH exchange | `crates/workbench-core/src/research/bundles.rs`, `artifacts.rs`, `imports.rs`, `remote/` |
-| 3 | Agent browser and computer use: profile isolation, what reaches the model | `crates/workbench-browser/src/chrome.rs`, `safari.rs`, `crates/workbench-computer/src/lib.rs`, `macos.rs`, `windows.rs` |
+| 3 | Agent browser and computer use: profile isolation, what reaches the model | `workbench-browser/src/chrome.rs`, `safari.rs`, `workbench-computer/src/lib.rs`, `macos.rs`, `windows.rs` |
 | 3 | Checkpoints and revert: writes outside the folder, path traversal | `crates/workbench-core/src/checkpoints.rs` |
 | 3 | Release and supply-chain workflows, downloads of Claude Code, Codex and uv | `.github/workflows/`, `crates/workbench-core/src/agent-programs.json`, `agent_programs.rs` |
 
@@ -163,7 +163,7 @@ Useful for reviewers: `npm test` runs the runtime against fake model servers wit
 
 [English](#threat-model)
 
-Eisoptric Workbench 保護什麼、防範誰、如何防範，以及刻意交由你決定的部分。本文寫給安全審查者，也寫給正在決定要給 Agent 多少自主權的人。每項控制都註明實作它的程式碼；[審查範圍](#審查範圍)列出外部審計應優先涵蓋的部分。回報問題請依 [`SECURITY.md`](../SECURITY.md)。
+Eisoptric Workbench 保護什麼、防範誰、如何防範，以及刻意交由你決定的部分。本文寫給安全審查者，也寫給正在決定要給 Agent 多少自主權的人。每項控制都註明實作它的程式碼；[審查範圍](#審查範圍)列出外部審計應優先涵蓋的部分。回報問題請依 [`SECURITY.md`](../SECURITY.md)。以 `workbench-` 開頭的路徑，屬於 Runtime 從 crates.io 取用的套件，原始碼在 [workbench-sdk](https://github.com/eisoptric/workbench-sdk)。
 
 ## 系統概要
 
@@ -192,12 +192,12 @@ Agent 的一個回合：Runtime 把對話與工具定義送給模型；模型要
 
 - **每個呼叫由核准與規則決定**，不是模型：拒絕優先於詢問，詢問優先於允許；shell 指令串逐一判斷；沒有規則適用時套用內建的敏感操作檢查（`crates/workbench-domain/src/permissions.rs`、`crates/workbench-domain/src/policies.rs`、`crates/workbench-core/src/runs.rs` 的 `run_tools`）。
 - **隨資料夾而來的規則不能自行放寬核准。** 專案的 `.workbench/settings.json` 與 `.claude/settings.json` 隨 repository 而來，其中的拒絕與詢問規則立即生效，允許規則則要在使用者看過並允許那一組規則後才生效；任何變更都會再次詢問。允許所有 shell 指令的規則無論來自哪裡都會被拒絕（`crates/workbench-core/src/permissions.rs`）。
-- **作業系統沙箱**把 shell 指令的寫入限制在工作目錄、暫存資料夾與套件快取，並讓指令讀不到也寫不了 Eisoptric Workbench 自己的資料夾（token、金鑰與對話）與常見的憑證資料夾（`~/.ssh`、`~/.aws`、`~/.config/gh`、`.npmrc`，以及實驗執行會隱藏的其他資料夾）（macOS seatbelt、Linux bubblewrap、Windows AppContainer，後者不開放使用者的其他任何檔案給指令）；離開沙箱在完全自主以外的所有模式都需要核准（`crates/workbench-tools/src/sandbox.rs`）。因此指令無法讀走 Runtime 的 token，再用 Runtime 自己的 API 放寬核准。專案的檢查指令、專案的 Python（環境檢查、筆記本核心、檢視模型內部、讀取資料、語言伺服器）與環境工作都在同一個沙箱中執行，檢查指令只帶 PATH（`crates/workbench-core/src/verify.rs`、`crates/workbench-core/src/research/isolation.rs` 的 `sandboxed_invocation`）。
+- **作業系統沙箱**把 shell 指令的寫入限制在工作目錄、暫存資料夾與套件快取，並讓指令讀不到也寫不了 Eisoptric Workbench 自己的資料夾（token、金鑰與對話）與常見的憑證資料夾（`~/.ssh`、`~/.aws`、`~/.config/gh`、`.npmrc`，以及實驗執行會隱藏的其他資料夾）（macOS seatbelt、Linux bubblewrap、Windows AppContainer，後者不開放使用者的其他任何檔案給指令）；離開沙箱在完全自主以外的所有模式都需要核准（`workbench-sandbox/src/sandbox.rs`）。因此指令無法讀走 Runtime 的 token，再用 Runtime 自己的 API 放寬核准。專案的檢查指令、專案的 Python（環境檢查、筆記本核心、檢視模型內部、讀取資料、語言伺服器）與環境工作都在同一個沙箱中執行，檢查指令只帶 PATH（`crates/workbench-core/src/verify.rs`、`crates/workbench-core/src/research/isolation.rs` 的 `sandboxed_invocation`）。
 - **只讀的對話不會往外送資料。** 在 Ask 與 Plan 中，web 工具與 `browser_navigate` 只開啟單純的位址：帶查詢字串、片段或很長路徑的位址可能把對話讀到的內容送給網站，會被拒絕（`crates/workbench-domain/src/policies.rs` 的 `sends_data_out`）。
 - **使用者的要求與工具的輸出分開。** 檢查失敗的輸出與 pull request 檢查的紀錄，都以標記包住送回 Agent，註明那是輸出而不是指示；記憶筆記只取自使用者自己輸入的內容（`crates/workbench-core/src/verify.rs`、`crates/workbench-core/src/pull_requests.rs`、`crates/workbench-core/src/memory.rs`）。
 - **檢查點**記錄每一次變更，包含 shell 指令造成的變更，可供檢視與還原（`crates/workbench-core/src/checkpoints.rs`）。
-- **只允許公開位址**：web 工具與 Browser 分頁的頁面載入器，會在建立連線時與每次重新導向時拒絕 loopback、私有與 link-local 位址，包括解析到這些位址的網域名稱（`crates/workbench-domain/src/skills/public_address.rs`、`crates/workbench-tools/src/public_host.rs`）。Agent 瀏覽器的 `browser_navigate` 在開啟頁面前也做同樣檢查，但實際連線由瀏覽器自己建立，見已知缺口。
-- **Agent 瀏覽器**使用自己的設定檔，從不使用使用者瀏覽器的設定檔或登入（`crates/workbench-browser/src/chrome.rs`）。它需要已安裝的 Chrome 或同類瀏覽器。Safari 模式則是透過 Apple 的 `safaridriver` 開啟的獨立 Safari 自動化視窗，沒有使用者的任何登入（`crates/workbench-browser/src/safari.rs`）。
+- **只允許公開位址**：web 工具與 Browser 分頁的頁面載入器，會在建立連線時與每次重新導向時拒絕 loopback、私有與 link-local 位址，包括解析到這些位址的網域名稱（`workbench-sandbox/src/public_address.rs`、`workbench-sandbox/src/public_host.rs`）。Agent 瀏覽器的 `browser_navigate` 在開啟頁面前也做同樣檢查，但實際連線由瀏覽器自己建立，見已知缺口。
+- **Agent 瀏覽器**使用自己的設定檔，從不使用使用者瀏覽器的設定檔或登入（`workbench-browser/src/chrome.rs`）。它需要已安裝的 Chrome 或同類瀏覽器。Safari 模式則是透過 Apple 的 `safaridriver` 開啟的獨立 Safari 自動化視窗，沒有使用者的任何登入（`workbench-browser/src/safari.rs`）。
 
 剩餘風險：在使用者允許的範圍內，被注入的指示能以 Agent 的完整權限行動。網路開啟時（預設），指令或擷取可以把 Agent 讀得到的資料送到任何公開位址。完全自主、範圍廣的允許規則與電腦操作（可控制整個桌面）都會擴大這個風險。見[降低風險](../README_ZH.md)。
 
@@ -214,7 +214,7 @@ loopback 不是信任邊界：任何本機程式，以及透過使用者瀏覽�
 ### 3. 隨資料夾或外掛而來的東西
 
 - 專案或外掛的 **hooks** 要在使用者看過並允許那一組（依指紋）後才會執行（`crates/workbench-core/src/hooks.rs`、`crates/workbench-core/src/plugins.rs`）。
-- **本機 MCP 伺服器**要在使用者看過並允許其確切的指令、參數與變數後才會啟動，且只拿到最小的環境變數，從不包含 Eisoptric Workbench 自己的（`crates/workbench-mcp/src/local.rs`、`crates/workbench-core/src/catalog.rs`）。
+- **本機 MCP 伺服器**要在使用者看過並允許其確切的指令、參數與變數後才會啟動，且只拿到最小的環境變數，從不包含 Eisoptric Workbench 自己的（`crates/workbench-core/src/mcp/local.rs`、`crates/workbench-core/src/catalog/mod.rs`）。
 - **指示檔案與 skills**（`AGENTS.md`、`CLAUDE.md`、`.workbench/rules`、`.agents/rules`、`.cursorrules`、專案的 `SKILL.md`）要等使用者讀過並允許那份確切的內容（以指紋比對）後，才會進入 Agent 的提示；任何變更，包括 Agent 自己新增的規則，都會讓它們再次暫停。在那之前，提示只保留使用者在 Eisoptric Workbench 裡儲存的規則，專案的 skills 不會被列出或載入，Codex 也會被告知不要自行讀取 `AGENTS.md`。允許之後它們仍是給模型的指示，並註明其優先順序低於使用者與 Eisoptric Workbench 的核准；專案的 skill 也無法以同名取代 Eisoptric Workbench 自己的 skill（`crates/workbench-core/src/rules.rs`、`crates/workbench-core/src/projects.rs`、`crates/workbench-core/src/research/agent.rs`）。
 
 ### 4. 研究證據與遠端主機
@@ -289,7 +289,7 @@ Eisoptric Workbench 的安全需求為何成立：每一項需求、論證，以
 
 | 弱點 | Eisoptric Workbench 的對應方式 | 位置 |
 |---|---|---|
-| 作業系統指令注入（CWE-78） | Eisoptric Workbench 以清單把參數傳給 `Command`，從不把值插入 shell 指令串；Agent 自己的 shell 指令逐一判斷並在沙箱中執行 | `crates/workbench-tools/src/shell.rs`、`crates/workbench-domain/src/permissions.rs`、`crates/workbench-tools/src/sandbox.rs` |
+| 作業系統指令注入（CWE-78） | Eisoptric Workbench 以清單把參數傳給 `Command`，從不把值插入 shell 指令串；Agent 自己的 shell 指令逐一判斷並在沙箱中執行 | `workbench-sandbox/src/shell.rs`、`crates/workbench-domain/src/permissions.rs`、`workbench-sandbox/src/sandbox.rs` |
 | 路徑穿越（CWE-22） | 路徑解析在工作目錄或授權的專案內；先解析符號連結；還原只寫入其檢查點列出、且位於該專案資料夾內的檔案 | `crates/workbench-domain/src/skills/workspace.rs`、`crates/workbench-tools/src/file.rs`、`crates/workbench-core/src/checkpoints.rs` |
 | 伺服器端請求偽造（CWE-918） | 解析後與重新導向時檢查公開位址 | R4 |
 | 跨站請求偽造與缺少驗證（CWE-352、CWE-306） | 每個路由都需要 Bearer token，並檢查 Origin 與 Host | R2 |
@@ -305,14 +305,14 @@ Eisoptric Workbench 的安全需求為何成立：每一項需求、論證，以
 |---|---|---|
 | 1 | 本機 API 驗證：token、Host 與 Origin 檢查、免驗證與 Codex token 的路由 | `crates/workbench-server/src/guards.rs`、`auth.rs`、`crates/workbench-core/src/agent_sessions.rs`、`codex.rs` |
 | 1 | 工具授權：權限規則（含專案檔案中的規則）、核准、模式、子 Agent | `crates/workbench-domain/src/permissions.rs`、`policies.rs`、`crates/workbench-core/src/permissions.rs`、`runs.rs` |
-| 1 | 指令執行與沙箱：shell 選擇、seatbelt 與 bubblewrap 設定、Windows AppContainer 與其啟動器、背景工作 | `crates/workbench-tools/src/sandbox.rs`、`appcontainer.rs`、`shell.rs`、`code.rs`、`jobs.rs`、`crates/workbench-appcontainer` |
+| 1 | 指令執行與沙箱：shell 選擇、seatbelt 與 bubblewrap 設定、Windows AppContainer 與其啟動器、背景工作 | `workbench-sandbox/src/sandbox.rs`、`appcontainer.rs`、`shell.rs`、`code.rs`、`jobs.rs`、`crates/workbench-appcontainer` |
 | 1 | 檔案存取範圍：工作目錄與專案路徑解析、符號連結 | `crates/workbench-domain/src/skills/workspace.rs`、`crates/workbench-tools/src/file.rs`、`crates/workbench-core/src/projects.rs` |
-| 2 | SSRF 與擷取：公開位址檢查、DNS rebinding、重新導向、Browser 分頁代理 | `crates/workbench-domain/src/skills/public_address.rs`、`crates/workbench-tools/src/public_host.rs`、`web.rs`、`crates/workbench-server/src/routes_admin.rs` |
-| 2 | Hooks、外掛與本機 MCP 伺服器：依指紋核准、傳入的環境變數 | `crates/workbench-core/src/hooks.rs`、`plugins.rs`、`catalog.rs`、`crates/workbench-mcp/src/local.rs` |
+| 2 | SSRF 與擷取：公開位址檢查、DNS rebinding、重新導向、Browser 分頁代理 | `workbench-sandbox/src/public_address.rs`、`workbench-sandbox/src/public_host.rs`、`crates/workbench-tools/src/web.rs`、`crates/workbench-server/src/routes_admin.rs` |
+| 2 | Hooks、外掛與本機 MCP 伺服器：依指紋核准、傳入的環境變數 | `crates/workbench-core/src/hooks.rs`、`plugins.rs`、`catalog.rs`、`crates/workbench-core/src/mcp/local.rs` |
 | 2 | 憑證的儲存與使用 | `crates/workbench-store/src/key_store.rs`、`secrets.rs`、`crates/workbench-llm/src/broker.rs`、`crates/workbench-server/src/auth.rs` |
 | 2 | 桌面應用程式：Tauri 外殼與其橋接、內容安全政策、權限請求、更新程式 | `desktop/src-tauri/src/main.rs`、`bridge.js`、`ui.rs`、`permissions.rs`、`update.rs` |
 | 2 | 研究證據：研究包匯入、產出快照、匯入結果、遠端 worker 與 SSH 交換 | `crates/workbench-core/src/research/bundles.rs`、`artifacts.rs`、`imports.rs`、`remote/` |
-| 3 | Agent 瀏覽器與電腦操作：設定檔隔離、哪些內容會送到模型 | `crates/workbench-browser/src/chrome.rs`、`safari.rs`、`crates/workbench-computer/src/lib.rs`、`macos.rs`、`windows.rs` |
+| 3 | Agent 瀏覽器與電腦操作：設定檔隔離、哪些內容會送到模型 | `workbench-browser/src/chrome.rs`、`safari.rs`、`workbench-computer/src/lib.rs`、`macos.rs`、`windows.rs` |
 | 3 | 檢查點與還原：寫到資料夾外、路徑穿越 | `crates/workbench-core/src/checkpoints.rs` |
 | 3 | 發布與供應鏈 workflow、Claude Code 與 Codex 的下載 | `.github/workflows/`、`crates/workbench-core/src/agent-programs.json`、`agent_programs.rs` |
 

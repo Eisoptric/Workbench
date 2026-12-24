@@ -5761,6 +5761,8 @@ checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 [[package]]
 name = "workbench-appcontainer"
 version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e4eb3d2ecbbcd8f3641e7371d504459ace99cf6ee1a31b1d7c4bbda46455e1cc"
 dependencies = [
  "serde",
  "serde_json",
@@ -5771,6 +5773,8 @@ dependencies = [
 [[package]]
 name = "workbench-browser"
 version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "99bdaa2319dfd4d74b18ad0a4e3fbd88554fe5e538a639cff7b380e51b314b10"
 dependencies = [
  "base64 0.23.1",
  "futures-util",
@@ -5794,6 +5798,8 @@ dependencies = [
 [[package]]
 name = "workbench-computer"
 version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "71e00453461a30f1538246039869094dbf40c9a389fd119a59e0d79600b0cf99"
 dependencies = [
  "base64 0.23.1",
  "jiff 0.2.46",
@@ -5881,7 +5887,6 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
- "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "url",
@@ -5893,6 +5898,8 @@ dependencies = [
 [[package]]
 name = "workbench-programs"
 version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cdb1758e56236cdf263144871e1ccb3f6c25453ec25d9488536cbb43f4e3c5ae"
 dependencies = [
  "base64 0.23.1",
  "reqwest",
@@ -5903,6 +5910,8 @@ dependencies = [
 [[package]]
 name = "workbench-sandbox"
 version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "529828f9e72b799b0c3926d3c850c9f3d05b4f18b60de8601cef1b3f52c3d88a"
 dependencies = [
  "regex",
  "reqwest",
@@ -5963,7 +5972,6 @@ version = "0.7.2"
 dependencies = [
  "reqwest",
  "serde_json",
- "tempfile",
  "tokio",
  "url",
  "workbench-domain",

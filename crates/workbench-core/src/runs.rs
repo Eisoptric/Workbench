@@ -127,6 +127,13 @@ pub(crate) struct Call {
     pub thought_signature: Option<String>,
 }
 
+/// Whether one exact tool call may run now, must be refused, or needs the user's approval.
+pub(crate) enum ToolAuthorization {
+    Allow,
+    Deny(String),
+    Ask(String),
+}
+
 /// A new step record.
 pub(crate) fn step(
     id: &str,
@@ -1123,7 +1130,11 @@ impl Kernel {
                     text(pending, "id"),
                 )
                 .await?;
-            self.after_tool(&agent, &run, action).await
+            if text(&action, "status") == "waiting_approval" || text(&action, "toolId") != tool {
+                action
+            } else {
+                self.after_tool(&agent, &run, action).await
+            }
         } else {
             let mut denied = pending.clone();
             denied["status"] = "denied".into();
@@ -1135,7 +1146,26 @@ impl Kernel {
                 done[key] = value.clone();
             }
         }
+        let waiting = text(&done, "status") == "waiting_approval";
         actions.push(done);
+        if !self.alive(run_id, at) {
+            return Ok(());
+        }
+        if waiting {
+            let waiting_tool = actions.last().map_or(tool, |action| text(action, "toolId"));
+            log(
+                "agent",
+                "info",
+                &format!("{} {waiting_tool} waiting_approval", text(&agent, "name")),
+            );
+            let saved = Value::Array(actions);
+            self.update_run(run_id, at, move |current| {
+                current["actions"] = saved;
+                current["status"] = "waiting_approval".into();
+            })
+            .await?;
+            return Ok(());
+        }
         log(
             "agent",
             "info",
@@ -1145,9 +1175,6 @@ impl Kernel {
                 if allow { "approved" } else { "denied" }
             ),
         );
-        if !self.alive(run_id, at) {
-            return Ok(());
-        }
         let saved = Value::Array(actions.clone());
         self.update_run(run_id, at, move |current| current["actions"] = saved)
             .await?;
@@ -1276,6 +1303,120 @@ impl Kernel {
             .collect()
     }
 
+    /// Applies the chat mode, hooks, permission rules and approval policy to one exact tool call.
+    pub(crate) async fn authorize_tool(
+        self: &Arc<Self>,
+        agent: &Value,
+        run: &Value,
+        tool: &str,
+        arguments: &Value,
+    ) -> ToolAuthorization {
+        let agent_id = text(agent, "id");
+        let values = arguments.as_object().cloned().unwrap_or_default();
+        let turn_mode = RunMode::parse(run.get("mode").and_then(Value::as_str));
+        // An Ask or Plan turn only reads: a tool that would change something is refused, and the model is told why.
+        if let Some(reading) = turn_mode.filter(|mode| mode.reads_only()) {
+            let category = self.store.read(|state| tool_category(state, agent, tool));
+            if !is_read_only_call(tool, &values, category.as_deref()) {
+                return ToolAuthorization::Deny(read_only_refusal_for(reading, tool, &values));
+            }
+        }
+        // pre_tool hooks first: exit 2 or a "deny" answer refuses the call; "allow" and "ask" act like rules.
+        let hooked = self.before_tool(agent, run, tool, arguments).await;
+        if let Some(blocked) = &hooked.blocked {
+            log(
+                "agent",
+                "warning",
+                &format!("{} {tool} blocked by a pre_tool hook", text(agent, "name")),
+            );
+            return ToolAuthorization::Deny(format!("Blocked by a hook: {blocked}"));
+        }
+        // A hook's answer counts like a rule from the hook; the stricter of the two wins.
+        let ruled = self.decide_permission(agent_id, run, tool, &values).await;
+        let from_hook = |effect| workbench_domain::permissions::Decision {
+            effect,
+            rule: Rule {
+                tool: tool.to_owned(),
+                pattern: "*".to_owned(),
+                effect,
+            },
+            scope: Scope::User,
+            path: Some("hook".to_owned()),
+        };
+        let ruled_effect = ruled.as_ref().map(|decision| decision.effect);
+        let ruling =
+            if hooked.decision == Some(HookDecision::Ask) && ruled_effect != Some(Effect::Deny) {
+                Some(from_hook(Effect::Ask))
+            } else if hooked.decision == Some(HookDecision::Allow) && ruled.is_none() {
+                Some(from_hook(Effect::Allow))
+            } else {
+                ruled
+            };
+        if let Some(decision) = ruling
+            .as_ref()
+            .filter(|decision| decision.effect == Effect::Deny)
+        {
+            log(
+                "agent",
+                "warning",
+                &format!("{} {tool} denied by a permission rule", text(agent, "name")),
+            );
+            return ToolAuthorization::Deny(explain(decision));
+        }
+        let mode = self.run_approval(run, agent);
+        let escapes = tool == "code"
+            && text(arguments, "sandbox") == "off"
+            && self.sandbox_of(text(run, "id")).mode != workbench_tools::sandbox::SandboxMode::Off;
+        let research_approval = if mode == GuardrailMode::Bypass {
+            None
+        } else {
+            self.research_execution_needs_approval(run, tool, arguments)
+                .await
+        };
+        // Leaving the sandbox asks in every mode but bypass, whatever the rules say.
+        let approval = if escapes && mode != GuardrailMode::Bypass {
+            Some(
+                "Runs outside the sandbox: this command may write anywhere on this computer"
+                    .to_owned(),
+            )
+        } else if research_approval.is_some() {
+            research_approval
+        } else if let Some(decision) = ruling
+            .as_ref()
+            .filter(|decision| decision.effect == Effect::Ask)
+        {
+            Some(if decision.path.as_deref() == Some("hook") {
+                hooked
+                    .reason
+                    .clone()
+                    .unwrap_or_else(|| "Asked by a hook".to_owned())
+            } else {
+                explain(decision)
+            })
+        } else if ruling
+            .as_ref()
+            .is_some_and(|decision| decision.effect == Effect::Allow)
+        {
+            None
+        } else if mode == GuardrailMode::Review {
+            Some("Request Review mode: every command requires approval".to_owned())
+        } else if spends_money(tool, &values) {
+            // Money is the person's in every mode, bypass too: only their own rule lets it go without asking.
+            Some("Rents a machine that is billed by the hour".to_owned())
+        } else if mode == GuardrailMode::Default && is_sensitive_operation(tool, &values) {
+            Some(format!("Sensitive operation requires approval: {tool}"))
+        } else {
+            None
+        };
+        match approval {
+            Some(reason) => ToolAuthorization::Ask(reason),
+            None => match self.research_needs_approval(run, tool, arguments).await {
+                Some(reason) => ToolAuthorization::Ask(reason),
+                None => ToolAuthorization::Allow,
+            },
+        }
+    }
+
     /// Runs a reply's tool calls in order. True when the round ended early: the run waits for something, or was stopped.
     async fn run_tools(
         self: &Arc<Self>,
@@ -1327,10 +1468,6 @@ impl Kernel {
             )
         });
         let agent_id = text(agent, "id");
-        let run = self.get_run(run_id)?;
-        // The chat's mode, else the agent's own setting; a delegated run asks at least as much as the run that delegated it.
-        let mode = self.run_approval(&run, agent);
-        let turn_mode = RunMode::parse(run.get("mode").and_then(Value::as_str));
         for (index, call) in calls.into_iter().enumerate() {
             if !self.alive(run_id, at) {
                 return Ok(true);
@@ -1346,170 +1483,49 @@ impl Kernel {
                     .await?;
                 continue;
             }
-            let arguments = call.arguments.as_object().cloned().unwrap_or_default();
-            // An Ask or Plan turn only reads: a tool that would change something is refused, and the model is told why.
-            if let Some(reading) = turn_mode.filter(|mode| mode.reads_only()) {
-                let category = self
-                    .store
-                    .read(|state| tool_category(state, agent, &call.name));
-                if !is_read_only_call(&call.name, &arguments, category.as_deref()) {
+            let current = self.get_run(run_id)?;
+            match self
+                .authorize_tool(agent, &current, &call.name, &call.arguments)
+                .await
+            {
+                ToolAuthorization::Deny(reason) => {
                     let refused = step(
                         &new_id("act")?,
                         &call.name,
                         &call.arguments,
                         "denied",
-                        Some(&read_only_refusal_for(reading, &call.name, &arguments)),
+                        Some(&reason),
                     );
                     actions.push(tag(refused, &call));
                     continue;
                 }
-            }
-            // pre_tool hooks first: exit 2 or a "deny" answer refuses the call; "allow" and "ask" act like rules.
-            let current = self.get_run(run_id)?;
-            let hooked = self
-                .before_tool(agent, &current, &call.name, &call.arguments)
-                .await;
-            if let Some(blocked) = &hooked.blocked {
-                let refused = step(
-                    &new_id("act")?,
-                    &call.name,
-                    &call.arguments,
-                    "denied",
-                    Some(&format!("Blocked by a hook: {blocked}")),
-                );
-                actions.push(tag(refused, &call));
-                log(
-                    "agent",
-                    "warning",
-                    &format!(
-                        "{} {} blocked by a pre_tool hook",
-                        text(agent, "name"),
-                        call.name
-                    ),
-                );
-                continue;
-            }
-            // The permission rules: a deny rule refuses the call, an allow rule runs it without asking in any mode, an ask rule
-            // asks. A hook's answer counts like a rule from the hook; the stricter of the two wins.
-            let ruled = self
-                .decide_permission(agent_id, &current, &call.name, &arguments)
-                .await;
-            let from_hook = |effect| workbench_domain::permissions::Decision {
-                effect,
-                rule: Rule {
-                    tool: call.name.clone(),
-                    pattern: "*".to_owned(),
-                    effect,
-                },
-                scope: Scope::User,
-                path: Some("hook".to_owned()),
-            };
-            let ruled_effect = ruled.as_ref().map(|decision| decision.effect);
-            let ruling = if hooked.decision == Some(HookDecision::Ask)
-                && ruled_effect != Some(Effect::Deny)
-            {
-                Some(from_hook(Effect::Ask))
-            } else if hooked.decision == Some(HookDecision::Allow) && ruled.is_none() {
-                Some(from_hook(Effect::Allow))
-            } else {
-                ruled
-            };
-            if let Some(decision) = ruling
-                .as_ref()
-                .filter(|decision| decision.effect == Effect::Deny)
-            {
-                let refused = step(
-                    &new_id("act")?,
-                    &call.name,
-                    &call.arguments,
-                    "denied",
-                    Some(&explain(decision)),
-                );
-                actions.push(tag(refused, &call));
-                log(
-                    "agent",
-                    "warning",
-                    &format!(
-                        "{} {} denied by a permission rule",
-                        text(agent, "name"),
-                        call.name
-                    ),
-                );
-                continue;
-            }
-            let escapes = call.name == "code"
-                && text(&call.arguments, "sandbox") == "off"
-                && self.sandbox_of(run_id).mode != workbench_tools::sandbox::SandboxMode::Off;
-            // Leaving the sandbox asks in every mode but bypass, whatever the rules say.
-            let approval: Option<String> = if escapes && mode != GuardrailMode::Bypass {
-                Some(
-                    "Runs outside the sandbox: this command may write anywhere on this computer"
-                        .to_owned(),
-                )
-            } else if let Some(decision) = ruling
-                .as_ref()
-                .filter(|decision| decision.effect == Effect::Ask)
-            {
-                Some(if decision.path.as_deref() == Some("hook") {
-                    hooked
-                        .reason
-                        .clone()
-                        .unwrap_or_else(|| "Asked by a hook".to_owned())
-                } else {
-                    explain(decision)
-                })
-            } else if ruling
-                .as_ref()
-                .is_some_and(|decision| decision.effect == Effect::Allow)
-            {
-                None
-            } else if mode == GuardrailMode::Review {
-                Some("Request Review mode: every command requires approval".to_owned())
-            } else if spends_money(&call.name, &arguments) {
-                // Money is the person's in every mode, bypass too: only their own rule lets it go without asking.
-                Some("Rents a machine that is billed by the hour".to_owned())
-            } else if mode == GuardrailMode::Default
-                && is_sensitive_operation(&call.name, &arguments)
-            {
-                Some(format!(
-                    "Sensitive operation requires approval: {}",
-                    call.name
-                ))
-            } else {
-                None
-            };
-            let approval = match approval {
-                None => {
-                    self.research_needs_approval(&current, &call.name, &call.arguments)
-                        .await
+                ToolAuthorization::Ask(reason) => {
+                    let action = step(
+                        &new_id("act")?,
+                        &call.name,
+                        &call.arguments,
+                        "waiting_approval",
+                        Some(&reason),
+                    );
+                    actions.push(tag(action, &call));
+                    log(
+                        "agent",
+                        "info",
+                        &format!(
+                            "{} {} waiting_approval: {reason}",
+                            text(agent, "name"),
+                            call.name
+                        ),
+                    );
+                    let saved = Value::Array(actions.clone());
+                    self.update_run(run_id, at, move |current| {
+                        current["actions"] = saved;
+                        current["status"] = "waiting_approval".into();
+                    })
+                    .await?;
+                    return Ok(true);
                 }
-                reason => reason,
-            };
-            if let Some(reason) = approval {
-                let action = step(
-                    &new_id("act")?,
-                    &call.name,
-                    &call.arguments,
-                    "waiting_approval",
-                    Some(&reason),
-                );
-                actions.push(tag(action, &call));
-                log(
-                    "agent",
-                    "info",
-                    &format!(
-                        "{} {} waiting_approval: {reason}",
-                        text(agent, "name"),
-                        call.name
-                    ),
-                );
-                let saved = Value::Array(actions.clone());
-                self.update_run(run_id, at, move |current| {
-                    current["actions"] = saved;
-                    current["status"] = "waiting_approval".into();
-                })
-                .await?;
-                return Ok(true);
+                ToolAuthorization::Allow => {}
             }
             let waits = call
                 .arguments
@@ -1534,7 +1550,13 @@ impl Kernel {
                 .execute_tool(agent_id, &call.name, &call.arguments, run_id, &action_id)
                 .await?;
             let current = self.get_run(run_id)?;
-            let action = tag(self.after_tool(agent, &current, action).await, &call);
+            // A wrapper may return its target's action; that path already ran the target's post_tool hooks.
+            let action = if text(&action, "toolId") == call.name {
+                self.after_tool(agent, &current, action).await
+            } else {
+                action
+            };
+            let action = tag(action, &call);
             let status = text(&action, "status").to_owned();
             let detail = action
                 .get("reason")
