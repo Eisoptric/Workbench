@@ -88,46 +88,177 @@ fn no_plain_file(path: &Path) -> std::io::Error {
     std::io::Error::new(
         ErrorKind::PermissionDenied,
         format!(
-            "{} is a link, lies behind one or is no regular file, and is not read here.",
+            "{} is a link, lies behind one or is no regular file, and is not used here.",
             path.display()
         ),
     )
 }
 
-/// Opens a file under `folder` for reading, through no link in its place or on the way there from `folder`, whatever a
-/// program does to the folder meanwhile: each part is opened from the one before, never looked up again by its path.
+/// Whether an error is this refusal, not the system's own about a file's permissions.
+pub fn is_no_plain_file(error: &std::io::Error) -> bool {
+    error.kind() == ErrorKind::PermissionDenied && error.raw_os_error().is_none()
+}
+
+/// The folder that a path under `folder` lies in, opened through no link on the way there from `folder`, with the path's
+/// last name. Each part is opened from the one before, never looked up again by its path. Folders that are missing are
+/// made when `make` says so.
 #[cfg(unix)]
-pub fn open_beneath(folder: &Path, path: &Path) -> std::io::Result<std::fs::File> {
-    use rustix::fs::{Mode, OFlags, open, openat};
+fn parent_beneath<'a>(
+    folder: &Path,
+    path: &'a Path,
+    make: bool,
+) -> std::io::Result<(rustix::fd::OwnedFd, &'a std::ffi::OsStr)> {
+    use rustix::fs::{Mode, OFlags, mkdirat, open, openat};
     use rustix::io::Errno;
     use std::path::Component;
     let folders = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
-    let mut at = open(folder, folders, Mode::empty())?;
-    let mut parts = path.components().peekable();
-    while let Some(part) = parts.next() {
-        let name = match part {
-            Component::Normal(name) => name,
-            Component::CurDir => continue,
+    let mut names = Vec::new();
+    for part in path.components() {
+        match part {
+            Component::Normal(name) => names.push(name),
+            Component::CurDir => {}
             _ => return Err(no_plain_file(path)),
-        };
-        // A pipe is opened without waiting for whoever writes to it, and then refused.
-        let flags = if parts.peek().is_some() {
-            folders | OFlags::NOFOLLOW
-        } else {
-            OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK
-        };
-        at = match openat(&at, name, flags, Mode::empty()) {
+        }
+    }
+    let last = names.pop().ok_or_else(|| no_plain_file(path))?;
+    let mut at = open(folder, folders, Mode::empty())?;
+    for name in names {
+        if make {
+            match mkdirat(&at, name, Mode::from_raw_mode(0o777)) {
+                Ok(()) | Err(Errno::EXIST) => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        at = match openat(&at, name, folders | OFlags::NOFOLLOW, Mode::empty()) {
             Ok(next) => next,
             Err(Errno::LOOP | Errno::NOTDIR) => return Err(no_plain_file(path)),
             Err(error) => return Err(error.into()),
         };
     }
-    let file = std::fs::File::from(at);
+    Ok((at, last))
+}
+
+/// Opens a regular file under `folder` with these flags, through no link.
+#[cfg(unix)]
+fn plain_beneath(
+    folder: &Path,
+    path: &Path,
+    flags: rustix::fs::OFlags,
+) -> std::io::Result<std::fs::File> {
+    use rustix::fs::{Mode, OFlags, openat};
+    use rustix::io::Errno;
+    let (parent, name) = parent_beneath(folder, path, false)?;
+    // A pipe is opened without waiting for whoever is at its other end, and then refused.
+    let flags = flags | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK;
+    let file = match openat(&parent, name, flags, Mode::from_raw_mode(0o666)) {
+        Ok(file) => std::fs::File::from(file),
+        Err(Errno::LOOP | Errno::NOTDIR | Errno::ISDIR | Errno::NXIO) => {
+            return Err(no_plain_file(path));
+        }
+        Err(error) => return Err(error.into()),
+    };
     if file.metadata()?.is_file() {
         Ok(file)
     } else {
         Err(no_plain_file(path))
     }
+}
+
+/// Opens a file under `folder` for reading, through no link in its place or on the way there from `folder`, whatever a
+/// program does to the folder meanwhile.
+#[cfg(unix)]
+pub fn open_beneath(folder: &Path, path: &Path) -> std::io::Result<std::fs::File> {
+    plain_beneath(folder, path, rustix::fs::OFlags::RDONLY)
+}
+
+/// Opens a file under `folder` for writing in the same way, and makes it when it is missing. What it holds stays.
+#[cfg(unix)]
+pub fn open_beneath_to_write(folder: &Path, path: &Path) -> std::io::Result<std::fs::File> {
+    use rustix::fs::OFlags;
+    plain_beneath(folder, path, OFlags::WRONLY | OFlags::CREATE)
+}
+
+/// Gives a file under `folder` this content, all of it or none, through no link on the way there; one in the file's own
+/// place is replaced, not followed. Folders that are missing are made. `temporary` is a name nothing in the file's folder
+/// has, which the content is written under first.
+#[cfg(unix)]
+pub fn write_beneath(
+    folder: &Path,
+    path: &Path,
+    temporary: &str,
+    bytes: &[u8],
+) -> std::io::Result<()> {
+    use rustix::fs::{AtFlags, Mode, OFlags, openat, renameat, unlinkat};
+    use std::io::Write;
+    let (parent, name) = parent_beneath(folder, path, true)?;
+    let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC | OFlags::NOFOLLOW;
+    let file = openat(&parent, temporary, flags, Mode::from_raw_mode(0o666))?;
+    let mut file = std::fs::File::from(file);
+    let written = file
+        .write_all(bytes)
+        .and_then(|()| file.sync_all())
+        .and_then(|()| Ok(renameat(&parent, temporary, &parent, name)?));
+    if written.is_err() {
+        let _ = unlinkat(&parent, temporary, AtFlags::empty());
+    }
+    written
+}
+
+/// Looks at every part of a path under `folder` first, on Windows, where a program needs a right of its own to make a
+/// link. A part that is missing is no link; folders are made when `make` says so.
+#[cfg(not(unix))]
+fn looked_at(folder: &Path, path: &Path, make: bool) -> std::io::Result<PathBuf> {
+    let mut at = folder.to_path_buf();
+    let mut parts = path.components().peekable();
+    while let Some(part) = parts.next() {
+        match part {
+            std::path::Component::Normal(name) => at.push(name),
+            std::path::Component::CurDir => continue,
+            _ => return Err(no_plain_file(path)),
+        }
+        match std::fs::symlink_metadata(&at) {
+            Ok(info) if info.file_type().is_symlink() => return Err(no_plain_file(path)),
+            Ok(_) => {}
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                if make && parts.peek().is_some() {
+                    std::fs::create_dir(&at)?;
+                }
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(at)
+}
+
+/// The same on Windows.
+#[cfg(not(unix))]
+pub fn open_beneath_to_write(folder: &Path, path: &Path) -> std::io::Result<std::fs::File> {
+    let at = looked_at(folder, path, false)?;
+    if std::fs::symlink_metadata(&at).is_ok_and(|info| !info.is_file()) {
+        return Err(no_plain_file(path));
+    }
+    std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(&at)
+}
+
+/// The same on Windows.
+#[cfg(not(unix))]
+pub fn write_beneath(
+    folder: &Path,
+    path: &Path,
+    temporary: &str,
+    bytes: &[u8],
+) -> std::io::Result<()> {
+    let at = looked_at(folder, path, true)?;
+    let beside = at.with_file_name(temporary);
+    let written = std::fs::write(&beside, bytes).and_then(|()| std::fs::rename(&beside, &at));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&beside);
+    }
+    written
 }
 
 /// The same on Windows, where a program needs a right of its own to make a link: every part is looked at first.

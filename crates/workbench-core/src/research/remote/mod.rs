@@ -208,24 +208,57 @@ fn has_ended(answer: &Value) -> bool {
     finished(text(&answer["state"], "status")) && answer["more"] == false
 }
 
+/// Where a run's folder lies in its project: the project's folder, and the way from there. What a host sends is written by
+/// that way through no link, so neither the run's folder nor one above it can lead it out of the project.
+fn in_project(run: &Path) -> Result<(&Path, &Path), CoreError> {
+    // <project>/.workbench/research/runs/<id>
+    run.ancestors()
+        .nth(4)
+        .and_then(|project| Some((project, run.strip_prefix(project).ok()?)))
+        .ok_or_else(|| CoreError::new(500, "The run's folder is in no project"))
+}
+
+/// Opens one of a run's records to write what its host sent, through no link, whatever changes in the folder meanwhile.
+async fn record_to_write(run: &Path, name: &str) -> Result<tokio::fs::File, CoreError> {
+    let (project, way) = in_project(run)?;
+    let (project, record) = (project.to_path_buf(), way.join(name));
+    let opened = tokio::task::spawn_blocking(move || {
+        workbench_tools::file::open_beneath_to_write(&project, &record)
+    });
+    match opened.await.map_err(std::io::Error::other)? {
+        Ok(file) => Ok(tokio::fs::File::from_std(file)),
+        Err(error) if workbench_tools::file::is_no_plain_file(&error) => Err(CoreError::new(
+            403,
+            format!(
+                "{name} is a link in the run's folder here, lies behind one or is no plain file, which the app does not write through."
+            ),
+        )),
+        Err(error) => Err(error.into()),
+    }
+}
+
 /// Saves a file a job wrote on its host in the run's output folder here, through no link.
 pub(super) async fn keep_output(written: &Path, path: &str, bytes: &[u8]) -> Result<(), CoreError> {
-    let mut at = written.to_path_buf();
-    let mut folders: Vec<&str> = path.split('/').filter(|part| *part != ".").collect();
-    let name = folders.pop().unwrap_or_default();
-    for folder in std::iter::once("").chain(folders) {
-        if !folder.is_empty() {
-            at.push(folder);
-        }
-        if super::is_link(&at).await {
-            return Err(CoreError::new(
-                403,
-                "The run's output folder has a link in it.",
-            ));
-        }
-        tokio::fs::create_dir_all(&at).await?;
+    let run = written
+        .parent()
+        .ok_or_else(|| CoreError::new(500, "The output folder is in no run"))?;
+    let (project, _) = in_project(run)?;
+    let way = written
+        .strip_prefix(project)
+        .map_err(|_| CoreError::new(500, "The output folder is in no project"))?
+        .join(path);
+    let (project, bytes) = (project.to_path_buf(), bytes.to_vec());
+    let temporary = format!(".tmp-{}", super::random_hex(8)?);
+    let saved = tokio::task::spawn_blocking(move || {
+        workbench_tools::file::write_beneath(&project, &way, &temporary, &bytes)
+    });
+    match saved.await.map_err(std::io::Error::other)? {
+        Err(error) if workbench_tools::file::is_no_plain_file(&error) => Err(CoreError::new(
+            403,
+            "The run's output folder has a link in it.",
+        )),
+        saved => Ok(saved?),
     }
-    write_whole(&at.join(name), bytes).await
 }
 
 /// Fetches one file of a job's folder from where it was launched, of 16 MiB at most.
@@ -1291,7 +1324,11 @@ impl Kernel {
                 self.note_launch(project, id, json!({ "again": true }))
                     .await?;
                 for name in changed {
-                    tokio::fs::write(exchange.folder.join(name), b"").await?;
+                    record_to_write(&exchange.folder, name)
+                        .await
+                        .map_err(Trouble::Here)?
+                        .set_len(0)
+                        .await?;
                 }
                 return Ok((false, true));
             }
@@ -1323,19 +1360,7 @@ impl Kernel {
             let offset = chunk["offset"]
                 .as_u64()
                 .ok_or_else(|| Trouble::unusable("Missing remote cursor."))?;
-            let target = folder.join(name);
-            if super::is_link(&target).await {
-                let said = format!(
-                    "{name} is a link in the run's folder here, which the app does not write through."
-                );
-                return Err(Trouble::Here(CoreError::new(403, said)));
-            }
-            let mut file = tokio::fs::OpenOptions::new()
-                .create(true)
-                .write(true)
-                .truncate(false)
-                .open(&target)
-                .await?;
+            let mut file = record_to_write(folder, name).await.map_err(Trouble::Here)?;
             if chunk["reset"] == true {
                 file.set_len(0).await?;
             }
@@ -1529,5 +1554,50 @@ mod tests {
         for status in [409, 500, 502, 503, 504] {
             assert!(!final_remote_error(status), "{status} may clear");
         }
+    }
+
+    /// A project can come with a link where its runs are kept, or have one put there while a job goes on.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn what_a_host_sends_is_written_through_no_link_at_the_run_s_folder_or_above_it() {
+        use std::os::unix::fs::symlink;
+        let work = tempfile::tempdir().expect("a folder");
+        let outside = work.path().join("outside");
+        std::fs::create_dir_all(outside.join("run_1")).expect("a folder");
+        std::fs::write(outside.join("run_1/stdout.log"), "theirs").expect("a file");
+        for (project, linked) in [("one", "runs"), ("two", "runs/run_1")] {
+            let research = work.path().join(project).join(".workbench/research");
+            let link = research.join(linked);
+            std::fs::create_dir_all(link.parent().expect("a parent")).expect("a folder");
+            let to = if linked == "runs" {
+                outside.clone()
+            } else {
+                outside.join("run_1")
+            };
+            symlink(to, &link).expect("a link");
+            let run = research.join("runs/run_1");
+            let refused = record_to_write(&run, "stdout.log").await;
+            assert_eq!(refused.expect_err("refused").status, 403, "{linked}");
+            let refused = keep_output(&run.join("written"), "a/b.txt", b"ours").await;
+            assert_eq!(refused.expect_err("refused").status, 403, "{linked}");
+        }
+        assert_eq!(
+            std::fs::read(outside.join("run_1/stdout.log")).expect("it"),
+            b"theirs"
+        );
+        assert!(!outside.join("run_1/written").exists());
+
+        let run = work.path().join("three/.workbench/research/runs/run_1");
+        std::fs::create_dir_all(&run).expect("a folder");
+        record_to_write(&run, "stdout.log")
+            .await
+            .expect("a plain file is made");
+        keep_output(&run.join("written"), "a/b.txt", b"ours")
+            .await
+            .expect("written");
+        assert_eq!(
+            std::fs::read(run.join("written/a/b.txt")).expect("it"),
+            b"ours"
+        );
     }
 }
