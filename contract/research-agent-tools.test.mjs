@@ -15,7 +15,7 @@ after(async () => { await workbench?.stop(); });
 async function bed(files = {}) {
   const folder = await workbench.folder();
   for (const [name, content] of Object.entries(files)) await writeFile(path.join(folder, name), content);
-  const setup = await workbench.chat(folder, { mcpConnectionIds: ["research"] });
+  const setup = await workbench.chat(folder, { mcpConnectionIds: ["research"], onlyAsked: true });
   return { ...setup, folder, route: `/projects/${setup.project.id}/research` };
 }
 
@@ -191,7 +191,8 @@ test("a start repeated in one turn starts once, and a new attempt runs the versi
 });
 
 test("the assistant pauses a run, waits and is told it is paused, continues it, and resumes one that failed", cannotPause, async () => {
-  // Writes a sample every 50 ms; the first time it fails at the sixth, resumed it skips what is there and finishes ten.
+  // Writes a sample every 250 ms, so that a slow machine can pause it in time; the first time it fails at the sixth,
+  // resumed it skips what is there and finishes ten.
   const setup = await bed({ "probe.mjs": `
     import { appendFileSync, existsSync, readFileSync } from "node:fs";
     const file = process.env.WORKBENCH_RUN_SAMPLES;
@@ -199,7 +200,7 @@ test("the assistant pauses a run, waits and is told it is paused, continues it, 
     for (let index = 0; index < 10; index += 1) {
       const id = "s" + index;
       if (done.has(id)) continue;
-      await new Promise((resolve) => setTimeout(resolve, 50));
+      await new Promise((resolve) => setTimeout(resolve, 250));
       appendFileSync(file, JSON.stringify({ schemaVersion: 1, sampleId: id, input: "in", output: "out", scores: { s: 1 }, error: null }) + "\\n");
       if (!process.env.WORKBENCH_RESUME_RUN && index === 5) process.exit(1);
     }

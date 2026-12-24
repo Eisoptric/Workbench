@@ -84,14 +84,18 @@ export const until = (what, read, done = Boolean, seconds = 30) => pollUntil(wha
 /**
  * A fake OpenAI-compatible model. A request with `tools` takes the next step of `queue`: one call, a list of calls, or a
  * function answering the request itself. No step left means "done". Requests without tools (a chat's title, memory) just
- * get an answer and leave the queue alone.
+ * get an answer and leave the queue alone. With `asked`, the inputs a test gave, only their turns take a step: a turn
+ * that the app starts by itself, such as when a run ends, would otherwise take the one meant for the test's next turn.
  */
-async function scriptedModel() {
+async function scriptedModel(asked) {
   const queue = [];
   const requests = [];
   let calls = 0;
   const server = await fakeServer((body, response, incoming) => {
-    const step = body.tools?.length ? queue.shift() : undefined;
+    const heard = body.messages?.findLast((message) => message.role === "user")?.content;
+    const said = typeof heard === "string" ? heard : (heard ?? []).map((part) => part.text ?? "").join("");
+    const mine = !asked || [...asked].some((input) => said.startsWith(input));
+    const step = body.tools?.length && mine ? queue.shift() : undefined;
     if (body.tools?.length) requests.push(body);
     if (typeof step === "function") return step(incoming, response);
     const list = step === undefined ? [] : typeof step[0] === "string" ? [step] : step;
@@ -128,10 +132,11 @@ export async function bench({ env = {}, dataDir, keepData, cwd } = {}) {
 
   /**
    * An agent on a new scripted model, and a chat. `projectFolder` makes it a project chat with access granted; without one
-   * the chat is outside any project.
+   * the chat is outside any project. `onlyAsked` keeps the scripted steps for the turns the test starts.
    */
-  const chat = async (projectFolder, { autonomy = "bypass", ...agentFields } = {}) => {
-    const model = await scriptedModel();
+  const chat = async (projectFolder, { autonomy = "bypass", onlyAsked = false, ...agentFields } = {}) => {
+    const asked = onlyAsked ? new Set() : undefined;
+    const model = await scriptedModel(asked);
     models.push(model);
     const connection = await api("POST", "/connections/models", { name: "Scripted", provider: "openai", model: "scripted", baseUrl: model.url });
     const agent = await api("POST", "/agents", { name: "Builder", modelConnectionId: connection.id, autonomy, ...agentFields });
@@ -140,6 +145,7 @@ export async function bench({ env = {}, dataDir, keepData, cwd } = {}) {
     const thread = await newThread();
     /** Queues `steps` and starts a turn, without waiting for it. */
     const start = (steps = [], input = "go", threadId = thread.id) => {
+      asked?.add(input);
       model.queue.push(...steps);
       return api("POST", `/agents/${agent.id}/runs`, { input, threadId });
     };
