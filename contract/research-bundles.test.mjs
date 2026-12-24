@@ -116,6 +116,7 @@ test("active jobs import as archived interrupted evidence, never as launch instr
   await workbench.api("POST", `${target.route}/bundles/import`, { path: "study.json" });
   const archived = await workbench.api("GET", `${target.route}/runs/${source.run.id}`);
   assert.equal(archived.status, "interrupted"); assert.equal(archived.archived, true);
+  assert.equal((await workbench.api("GET", `${target.route}/experiments/${experiment.id}`)).fromBundle, true);
   assert.equal((await workbench.api("GET", `${target.route}/remote`)).target, null);
   assert.equal((await workbench.call("POST", `${target.route}/versions/${version.id}/runs`, { clientId: "must-not-execute" })).status, 409);
   assert.equal((await workbench.call("POST", `${target.route}/inspection-sessions/${session.id}/actions`, { action: "prompts", modelId: model.id, clean: "a", corrupted: "b", expected: " x", alternative: " y" })).status, 409);

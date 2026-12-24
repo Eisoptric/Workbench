@@ -15,7 +15,7 @@ pub mod web;
 pub use workbench_sandbox::{
     Captured, EndOnDrop, appcontainer, confine, continue_group, force, group_alive, group_of,
     in_own_group, launch_env, leave_session, no_window, no_window_blocking, pause_group, process,
-    public_host, run_captured, sandbox, shell, terminate,
+    public_address, public_host, run_captured, sandbox, shell, terminate,
 };
 #[cfg(windows)]
 pub use workbench_sandbox::{process_started, tree_usage};

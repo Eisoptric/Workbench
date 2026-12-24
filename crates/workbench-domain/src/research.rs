@@ -618,8 +618,14 @@ pub fn verdict_is_persons(hypothesis: &Value) -> bool {
 }
 
 /// What an agent asks to change on a record, as it may change it. It may edit hypotheses, their verdicts and anyone's
-/// findings, each marked as its own change; it may not loosen an experiment's sandbox.
+/// findings, each marked as its own change; it may not erase imported provenance or loosen an experiment's sandbox.
 pub fn agent_change(collection: &str, current: &Value, fields: &Value) -> Result<Value, String> {
+    if collection == "experiments"
+        && current["fromBundle"] == true
+        && fields.get("fromBundle").is_some()
+    {
+        return Err("An agent cannot change that an experiment came from a bundle.".to_owned());
+    }
     if collection == "experiments"
         && let Some(what) = loosens_sandbox(current, fields)
     {
@@ -1004,6 +1010,16 @@ mod tests {
             )
             .is_ok()
         );
+    }
+
+    #[test]
+    fn an_agent_cannot_erase_an_experiments_imported_provenance() {
+        let result = agent_change(
+            "experiments",
+            &json!({ "fromBundle": true }),
+            &json!({ "fromBundle": false }),
+        );
+        assert!(result.is_err());
     }
 
     #[test]

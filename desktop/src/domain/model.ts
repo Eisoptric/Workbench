@@ -212,7 +212,7 @@ export type PermissionLayer = {
   path?: string;
   editable: boolean;
   label: string;
-  /** A project file's allow rules waiting for the user to allow them (that exact set, by `fingerprint`). */
+  /** A project file's allow rules waiting for approval under the complete policy named by `fingerprint`. */
   held?: PermissionRule[];
   fingerprint?: string;
   approved?: boolean;

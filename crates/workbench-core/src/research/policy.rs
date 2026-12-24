@@ -7,14 +7,14 @@ use serde_json::{Value, json};
 use tokio::io::AsyncWriteExt;
 use workbench_domain::policies::is_read_only_call;
 use workbench_domain::research::{
-    PolicyVerdict, SCHEMA_VERSION, check_policy, policy_verdict, sha256_hex,
+    PolicyVerdict, SCHEMA_VERSION, check_policy, loosens_sandbox, policy_verdict, sha256_hex,
 };
 use workbench_domain::skills::patch::{FileChange, parse_patch};
 use workbench_domain::time::{iso_time, now_millis};
 
 use super::freeze::SEED_OF;
 use super::{RECORDS, is_link, pretty, read_folder, read_record, write_whole};
-use crate::records::text;
+use crate::records::{strings, text};
 use crate::{CoreError, Kernel, locked};
 
 /// A file's size and time, by path. Cheap enough to take around every tool call, even over large data.
@@ -76,6 +76,14 @@ async fn relative_in(root: &Path, requested: &str) -> Option<String> {
             })
         })?;
     Some(found.to_string_lossy().replace('\\', "/"))
+}
+
+/// Why an experiment or a version needs the person's approval before a program of it runs.
+fn said_of(record: &Value, operation: &str) -> Option<String> {
+    let what = loosens_sandbox(&Value::Null, record)?;
+    Some(format!(
+        "This research action would {what}; {operation} needs your approval"
+    ))
 }
 
 impl Kernel {
@@ -278,18 +286,6 @@ impl Kernel {
         self.refusal_for(run, tool, &targets, action_id).await
     }
 
-    /// Why an agent's program may not write this file, recorded as a confirmed violation.
-    pub(crate) async fn research_refusal_for_file(
-        &self,
-        run: &Value,
-        tool: &str,
-        file: &str,
-        action_id: &str,
-    ) -> Option<String> {
-        self.refusal_for(run, tool, &[file.to_owned()], action_id)
-            .await
-    }
-
     async fn refusal_for(
         &self,
         run: &Value,
@@ -326,6 +322,60 @@ impl Kernel {
             .map(str::to_owned)
     }
 
+    /// Why an execution action needs the person's approval in the default mode, based on the record it names.
+    pub(crate) async fn research_execution_needs_approval(
+        &self,
+        run: &Value,
+        tool: &str,
+        arguments: &Value,
+    ) -> Option<String> {
+        let project = self.thread_project(run)?;
+        let version = text(arguments, "version");
+        let (named, operation) = match (tool, text(arguments, "action")) {
+            ("research_run", "freeze") => {
+                let experiment = self
+                    .research_record(&project, "experiments", text(arguments, "experiment"))
+                    .await
+                    .ok()?;
+                if experiment["fromBundle"] == true {
+                    return Some(
+                        "This experiment came with an imported bundle; freezing its command needs your approval"
+                            .to_owned(),
+                    );
+                }
+                return said_of(&experiment, "freezing it");
+            }
+            ("research_run", "start") => (vec![version.to_owned()], "starting it"),
+            ("research_run", "queue") => {
+                let mut named = strings(arguments, "versions");
+                named.push(version.to_owned());
+                (named, "queueing it")
+            }
+            ("research_run", "resume") => {
+                let resumed = self
+                    .research_run(&project, text(arguments, "run"))
+                    .await
+                    .ok()?;
+                (vec![text(&resumed, "versionId").to_owned()], "resuming it")
+            }
+            ("research_remote", "start") => (vec![version.to_owned()], "starting it remotely"),
+            _ => return None,
+        };
+        for id in named.iter().filter(|id| !id.is_empty()) {
+            // One that does not exist or only describes past results is refused by the call itself.
+            let Ok(version) = self.research_record(&project, "versions", id).await else {
+                continue;
+            };
+            if version["imported"] == true || version["archived"] == true {
+                continue;
+            }
+            if let Some(reason) = said_of(&version, operation) {
+                return Some(reason);
+            }
+        }
+        None
+    }
+
     /// Why this call must wait for the user even with approvals off: a Pair chat asks about anything that changes something.
     pub(crate) async fn research_needs_approval(
         &self,
@@ -353,14 +403,6 @@ impl Kernel {
                     .then(|| format!("This chat is in Approve mode: {tool} needs your approval"))
             }
         }
-    }
-
-    /// The same for a file a program writes.
-    pub(crate) async fn research_file_needs_approval(&self, run: &Value, file: &str) -> bool {
-        matches!(
-            self.verdict_on(run, &[file.to_owned()]).await,
-            Some((PolicyVerdict::NeedsApproval, _, _))
-        )
     }
 
     /// A change the user accepted in a Pair chat: what it was, and under which policy.

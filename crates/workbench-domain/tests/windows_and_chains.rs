@@ -412,3 +412,99 @@ fn renting_a_machine_spends_money_and_nothing_else_of_research_compute_does() {
     }
     assert!(!spends_money("research_run", &call("create")));
 }
+
+#[test]
+fn an_allow_rule_does_not_cover_dynamic_shell_grammar() {
+    let allow = |pattern: &str| {
+        [layer(
+            Scope::Project,
+            vec![rule(pattern.to_owned(), Effect::Allow)],
+        )]
+    };
+    for (pattern, command) in [
+        ("echo *", "echo $(attacker-command)"),
+        ("echo *", "echo `attacker-command`"),
+        ("echo *", "echo $COMMAND"),
+        ("echo *", "echo > stolen.txt"),
+        ("echo *", "echo safe; (attacker-command)"),
+        ("Write-Output *", "Write-Output $(attacker-command)"),
+        ("Write-Output *", "Write-Output @($COMMAND)"),
+        ("echo *", "echo %COMSPEC%"),
+        ("echo *", "echo !COMMAND!"),
+        ("echo *", "echo 'safe & attacker-command'"),
+        ("echo *", "echo safe \\& attacker-command"),
+        ("echo *", "echo \"safe\\\" & attacker-command\""),
+        ("echo *", "echo safe\rattacker-command"),
+    ] {
+        assert_eq!(
+            resolve_permission(&allow(pattern), "code", &shell(command)),
+            None,
+            "the chat's mode decides, as without a rule: {command}"
+        );
+    }
+}
+
+#[test]
+fn obfuscated_executable_names_do_not_bypass_rules() {
+    let deny_rm = [layer(
+        Scope::Project,
+        vec![rule("rm *".to_owned(), Effect::Deny)],
+    )];
+    for command in ["r''m -rf build", "r\\m -rf build", "r^m -rf build"] {
+        let decision = resolve_permission(&deny_rm, "code", &shell(command))
+            .expect("an ambiguous executable has a built-in decision");
+        assert_eq!(decision.effect, Effect::Ask, "{command}");
+    }
+
+    let deny_everything = [layer(Scope::User, vec![rule("*".to_owned(), Effect::Deny)])];
+    let decision = resolve_permission(&deny_everything, "code", &shell("echo $(attacker-command)"))
+        .expect("a deny decision");
+    assert_eq!(decision.effect, Effect::Deny);
+}
+
+#[test]
+fn ordinary_shell_commands_keep_their_allow_rules() {
+    let allowed = [layer(
+        Scope::Project,
+        vec![
+            rule("echo *".to_owned(), Effect::Allow),
+            rule("git *".to_owned(), Effect::Allow),
+        ],
+    )];
+    for command in [
+        "echo hello",
+        "echo \"hello world\"",
+        "echo 'hello world'",
+        "echo hello && git status",
+    ] {
+        let decision = resolve_permission(&allowed, "code", &shell(command))
+            .expect("ordinary commands remain covered");
+        assert_eq!(decision.effect, Effect::Allow, "{command}");
+    }
+}
+
+/// The approval setting of the chat decides about a line with a redirection or a variable, unless a rule forbids or
+/// holds back commands: only then may the syntax hide what the rule names.
+#[test]
+fn dynamic_shell_grammar_asks_only_where_a_rule_restricts_commands() {
+    let command = shell("ls > files.txt && echo $HOME");
+    assert_eq!(resolve_permission(&[], "code", &command), None);
+    for (tool, effect, asks) in [
+        ("code", Effect::Allow, false),
+        ("code", Effect::Deny, true),
+        ("code", Effect::Ask, true),
+        ("*", Effect::Deny, true),
+        ("co*", Effect::Deny, true),
+        ("files", Effect::Deny, false),
+    ] {
+        let mut restricting = rule("rm *".to_owned(), effect);
+        restricting.tool = tool.to_owned();
+        let decision =
+            resolve_permission(&[layer(Scope::User, vec![restricting])], "code", &command);
+        assert_eq!(
+            decision.map(|decision| decision.effect),
+            asks.then_some(Effect::Ask),
+            "{tool} {effect:?}"
+        );
+    }
+}

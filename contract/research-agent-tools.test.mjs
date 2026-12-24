@@ -15,7 +15,7 @@ after(async () => { await workbench?.stop(); });
 async function bed(files = {}) {
   const folder = await workbench.folder();
   for (const [name, content] of Object.entries(files)) await writeFile(path.join(folder, name), content);
-  const setup = await workbench.chat(folder, { mcpConnectionIds: ["research"] });
+  const setup = await workbench.chat(folder, { mcpConnectionIds: ["research"], onlyAsked: true });
   return { ...setup, folder, route: `/projects/${setup.project.id}/research` };
 }
 
@@ -191,7 +191,8 @@ test("a start repeated in one turn starts once, and a new attempt runs the versi
 });
 
 test("the assistant pauses a run, waits and is told it is paused, continues it, and resumes one that failed", cannotPause, async () => {
-  // Writes a sample every 50 ms; the first time it fails at the sixth, resumed it skips what is there and finishes ten.
+  // Writes a sample every 250 ms, so that a slow machine can pause it in time; the first time it fails at the sixth,
+  // resumed it skips what is there and finishes ten.
   const setup = await bed({ "probe.mjs": `
     import { appendFileSync, existsSync, readFileSync } from "node:fs";
     const file = process.env.WORKBENCH_RUN_SAMPLES;
@@ -199,7 +200,7 @@ test("the assistant pauses a run, waits and is told it is paused, continues it, 
     for (let index = 0; index < 10; index += 1) {
       const id = "s" + index;
       if (done.has(id)) continue;
-      await new Promise((resolve) => setTimeout(resolve, 50));
+      await new Promise((resolve) => setTimeout(resolve, 250));
       appendFileSync(file, JSON.stringify({ schemaVersion: 1, sampleId: id, input: "in", output: "out", scores: { s: 1 }, error: null }) + "\\n");
       if (!process.env.WORKBENCH_RESUME_RUN && index === 5) process.exit(1);
     }
@@ -294,6 +295,52 @@ test("a Pair chat waits before a change through the tools, and not before a read
   await workbench.api("POST", `/runs/${started.id}/actions/${waiting.actions[0].id}/decision`, { allow: true });
   await workbench.finished(started.id);
   assert.equal((await workbench.api("GET", `${setup.route}/questions`)).items.length, 1);
+});
+
+test("Auto asks before trusting an imported command or starting a version without isolation", async () => {
+  const source = await bed({ "probe.mjs": `process.exit(0);` });
+  const experiment = await workbench.api("POST", `${source.route}/experiments`, {
+    title: "Imported command",
+    command: "node probe.mjs",
+    inputs: { code: ["probe.mjs"] },
+    sandbox: { isolated: false },
+  });
+  const exported = await workbench.api("POST", `${source.route}/bundles/export`, {});
+  const bundle = await readFile(path.join(source.folder, exported.path));
+
+  const setup = await bed({ "probe.mjs": `process.exit(0);` });
+  await writeFile(path.join(setup.folder, "imported.workbench.json"), bundle);
+  await workbench.api("POST", `${setup.route}/bundles/import`, { path: "imported.workbench.json" });
+  await workbench.api("PATCH", `/threads/${setup.thread.id}`, { chatMode: "delegate" });
+
+  const freezing = await setup.start([["research_run", { action: "freeze", experiment: experiment.id }]]);
+  const frozenApproval = await until("the imported command approval", () => workbench.api("GET", `/runs/${freezing.id}`), (run) => run.status === "waiting_approval");
+  assert.match(frozenApproval.actions[0].reason, /imported bundle/);
+  assert.equal((await workbench.api("GET", `${setup.route}/versions`)).items.length, 0, "the imported command is not frozen before approval");
+  await workbench.api("POST", `/runs/${freezing.id}/actions/${frozenApproval.actions[0].id}/decision`, { allow: true });
+  await workbench.finished(freezing.id);
+
+  const [version] = (await workbench.api("GET", `${setup.route}/versions`)).items;
+  assert.equal(version.sandbox.isolated, false);
+  const starting = await setup.start([["research_run", { action: "start", version: version.id }]]);
+  const startApproval = await until("the unsandboxed start approval", () => workbench.api("GET", `/runs/${starting.id}`), (run) => run.status === "waiting_approval");
+  assert.match(startApproval.actions[0].reason, /turn the sandbox off/);
+  assert.equal((await workbench.api("GET", `${setup.route}/runs`)).items.length, 0, "the imported command is not started before approval");
+  await workbench.api("POST", `/runs/${starting.id}/actions/${startApproval.actions[0].id}/decision`, { allow: false });
+  await workbench.finished(starting.id);
+
+  for (const named of [{ version: version.id }, { versions: [version.id] }]) {
+    const queueing = await setup.start([["research_run", { action: "queue", ...named }]]);
+    const queueApproval = await until("the unsandboxed queue approval", () => workbench.api("GET", `/runs/${queueing.id}`), (run) => run.status === "waiting_approval");
+    assert.match(queueApproval.actions[0].reason, /turn the sandbox off/);
+    await workbench.api("POST", `/runs/${queueing.id}/actions/${queueApproval.actions[0].id}/decision`, { allow: false });
+    await workbench.finished(queueing.id);
+  }
+  assert.equal((await workbench.api("GET", `${setup.route}/runs`)).items.length, 0, "nor through the queue");
+
+  const safe = await workbench.api("POST", `${setup.route}/experiments`, { title: "Sandboxed", command: "node probe.mjs", inputs: { code: ["probe.mjs"] } });
+  const { version: safeVersion } = await call(setup, "research_run", { action: "freeze", experiment: safe.id });
+  assert.ok((await call(setup, "research_run", { action: "start", version: safeVersion.id })).run.id, "ordinary sandboxed execution stays automatic");
 });
 
 test("a stopped turn does not keep waiting on a run", async () => {
