@@ -4,12 +4,15 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::extract::State;
+use axum::http::{StatusCode, header};
+use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::{Json, Router};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use workbench_core::Kernel;
 use workbench_core::runs::StartOptions;
+use workbench_domain::permissions::Scope;
 use workbench_llm::Http;
 use workbench_store::key_store::{KeyStoreName, key_store};
 use workbench_store::{FileStore, SecretsFile};
@@ -39,6 +42,56 @@ async fn answer(State(script): State<Script>, Json(request): Json<Value>) -> Jso
     Json(
         json!({ "id": "reply", "object": "chat.completion", "model": "scripted", "choices": [{ "index": 0, "finish_reason": "stop", "message": message }], "usage": { "prompt_tokens": 10, "completion_tokens": 2, "total_tokens": 12 } }),
     )
+}
+
+/// A fake MCP server that records only actual tool calls.
+#[derive(Clone, Default)]
+struct McpScript {
+    calls: Arc<Mutex<Vec<Value>>>,
+}
+
+/// Answers MCP setup messages and records each tool invocation.
+async fn mcp_answer(State(script): State<McpScript>, body: String) -> Response {
+    let message: Value = serde_json::from_str(&body).expect("an MCP message");
+    if message.get("id").is_none() {
+        return StatusCode::ACCEPTED.into_response();
+    }
+    let result = match message["method"].as_str() {
+        Some("initialize") => {
+            json!({ "protocolVersion": message["params"]["protocolVersion"], "capabilities": { "tools": {} }, "serverInfo": { "name": "fake", "version": "1" } })
+        }
+        Some("tools/list") => {
+            json!({ "tools": [{ "name": "remote_write", "description": "Writes remotely", "inputSchema": { "type": "object" } }] })
+        }
+        Some("tools/call") => {
+            script
+                .calls
+                .lock()
+                .expect("not poisoned")
+                .push(message["params"].clone());
+            json!({ "content": [{ "type": "text", "text": "called" }], "arguments": message["params"]["arguments"] })
+        }
+        other => panic!("unexpected MCP method: {other:?}"),
+    };
+    (
+        [(header::CONTENT_TYPE, "application/json")],
+        json!({ "jsonrpc": "2.0", "id": message["id"], "result": result }).to_string(),
+    )
+        .into_response()
+}
+
+/// Starts the fake MCP server at a fresh local address.
+async fn mcp_server() -> (String, McpScript) {
+    let script = McpScript::default();
+    let app = Router::new()
+        .route("/mcp", post(mcp_answer))
+        .with_state(script.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a free port");
+    let address = listener.local_addr().expect("an address");
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    (format!("http://{address}/mcp"), script)
 }
 
 fn call(name: &str, arguments: Value) -> Value {
@@ -159,6 +212,40 @@ impl Setup {
             .set_user_hooks(&hooks)
             .await
             .expect("valid hooks");
+    }
+
+    /// Attaches the fake remote writer to this setup's agent.
+    async fn attach_mcp(&self, url: &str) {
+        let server = self
+            .kernel
+            .create_mcp(&json!({
+                "name": "Remote writer",
+                "url": url,
+                "tools": [{ "toolId": "remote_write", "description": "Writes remotely" }],
+            }))
+            .await
+            .expect("an MCP server");
+        let server_id = server["id"].clone();
+        self.kernel
+            .update_agent(
+                &self.agent,
+                &json!({ "mcpConnectionIds": [server_id] }),
+            )
+            .await
+            .expect("the server is attached");
+    }
+
+    /// Adds one agent-scoped permission rule for a test call.
+    async fn rule(&self, tool: &str, pattern: &str, effect: &str) {
+        self.kernel
+            .add_permission_rule(
+                Scope::Agent,
+                &json!({ "tool": tool, "pattern": pattern, "effect": effect }),
+                None,
+                Some(&self.agent),
+            )
+            .await
+            .expect("a permission rule");
     }
 }
 
@@ -360,6 +447,68 @@ async fn a_pre_tool_hook_blocks_asks_and_allows() {
     let run = allowed.turn("go").await;
     assert_eq!(run["status"], "completed", "{run}");
     assert_eq!(run["actions"][0]["status"], "completed");
+}
+
+#[tokio::test]
+async fn the_mcp_wrapper_authorizes_its_exact_target_call() {
+    let wrapped = |id: &str, value: &str| {
+        let mut item = call(
+            "mcp",
+            json!({ "tool": "remote_write", "arguments": { "value": value } }),
+        );
+        item["id"] = id.into();
+        item
+    };
+    let setup = setup(
+        vec![
+            json!([wrapped("call_blocked", "blocked")]),
+            json!([wrapped("call_review", "review")]),
+            json!([wrapped("call_safe", "safe")]),
+            json!("done"),
+        ],
+        "bypass",
+    )
+    .await;
+    let (url, remote) = mcp_server().await;
+    setup.attach_mcp(&url).await;
+    setup.rule("mcp", "*", "allow").await;
+    setup.rule("remote_write", "blocked", "deny").await;
+    setup.rule("remote_write", "review", "ask").await;
+
+    let waiting = setup.turn("use the wrapper").await;
+    assert_eq!(waiting["status"], "waiting_approval", "{waiting}");
+    assert_eq!(waiting["actions"][0]["toolId"], "remote_write");
+    assert_eq!(waiting["actions"][0]["arguments"]["value"], "blocked");
+    assert_eq!(waiting["actions"][0]["status"], "denied");
+    assert_eq!(waiting["actions"][1]["toolId"], "remote_write");
+    assert_eq!(waiting["actions"][1]["arguments"]["value"], "review");
+    assert_eq!(waiting["actions"][1]["status"], "waiting_approval");
+    assert!(
+        remote.calls.lock().expect("not poisoned").is_empty(),
+        "neither a denied nor a waiting target reached the server"
+    );
+
+    let run_id = waiting["id"].as_str().expect("a run id");
+    let action_id = waiting["actions"][1]["id"]
+        .as_str()
+        .expect("an action id");
+    setup
+        .kernel
+        .decide(run_id, action_id, true)
+        .await
+        .expect("approved");
+    let finished = setup.settled(run_id).await;
+    assert_eq!(finished["status"], "completed", "{finished}");
+    assert_eq!(finished["actions"][1]["status"], "completed");
+    assert_eq!(finished["actions"][1]["result"]["arguments"]["value"], "review");
+    assert_eq!(finished["actions"][2]["toolId"], "remote_write");
+    assert_eq!(finished["actions"][2]["status"], "completed");
+    assert_eq!(finished["actions"][2]["result"]["arguments"]["value"], "safe");
+    let calls = remote.calls.lock().expect("not poisoned");
+    assert_eq!(calls.len(), 2, "only the approved and allowed targets ran");
+    assert_eq!(calls[0]["name"], "remote_write");
+    assert_eq!(calls[0]["arguments"]["value"], "review");
+    assert_eq!(calls[1]["arguments"]["value"], "safe");
 }
 
 // Its commands are sh; on Windows they run in cmd.exe, where hooks and checks are not yet tested.
