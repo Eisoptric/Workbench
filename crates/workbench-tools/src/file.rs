@@ -217,7 +217,10 @@ fn looked_at(folder: &Path, path: &Path, make: bool) -> std::io::Result<PathBuf>
             _ => return Err(no_plain_file(path)),
         }
         match std::fs::symlink_metadata(&at) {
-            Ok(info) if info.file_type().is_symlink() => return Err(no_plain_file(path)),
+            // A file that is written whole replaces a link in its own place, as elsewhere.
+            Ok(info) if info.file_type().is_symlink() && !(make && parts.peek().is_none()) => {
+                return Err(no_plain_file(path));
+            }
             Ok(_) => {}
             Err(error) if error.kind() == ErrorKind::NotFound => {
                 if make && parts.peek().is_some() {
