@@ -25,7 +25,8 @@ still asks for approval. A missing Python installation is reported explicitly.
    retained separately. Only the main chat is created with edit permissions.
 4. **Deliverables** collects plans, reviews, reports, saved artifacts and findings. A report includes
    an evidence appendix scoped to the study thread, with separate manual scopes for a question or the whole project. Follow a finding to Samples, or choose a run to inspect evidence.
-   Save a new revision of the report as a separate record, export Markdown or export a research
+   Save a new revision of the report as a separate record, export Markdown, export a page that
+   opens in any browser with the figures and the cited runs, or export a research
    bundle with its static HTML and Markdown inventory. Project sources and external files remain
    subject to the bundle's normal portability limits.
 
