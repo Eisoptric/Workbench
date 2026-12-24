@@ -6,6 +6,7 @@ The major changes in each Eisoptric Workbench release, for deciding whether to u
 
 ### Security
 
+- **Imported research bundles no longer grant an assistant permission to run their commands.** Auto asks before freezing an experiment that came with a bundle, and before starting, resuming or queueing a version, here or on a host, that turns off isolation or passes through environment variables. A normal sandboxed experiment still freezes and starts without an extra approval, and Agent mode still follows its explicit ask-nothing setting.
 - **Claude Code now asks before every tool change in Approve mode.** Browser, computer, research, Origin and external MCP writes now show an approval card, as file edits and commands already did; tools declared read-only still run without a card.
 - **A tool called through the `mcp` tool is judged as the tool it is.** Allowing the wrapper also allowed whatever it called. Rules, hooks, the chat's mode and approvals now apply to the tool inside.
 - **An allow rule for a command no longer covers a line that can run something else.** A saved rule such as `echo *` also allowed `echo $(another-program)`. Lines with substitutions, variables, redirections or syntax that shells read differently now go by the approval setting of the chat, and where a rule denies or holds back commands, they ask.

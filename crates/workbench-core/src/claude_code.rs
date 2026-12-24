@@ -359,7 +359,16 @@ impl ClaudeTurn {
             .kernel
             .research_needs_approval(&run, &ruled_tool, &ruled_input)
             .await;
+        let research_approval = if self.approval == GuardrailMode::Bypass {
+            None
+        } else {
+            self.turn
+                .kernel
+                .research_execution_needs_approval(&run, &ruled_tool, &ruled_input)
+                .await
+        };
         let asks = pair.is_some()
+            || research_approval.is_some()
             || match ruled.as_ref().map(|decision| decision.effect) {
                 Some(Effect::Allow) => false,
                 Some(Effect::Ask) => true,
@@ -376,10 +385,13 @@ impl ClaudeTurn {
             };
         if asks {
             let shown = skill_of(tool).unwrap_or(tool);
-            let reason = ruled
-                .as_ref()
-                .filter(|decision| decision.effect == Effect::Ask)
-                .map(explain)
+            let reason = research_approval
+                .or_else(|| {
+                    ruled
+                        .as_ref()
+                        .filter(|decision| decision.effect == Effect::Ask)
+                        .map(explain)
+                })
                 .or(pair);
             let allow = self
                 .turn

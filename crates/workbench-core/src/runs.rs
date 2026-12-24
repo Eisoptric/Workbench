@@ -1367,12 +1367,20 @@ impl Kernel {
         let escapes = tool == "code"
             && text(arguments, "sandbox") == "off"
             && self.sandbox_of(text(run, "id")).mode != workbench_tools::sandbox::SandboxMode::Off;
+        let research_approval = if mode == GuardrailMode::Bypass {
+            None
+        } else {
+            self.research_execution_needs_approval(run, tool, arguments)
+                .await
+        };
         // Leaving the sandbox asks in every mode but bypass, whatever the rules say.
         let approval = if escapes && mode != GuardrailMode::Bypass {
             Some(
                 "Runs outside the sandbox: this command may write anywhere on this computer"
                     .to_owned(),
             )
+        } else if research_approval.is_some() {
+            research_approval
         } else if let Some(decision) = ruling
             .as_ref()
             .filter(|decision| decision.effect == Effect::Ask)
