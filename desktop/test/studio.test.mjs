@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Study, spending } from "../src/application/study.ts";
+import { answerOf, joinedAnswer } from "../src/domain/conversation.ts";
 import { variants, conduct } from "../src/application/trials.ts";
 import { bibliography, doiOf, sameWork, missingCitations, readBib, paperOf, evidenceReport, story } from "../src/domain/studio.ts";
 import { chartOf, estimate, printPdf, printPng } from "../src/domain/figure.ts";
@@ -67,6 +68,44 @@ test("a normal chat reply, a blocker or a marker alone cannot advance an experim
     assert.equal(study.read().progress.index, 0);
     assert.equal(study.read().progress.state, "held");
   }
+});
+
+test("a stage whose turn was cut short goes on by itself, a few times at most, and its answer is one", async () => {
+  const { study, app, turns, docs } = fixture();
+  const note = "\n\nI stopped at the length limit for one reply, before finishing. Reply \"continue\" and I will pick up from here.";
+  const answers = [
+    { output: "The report begins" + note, cutShort: "length" },
+    { output: "and ends here.\n\n[STAGE_DONE]" },
+  ];
+  app.runs.start = async (_, input, threadId, options) => {
+    const turn = { id: String(turns.length), threadId, mode: options.mode, status: "completed", input, ...answers[Math.min(turns.length, answers.length - 1)] };
+    turns.push(turn);
+    return turn;
+  };
+  await study.start({ ...plan, steps: ["report"] });
+  assert.equal(study.read().progress.state, "complete", study.read().progress.message);
+  assert.match(turns[1].input, /^Go on exactly where you stopped/);
+  assert.match(docs.at(-1).content, /The report begins and ends here\./);
+  assert.doesNotMatch(docs.at(-1).content, /length limit/);
+
+  // One that never gets there is left to the person.
+  const stuck = fixture();
+  stuck.app.runs.start = async (_, input) => {
+    const turn = { id: String(stuck.turns.length), status: "completed", input, output: note.trim(), cutShort: "steps" };
+    stuck.turns.push(turn);
+    return turn;
+  };
+  await stuck.study.start({ ...plan, steps: ["report"] });
+  assert.deepEqual([stuck.turns.length, stuck.study.read().progress.state], [4, "held"]);
+});
+
+test("an answer that came in two parts reads as one", () => {
+  assert.equal(joinedAnswer("The mean is", "0.7."), "The mean is 0.7.");
+  assert.equal(joinedAnswer("Results:\n", "- first"), "Results:\n- first");
+  assert.equal(joinedAnswer("", "whole"), "whole");
+  assert.equal(answerOf({ output: "Half\n\nI stopped at the length limit.", cutShort: "length" }), "Half");
+  assert.equal(answerOf({ output: "I stopped after 60 tool steps.", cutShort: "steps" }), "");
+  assert.equal(answerOf({ output: "All\n\nof it" }), "All\n\nof it");
 });
 
 test("two independent reviews overlap and the report receives both", async () => {

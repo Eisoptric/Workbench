@@ -97,6 +97,12 @@ export class LiveService {
     };
   }
 
+  /** The notices after the one named, or all that are kept, oldest first. */
+  async notices(after: string | null): Promise<Notice[]> {
+    const { items } = await this.runtime.request<{ items: Notice[] }>(`/notices${after ? `?after=${encodeURIComponent(after)}` : ""}`);
+    return items;
+  }
+
   onStatus(listener: (connected: boolean) => void): () => void {
     this.statusListeners.add(listener);
     listener(this.connected);

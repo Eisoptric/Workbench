@@ -12,6 +12,7 @@ import {
   labelsOf,
   readSamplePages,
   reviewProgress,
+  isResult,
   runHasResults,
   runStatusLabel,
   sampleIdParts,
@@ -90,7 +91,7 @@ export function Samples(props: ScreenProps & { onReview: (item: SampleItem | nul
   const { notify, onReview } = props;
   const { value, refresh: reloadAnnotations } = useRecords(async () => ({
     annotations: (await service.counterexamples(projectId)).items,
-    runs: (await service.runs(projectId)).items.filter((run) => runHasResults(run.status)),
+    runs: (await service.runs(projectId)).items.filter((run) => runHasResults(run.status) && isResult(run)),
     versions: (await service.versions(projectId)).items,
     models: (await service.models(projectId)).items,
     drafts: (await service.experiments(projectId)).items,
@@ -133,6 +134,7 @@ export function Samples(props: ScreenProps & { onReview: (item: SampleItem | nul
     if (!value || !ready) return;
     const wanted = target?.runId && runs.some((item) => item.id === target.runId) ? target.runId : (runs.at(-1)?.id ?? null);
     setRunId(wanted);
+    if (target?.runId && wanted && wanted !== target.runId) notify(t("That run has no samples to show here. These are of the newest run that has some."));
     if (target?.only) setOnly(target.only);
     setSearch("");
     setSampleId(target?.sampleId ?? null);

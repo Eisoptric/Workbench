@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { desktop } from "../application/desktop";
 import { t } from "../domain/i18n";
+import { askToConfirm } from "../infrastructure/confirm.js";
 import type { FileChange, Run, RunChanges } from "../domain/model";
 import { activateOnKey } from "./keyboard";
 import { Badge } from "./ui/base/Badge.js";
@@ -93,6 +94,15 @@ export function RunChangesCard(props: { run: Run; defaultOpen?: boolean; onComme
     }
   }
 
+  /** Takes back the turn's changes, or one file's. What was written in a file after the turn goes with them, so that is asked about. */
+  async function revert(path?: string) {
+    const now = await desktop.runs.changes(run.id).catch(() => changes);
+    const later = (now?.files ?? []).filter((file) => file.modifiedSince && file.review !== "reverted" && (!path || file.path === path));
+    const question = t("These files were changed again after this turn: {paths}. Reverting puts back how they were before it, and what was written since is lost.", { paths: later.map((file) => file.path).join(", ") });
+    if (later.length && !(await askToConfirm(question))) return;
+    await act(() => desktop.runs.revertChanges(run.id, path));
+  }
+
   return (
     <div className="min-w-0 overflow-hidden rounded-lg bg-card text-xs">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1 p-1.5">
@@ -104,7 +114,7 @@ export function RunChangesCard(props: { run: Run; defaultOpen?: boolean; onComme
         </Button>
         {pending.length ? (
           <div className="ml-auto flex shrink-0 gap-1">
-            <Button variant="ghost" size="small" className="text-muted-foreground" disabled={working} onClick={() => void act(() => desktop.runs.revertChanges(run.id))}>
+            <Button variant="ghost" size="small" className="text-muted-foreground" disabled={working} onClick={() => void revert()}>
               {t("Revert all")}
             </Button>
             <Button variant="outline" size="small" disabled={working} onClick={() => void act(() => desktop.runs.keepChanges(run.id))}>
@@ -123,7 +133,7 @@ export function RunChangesCard(props: { run: Run; defaultOpen?: boolean; onComme
               open={expanded === file.path}
               working={working}
               onToggle={() => setExpanded(expanded === file.path ? null : file.path)}
-              onRevert={() => void act(() => desktop.runs.revertChanges(run.id, file.path))}
+              onRevert={() => void revert(file.path)}
               comments={props.onComment ? Object.fromEntries(Object.entries(comments).filter(([key]) => key.startsWith(`${file.path}:`)).map(([key, text]) => [key.slice(file.path.length + 1), text])) : undefined}
               onCommentChange={props.onComment ? (lineIndex, text) => setComments((current) => ({ ...current, [`${file.path}:${lineIndex}`]: text })) : undefined}
             />

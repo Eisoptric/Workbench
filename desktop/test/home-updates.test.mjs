@@ -17,7 +17,7 @@ test("Home requests the seven independent lists together and keeps working witho
     calls.push(name);
     await pending.promise;
     if (name === "environment") throw new Error("offline");
-    if (name === "runs") return { items: [{ id: "done", status: "completed" }, { id: "live", status: "running" }] };
+    if (name === "runs") return { items: [{ id: "done", status: "completed" }, { id: "live", status: "running" }, { id: "paper", status: "completed", build: "paper" }] };
     return { items: [{ id: name }] };
   }]));
   service.summary = async (_, id) => { calls.push(id); throw new Error("summary unavailable"); };
@@ -27,7 +27,8 @@ test("Home requests the seven independent lists together and keeps working witho
   pending.resolve();
   const home = await result;
   assert.deepEqual(calls.slice(-2), ["done", "done"]);
-  assert.equal(home.lastWithResults.id, "done");
+  assert.equal(home.lastWithResults.id, "done", "a paper that was compiled is no result");
+  assert.deepEqual(home.runs.map((run) => run.id), ["done", "live"]);
   assert.equal(home.review, null);
   assert.equal(home.environment, null);
   assert.equal(home.questions[0].id, "questions");

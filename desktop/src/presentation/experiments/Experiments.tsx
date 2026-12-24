@@ -10,7 +10,9 @@ import {
   EVALUATION_FIELD_NAMES,
   FINDING_LABELS,
   isRunActive,
+  isResult,
   isRunnable,
+  isSilent,
   runnableVersion,
   metricsRun,
   runHasResults,
@@ -25,6 +27,7 @@ import {
   type Hypothesis,
   type ModelNode,
   type ModelRole,
+  type RunKind,
   type Question,
   type RunLabels,
   type RunSummary,
@@ -51,7 +54,9 @@ import { Artifacts } from "./Artifacts.js";
 import { ComparisonPanel } from "./ComparisonPanel.js";
 import { DeleteExperiment } from "./DeleteExperiment.js";
 import { Design } from "./Design.js";
+import { Earlier } from "../Earlier.js";
 import { Evidence } from "./Evidence.js";
+import { RunFiles } from "./RunFiles.js";
 import { ExperimentTitle } from "./ExperimentTitle.js";
 import { Explorer } from "./Explorer.js";
 import { ImportResults } from "./ImportResults.js";
@@ -60,6 +65,7 @@ import { Rebuild } from "./Rebuild.js";
 import { ResearchBundle } from "./ResearchBundle.js";
 import { RunControls } from "./RunControls.js";
 import { RunSandbox } from "./RunSandbox.js";
+import { RunsRead } from "./RunsRead.js";
 import { ScoreChart } from "./ScoreChart.js";
 import { TrainingMetrics } from "./TrainingMetrics.js";
 
@@ -71,6 +77,8 @@ const VERDICT_LABELS: Record<Verdict, string> = { undecided: t("Undecided"), sup
 const ROLE_LABELS: Record<ModelRole, string> = { base: t("Base"), reference: t("Reference"), policy: t("Policy"), reward: t("Reward") };
 /** The color of a verdict's word; the word itself always says it too. */
 const VERDICT_TEXT: Record<Verdict, string> = { undecided: "", supported: "text-good", refuted: "text-destructive", inconclusive: "text-wait" };
+/** What each kind of experiment leaves, as it is shown. */
+const KIND_LABELS: Record<RunKind, string> = { evaluation: t("Scored evaluation samples"), training: t("Training metrics (samples optional)"), analysis: t("Files from finished runs (samples optional)") };
 /** What a Question or Hypothesis choice holds while none is set, since a choice cannot hold an empty string. */
 const NOT_SET = "__not_set";
 /** Small quiet text, and a warning in the same size. */
@@ -112,6 +120,8 @@ export function Experiments(props: ScreenProps) {
   const [conclusion, setConclusion] = useState("");
   const [exported, setExported] = useState<string | null>(null);
   const [evidenceOf, setEvidenceOf] = useState<string | null>(null);
+  /** The run whose files are open; an empty one when they were closed. Not chosen yet, an analysis has its newest run's open. */
+  const [filesOf, setFilesOf] = useState<string | null>(null);
   /** The experiment whose findings are all listed, and not only its latest five. */
   const [everyFindingOf, showEvery] = useState<string | null>(null);
   const drafts = value?.drafts ?? [];
@@ -124,6 +134,7 @@ export function Experiments(props: ScreenProps) {
   const newest = finished.at(-1) ?? null;
   // The version a run here starts from: the newest one frozen on this computer, which nothing has archived.
   const runnable = runnableVersion(versions);
+  const shownFiles = runs.find((run) => run.id === (filesOf ?? (draft?.kind === "analysis" ? newest?.id : null)));
   const plotted = metricsRun(runs);
   const question = value?.questions.find((item) => item.id === draft?.questionId);
   const hypothesis = value?.hypotheses.find((item) => item.id === draft?.hypothesisId);
@@ -418,7 +429,7 @@ export function Experiments(props: ScreenProps) {
               ) : null}
             </div>
 
-            {sources && newest ? (
+            {sources && newest && isResult(newest) ? (
               <>
                 <Heading data-tour="experiments-sources">{t("Where the score comes from")}</Heading>
                 <p className={MUTED} title={newest.id}>{t("The newest run with results, {run}.", { run: newest.id.slice(-8) })}</p>
@@ -461,6 +472,7 @@ export function Experiments(props: ScreenProps) {
                         <code key={id} title={id}>{id.slice(-8)}</code>
                       ))}
                     </div>
+                    <Earlier record={finding} />
                   </div>
                 ))
             ) : (
@@ -504,7 +516,7 @@ export function Experiments(props: ScreenProps) {
                       <th scope="col">{t("Models")}</th>
                       <th scope="col">{t("Execution")}</th>
                       <th scope="col" className="text-right!">{t("Samples")}</th>
-                      <th scope="col" aria-label={t("Evidence")} />
+                      <th scope="col" aria-label={t("Files and evidence")} />
                     </tr>
                   </thead>
                   <tbody>
@@ -519,6 +531,8 @@ export function Experiments(props: ScreenProps) {
                                 type="button"
                                 className="run-link"
                                 onClick={() => {
+                                  // One that has nothing but files, such as a figure's, has no place among the samples.
+                                  if (!run.samples && !run.imported && !isRunActive(run.status)) return setFilesOf(run.id);
                                   service.open(projectId, { kind: "sample", runId: run.id });
                                   props.go("Samples");
                                 }}
@@ -550,6 +564,7 @@ export function Experiments(props: ScreenProps) {
                                       variant="outline"
                                       size="small"
                                       className="mt-1"
+                                      title={isSilent(run) && run.status === "stopping" ? t("Its host does not answer. The run ends here without it, and the job is told to stop if the host is ever back.") : undefined}
                                       onClick={() =>
                                         void service
                                           .stopRun(projectId, run.id)
@@ -557,7 +572,7 @@ export function Experiments(props: ScreenProps) {
                                           .catch((error: unknown) => props.notify(messageOf(error)))
                                       }
                                     >
-                                      {t("Request stop")}
+                                      {isSilent(run) && run.status === "stopping" ? t("Stop waiting") : t("Request stop")}
                                     </Button>
                                   ) : null}
                                 </div>
@@ -574,14 +589,24 @@ export function Experiments(props: ScreenProps) {
                             <td className="text-right">{run.samples ?? "—"}</td>
                             <td className="text-right">
                               {run.imported ? null : (
-                                <button
-                                  type="button"
-                                  className="run-evidence"
-                                  aria-expanded={evidenceOf === run.id}
-                                  onClick={() => setEvidenceOf((current) => (current === run.id ? null : run.id))}
-                                >
-                                  {evidenceOf === run.id ? t("Hide evidence") : t("Evidence")}
-                                </button>
+                                <div className="flex justify-end gap-3">
+                                  <button
+                                    type="button"
+                                    className="run-evidence"
+                                    aria-expanded={shownFiles === run}
+                                    onClick={() => setFilesOf(shownFiles === run ? "" : run.id)}
+                                  >
+                                    {shownFiles === run ? t("Hide files") : t("Files")}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="run-evidence"
+                                    aria-expanded={evidenceOf === run.id}
+                                    onClick={() => setEvidenceOf((current) => (current === run.id ? null : run.id))}
+                                  >
+                                    {evidenceOf === run.id ? t("Hide evidence") : t("Evidence")}
+                                  </button>
+                                </div>
                               )}
                             </td>
                           </tr>
@@ -597,6 +622,8 @@ export function Experiments(props: ScreenProps) {
                     })}
                   </tbody>
                 </Table>
+                {/* Under the table and not in it, as it has buttons and a table of its own. Read again when the run has ended, which is when all of it is there. */}
+                {shownFiles ? <RunFiles key={`${shownFiles.id} ${isRunActive(shownFiles.status)}`} projectId={projectId} runId={shownFiles.id} onClose={() => setFilesOf("")} notify={props.notify} /> : null}
               </>
             ) : null}
 
@@ -663,18 +690,15 @@ export function Experiments(props: ScreenProps) {
               <details>
                 <summary>
                   {t("Name and output format")}
-                  <small>{draft.kind === "training" ? t("Training metrics (samples optional)") : t("Scored evaluation samples")}</small>
+                  <small>{KIND_LABELS[draft.kind ?? "evaluation"]}</small>
                 </summary>
                 <div className="experiment-settings">
                   <ExperimentTitle key={`${draft.id}:${draft.revision}`} title={draft.title} onRename={(title) => change({ title })} />
                   <Choice
                     label={t("Output contract for the next version")}
                     value={draft.kind ?? "evaluation"}
-                    options={[
-                      { value: "evaluation", label: t("Scored evaluation samples") },
-                      { value: "training", label: t("Training metrics (samples optional)") },
-                    ]}
-                    onChange={(kind) => void change({ kind: kind as "evaluation" | "training" })}
+                    options={(Object.keys(KIND_LABELS) as RunKind[]).map((kind) => ({ value: kind, label: KIND_LABELS[kind] }))}
+                    onChange={(kind) => void change({ kind: kind as RunKind })}
                   />
                 </div>
               </details>
@@ -717,6 +741,13 @@ export function Experiments(props: ScreenProps) {
                 <Button variant="outline" className="mt-3" disabled={!Object.keys(edits).length} onClick={() => void saveEvaluation()}>
                   {t("Save")}
                 </Button>
+              </details>
+              <details>
+                <summary>
+                  {t("Finished runs it reads")}
+                  <small>{draft.inputs?.runs?.length || t("None")}</small>
+                </summary>
+                <RunsRead draft={draft} drafts={lists.experiments ?? drafts} versions={lists.versions ?? []} runs={lists.runs ?? []} save={(inputs) => change({ inputs })} />
               </details>
               <details>
                 <summary>{t("Sandbox")}</summary>

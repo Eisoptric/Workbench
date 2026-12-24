@@ -1,5 +1,5 @@
 import { useEffect, useRef, type KeyboardEvent, type ReactNode, type RefObject } from "react";
-import { isBusy } from "../../domain/conversation.js";
+import { answerOf, isBusy } from "../../domain/conversation.js";
 import { t } from "../../domain/i18n.js";
 import type { Run } from "../../domain/model.js";
 import { shownInput, shownSources } from "../../domain/slash.js";
@@ -22,11 +22,25 @@ export const CONVERSATION = "mx-auto w-full max-w-[760px] min-w-0";
  */
 export const TURNS = "flex min-h-full w-full flex-col gap-6 supports-[width:1cqw]:w-[100cqw]";
 
-/** One message and what came of it: its steps and approvals, its changes, and the answer. In a project its figures can be checked. */
-export function Turn(props: { run: Run; projectId?: string; onComment?: (text: string) => void; onSecondOpinion?: (answer: string) => void }) {
+/** What a turn that was cut short is sent, as the person's message, so that it goes on. */
+export const GO_ON = t("Go on exactly where you stopped. Do not repeat what you have written.");
+
+/** Why a turn ended before the model was done, in the words of the interface. */
+const CUT_SHORT = {
+  steps: t("Stopped at the limit of tool steps for one turn, before it was finished."),
+  length: t("Stopped at the length limit for one reply, before it was finished."),
+  interrupted: t("The model's provider ended this reply early, before it was finished."),
+} as const;
+
+/**
+ * One message and what came of it: its steps and approvals, its changes, and the answer. In a project its figures can be
+ * checked. `onGoOn` is given for the newest turn, which can go on when it was cut short.
+ */
+export function Turn(props: { run: Run; projectId?: string; onComment?: (text: string) => void; onSecondOpinion?: (answer: string) => void; onGoOn?: () => void }) {
   const { run } = props;
+  const cut = run.cutShort && run.cutShort !== "declined" ? CUT_SHORT[run.cutShort] : null;
   const details = [shownSources(run.input), run.mode === "ask" ? t("Reads only") : ""].filter(Boolean).join(" · ");
-  const guide = guideIn(run.output ?? "");
+  const guide = guideIn(cut ? answerOf(run) : run.output ?? "");
   return (
     <article className={classes(CONVERSATION, "flex flex-none flex-col gap-3 text-sm")}>
       {run.fromTasks?.length || run.fromRuns?.length ? (
@@ -45,7 +59,7 @@ export function Turn(props: { run: Run; projectId?: string; onComment?: (text: s
       )}
       <RunSteps run={run} busy={run.status === "running" || run.status === "queued"} />
       <RunChangesCard run={run} onComment={props.onComment} />
-      {run.output ? (
+      {guide.text || guide.places.length ? (
         <div className="min-w-0 leading-[1.6] [overflow-wrap:anywhere]">
           <FormattedOutput text={guide.text} />
           {guide.places.length ? (
@@ -59,7 +73,7 @@ export function Turn(props: { run: Run; projectId?: string; onComment?: (text: s
             </div>
           ) : null}
         </div>
-      ) : isBusy(run) || run.status === "waiting_approval" ? null : run.status === "failed" ? (
+      ) : isBusy(run) || run.status === "waiting_approval" || cut ? null : run.status === "failed" ? (
         <p className="flex min-w-0 items-baseline gap-2 text-destructive [overflow-wrap:anywhere]">
           <span className="size-1.5 flex-none -translate-y-px rounded-full bg-destructive" aria-hidden="true" />
           <span className="min-w-0">{run.error || t("Failed")}</span>
@@ -67,6 +81,15 @@ export function Turn(props: { run: Run; projectId?: string; onComment?: (text: s
       ) : (
         <p className="text-xs text-muted-foreground">{run.status === "cancelled" ? t("Stopped") : run.error || turnState(run.status)}</p>
       )}
+      {cut ? (
+        <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-muted-foreground" role="note">
+          <span className="flex min-w-0 items-baseline gap-2">
+            <span className="size-1.5 flex-none -translate-y-px rounded-full bg-wait" aria-hidden="true" />
+            {cut}
+          </span>
+          {props.onGoOn ? <Button variant="outline" size="small" onClick={props.onGoOn}>{t("Go on")}</Button> : null}
+        </div>
+      ) : null}
       <WaitingSteps run={run} />
     </article>
   );

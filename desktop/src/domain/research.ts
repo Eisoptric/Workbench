@@ -8,15 +8,19 @@ export interface ResearchRecord {
   updatedAt: string;
 }
 
+/** What a run's program has to leave for the run to count as completed: scored samples, training metrics, or anything it wrote. */
+export type RunKind = "evaluation" | "training" | "analysis";
+
 /** An experiment's draft. It keeps changing; running it freezes a version. */
 export interface ExperimentDraft extends ResearchRecord {
   parentVersionId?:string; cwd?:string;
   /** Made by importing results from a file: the app ran nothing of it. */
   imported?: boolean;
-  kind?: "evaluation" | "training";
+  kind?: RunKind;
   title: string;
   command?: string;
-  inputs?: { code?: string[]; data?: string[]; scorer?: string[]; environment?: string[] };
+  /** Paths by what they are, and the ids of finished runs it reads. */
+  inputs?: { code?: string[]; data?: string[]; scorer?: string[]; environment?: string[]; runs?: string[] };
   evaluation?: EvaluationSpec;
   models?: ModelBinding[];
   /** The question and hypothesis this experiment is for, when the person said. */
@@ -41,6 +45,30 @@ export type SetBy = "person" | "assistant";
 export function byAssistant(record: { verdictBy?: SetBy; by?: SetBy; changedBy?: SetBy } | null | undefined): boolean {
   if (!record) return false;
   return record.verdictBy === "assistant" || (record.changedBy ?? record.by) === "assistant";
+}
+
+/** What a question, a hypothesis or a finding said before a change, until when, and who had written it. */
+export interface EarlierState {
+  revision: number;
+  until: string;
+  by?: SetBy;
+  title?: string;
+  text?: string;
+  verdict?: Verdict;
+}
+
+/** The words a record had before those it has, the newest first. A change of its verdict or kind alone is not among them. */
+export function earlierWordings(record: { title?: string; text?: string; earlier?: EarlierState[] }): EarlierState[] {
+  const words = (item: { title?: string; text?: string } | undefined) => item?.title ?? item?.text;
+  const states = record.earlier ?? [];
+  return states.filter((state, index) => words(state) !== words(states[index + 1] ?? record)).reverse();
+}
+
+/** Whether a hypothesis was reworded after a run that was to test it had begun: that run tested other words. */
+export function rewordedAfterRun(hypothesis: Hypothesis, experiments: ExperimentDraft[], runs: ExperimentRun[]): boolean {
+  const own = new Set(experiments.filter((item) => item.hypothesisId === hypothesis.id).map((item) => item.id));
+  const first = runs.filter((run) => own.has(run.experimentId)).map((run) => run.createdAt).sort()[0];
+  return Boolean(first) && earlierWordings(hypothesis).some((state) => state.until > first);
 }
 
 /** Whether a run's program runs in the sandbox, and whether it may use the network there. */
@@ -90,6 +118,7 @@ export interface Finding extends ResearchRecord {
   by?: SetBy;
   /** Who changed it last, when it was changed. */
   changedBy?: SetBy;
+  earlier?: EarlierState[];
   runIds?: string[];
   inspectionIds?: string[];
 }
@@ -131,7 +160,7 @@ export interface FrozenVersion extends ResearchRecord {
   archived?: boolean;
   imported?: boolean;
   command?: string;
-  kind?: "evaluation" | "training";
+  kind?: RunKind;
   experimentId: string;
   number: number;
   evaluation?: EvaluationSpec | null;
@@ -142,19 +171,21 @@ export interface FrozenVersion extends ResearchRecord {
 export type RunStatus = "starting" | "running" | "paused" | "stopping" | "stopped" | "completed" | "failed" | "interrupted" | "protocol_error";
 
 export interface ExperimentRun extends ResearchRecord {
+  /** Set on a run that made something and measured nothing: `paper` compiled one. */
+  build?: "paper";
   slurmJobId?:string;
   threadId?:string;
   samplesSha256?: string;
   analysisCheck?: import("./audit.js").AnalysisCheck;
   archived?: boolean;
   remote?: RemoteTarget;
-  remoteConnection?: "connecting" | "connected" | "disconnected" | "unresponsive" | "archived";
+  remoteConnection?: "connecting" | "connected" | "disconnected" | "unresponsive" | "archived" | "ended";
   remoteStatus?: string;
   remoteError?: string | null;
   resumeFrom?: string | null;
   timeoutSeconds?: number;
   imported?: boolean;
-  kind?: "evaluation" | "training";
+  kind?: RunKind;
   provenance?: { kind: string; path: string; sha256: string; identity?: string; note?: string };
   versionId: string;
   experimentId: string;
@@ -446,6 +477,7 @@ export type Verdict = "undecided" | "supported" | "refuted" | "inconclusive";
 
 export interface Question extends ResearchRecord {
   title: string;
+  earlier?: EarlierState[];
 }
 
 /** A hypothesis. Only its `verdict` says whether it holds; a run's status does not. */
@@ -455,6 +487,7 @@ export interface Hypothesis extends ResearchRecord {
   /** Who set the verdict; one from before verdicts said so is the person's. */
   verdictBy?: SetBy;
   questionId?: string;
+  earlier?: EarlierState[];
 }
 
 /** A set of weights. `floating` means no revision pins it. */
@@ -700,6 +733,11 @@ export function sampleModel(modelId: string | null | undefined, version: Pick<Fr
     name: t("Model not recorded"),
     note: bound.length ? t("The line names no model, and the version has {count}. Have the program write modelId on each line.", { count: bound.length }) : t("The line names no model, and the version names none. Add the model to the experiment, or have the program write modelId."),
   };
+}
+
+/** Whether a run is on a host that does not answer. A machine that was rented and has ended itself never does. */
+export function isSilent(run: Pick<ExperimentRun, "remote" | "remoteConnection">): boolean {
+  return Boolean(run.remote) && (run.remoteConnection === "disconnected" || run.remoteConnection === "unresponsive");
 }
 
 /** Whether a run can still change. */
@@ -1231,6 +1269,28 @@ export type OpenTarget = { kind: "sample"; runId: string; sampleId?: string; onl
 /** Whether a version can run on this computer: it was frozen here, not described by an import, and nothing archived it. */
 export function isRunnable(version: Pick<FrozenVersion, "archived" | "imported">): boolean {
   return !version.archived && !version.imported;
+}
+
+/** A file a run's program wrote. One that is not on this computer is on the run's host, or stayed where the run was made. */
+export interface RunFile {
+  path: string;
+  size?: number;
+  link?: boolean;
+  here?: boolean;
+}
+
+/** How a file of a run's output is shown, by its name: as a picture, a paper, a table's rows, formatted text or as it is. */
+export function outputView(path: string): "picture" | "paper" | "table" | "markdown" | "text" {
+  const ending = /\.([a-z0-9]+)$/i.exec(path)?.[1].toLowerCase() ?? "";
+  if (["png", "jpg", "jpeg", "webp", "gif", "svg"].includes(ending)) return "picture";
+  if (ending === "pdf") return "paper";
+  if (["csv", "tsv", "jsonl", "parquet", "arrow"].includes(ending)) return "table";
+  return ending === "md" ? "markdown" : "text";
+}
+
+/** Whether a run has samples to look at. One that compiled a paper has a PDF to show for it, in Deliverables, and an analysis of other runs its files. */
+export function isResult(run: Pick<ExperimentRun, "build" | "kind" | "samples">): boolean {
+  return run.build !== "paper" && (run.kind !== "analysis" || Boolean(run.samples));
 }
 
 /** The version a run on this computer starts from: the newest one that can run. One made for a seed of another version is not what the experiment holds now. */

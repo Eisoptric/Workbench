@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { desktop } from "../application/desktop.js";
-import { checkedSummary, describedNumber, hasFigures, problemOfRun, shownValue, unreadText, type CheckedFigure, type CheckedText, type RecordedNumber } from "../domain/claims.js";
+import { checkedSummary, describedNumber, hasFigures, passedText, problemOfRun, shownValue, unreadText, type CheckedFigure, type CheckedText, type RecordedNumber } from "../domain/claims.js";
 import { t } from "../domain/i18n.js";
 import { useStudy } from "./shell/StudyContext.js";
 import { Button } from "./ui/base/Button.js";
@@ -55,6 +55,7 @@ export function ClaimsCheck(props: { projectId: string; text: string; onSecondOp
   const open = checked.figures.filter((figure) => figure.found !== "here");
   const settled = !open.length && !checked.problems.length;
   const unread = open.length ? unreadText(checked) : "";
+  const passed = passedText(checked);
   return (
     <section className="flex min-w-0 flex-col gap-2.5 rounded-lg bg-card p-3 text-xs" aria-label={t("Figures checked against the records")}>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -79,6 +80,7 @@ export function ClaimsCheck(props: { projectId: string; text: string; onSecondOp
           {listed ? <Figures className="mt-2" figures={there} experiments={checked.experiments} /> : null}
         </div>
       ) : null}
+      {passed ? <p className="text-muted-foreground">{passed}</p> : null}
       {checked.more ? <p className="text-muted-foreground">{t("{count} more figures were not looked for. Check the text in parts.", { count: checked.more })}</p> : null}
       <p className="text-muted-foreground">
         {t("A figure that is not there may come from a paper, or be worked out from others. One that is there may still be said of the wrong thing.")}

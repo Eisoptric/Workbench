@@ -244,7 +244,7 @@ export function RentedMachines(props: { projectId: string; notify: Notify }) {
 }
 
 /** What a version's program writes, in a word. */
-const VERSION_KINDS = { evaluation: t("evaluation"), training: t("training") } as const;
+const VERSION_KINDS = { evaluation: t("evaluation"), training: t("training"), analysis: t("analysis") } as const;
 
 /** Starts an explicit version remotely; the command itself owns loading any supplied resume checkpoint. `children` comes first in
  * the form: what the versions are of, where the page does not say it already. */

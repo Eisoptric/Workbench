@@ -1,7 +1,7 @@
-import { Fragment, useEffect, useState, type ReactNode } from "react";
+import { useEffect, useState } from "react";
 import { desktop } from "../../application/desktop.js";
 import { when, whenFull } from "../../application/when.js";
-import { cellOf, cellText, dataFileState, distinctText, isReadable, overlapLeftOut, overlapText, parseColumns, rowColumns, sideName, spanText, testReadSummary, testReadText, usesHelper, type DataFile, type DataOverlap, type DataPage, type DataProfile, type DataRowItem } from "../../domain/data.js";
+import { cellText, dataFileState, distinctText, isReadable, overlapLeftOut, overlapText, parseColumns, sideName, spanText, testReadSummary, testReadText, usesHelper, type DataFile, type DataOverlap, type DataProfile } from "../../domain/data.js";
 import { t } from "../../domain/i18n.js";
 import { bytesText, isRunActive, runStatusLabel, type RunStatus } from "../../domain/research.js";
 import { Heading } from "../home/Row.js";
@@ -12,9 +12,9 @@ import { classes } from "../ui/base/classes.js";
 import { Choice, Field } from "../ui/base/Field.js";
 import { Input } from "../ui/base/Input.js";
 import { Notice } from "../ui/base/Notice.js";
-import { ChevronMark } from "../ui/Icons.js";
 import { Empty, messageOf, Page, Tabs } from "../ui/Parts.js";
 import { useRecords } from "../ui/useRecords.js";
+import { Loading, OPENER, Rows, Sheet } from "./Rows.js";
 
 const service = desktop.research;
 const VIEWS = ["Rows", "Profile", "Reads"] as const;
@@ -26,25 +26,7 @@ const KIND_LABELS: Record<string, string> = { number: t("number"), text: t("text
 const MUTED = "text-xs text-muted-foreground";
 /** A file's state by the color its word has: a gray dot when there is nothing to look at. A block, so that it stands level in its cell. */
 const STATE_MARKS = { neutral: "health-none flex!", wait: "health-wait flex!", bad: "health-warning flex!" } as const;
-/** What a row is opened with. Its row is marked while it is open, so the words are ink and do not wear what a chosen value in a table does. */
-const OPENER = "aria-pressed:m-0! aria-pressed:bg-transparent! aria-pressed:p-0! aria-pressed:text-foreground!";
 const LEAD = t("What your experiments read: which files, as frozen and as they are now, who used them, and what is in them.");
-
-/** A table like the list of runs: its rows reach a little past their words, so that these keep the page's edge. */
-function Sheet(props: { label: string; className?: string; children: ReactNode }) {
-  return (
-    <div className="-mx-2.5 overflow-x-auto">
-      <table className={classes("study-table text-left!", props.className)} aria-label={props.label}>
-        {props.children}
-      </table>
-    </div>
-  );
-}
-
-/** Something slow under way, said where the answer will be. */
-function Loading(props: { children: ReactNode }) {
-  return <p role="status" className={MUTED}>{props.children}</p>;
-}
 
 /** What a read could not do. When it needs the project's Python, it offers the way there. */
 function Problem(props: { message: string; file?: DataFile; go: ScreenProps["go"] }) {
@@ -183,7 +165,17 @@ function FileDetail(props: { projectId: string; file: DataFile; go: ScreenProps[
       {file.exists && !file.problem && file.format === "other" && view !== "Reads" ? (
         <Notice className="max-w-[46rem]">{t("The app reads .jsonl, .json arrays, .csv and .tsv itself, and .parquet, .arrow and Hugging Face dataset folders through the project's Python. This file is none of these.")}</Notice>
       ) : null}
-      {view === "Rows" && readable ? <RowsView key={split} projectId={props.projectId} file={file} split={split} onSplit={setSplit} go={props.go} /> : null}
+      {view === "Rows" && readable ? (
+        <Rows
+          key={split}
+          path={file.path}
+          version={`${file.path} ${file.modifiedAt ?? ""} ${split}`}
+          read={(cursor) => service.dataPreview(props.projectId, file.path, cursor, split || undefined)}
+          reading={usesHelper(file.format) ? t("Asking the project's Python to open it…") : t("Reading the first rows…")}
+          above={(page) => <SplitChoice splits={page.splits} current={page.split} onSplit={setSplit} />}
+          problem={(message) => <Problem message={message} file={file} go={props.go} />}
+        />
+      ) : null}
       {view === "Profile" && readable ? <ProfileView key={split} projectId={props.projectId} file={file} split={split} onSplit={setSplit} go={props.go} /> : null}
       {view === "Reads" ? <ReadsView file={file} /> : null}
     </section>
@@ -194,111 +186,6 @@ function FileDetail(props: { projectId: string; file: DataFile; go: ScreenProps[
 function SplitChoice(props: { splits: string[]; current: string | null; onSplit: (split: string) => void }) {
   if (props.splits.length < 2) return null;
   return <Choice label={t("Split")} className="mb-3 w-44" value={props.current ?? ""} options={props.splits.map((split) => ({ value: split, label: split }))} onChange={props.onSplit} />;
-}
-
-/** A file's rows, a page at a time. Whatever is in them is shown as plain text. */
-function RowsView(props: { projectId: string; file: DataFile; split: string; onSplit: (split: string) => void; go: ScreenProps["go"] }) {
-  const [page, setPage] = useState<DataPage | null>(null);
-  const [items, setItems] = useState<DataRowItem[]>([]);
-  const [busy, setBusy] = useState(true);
-  const [problem, setProblem] = useState<string | null>(null);
-  const [open, setOpen] = useState<number | null>(null);
-  const { projectId, file, split } = props;
-
-  // A slow first page for a file no longer chosen is dropped.
-  useEffect(() => {
-    let wanted = true;
-    service.dataPreview(projectId, file.path, 0, split || undefined)
-      .then((first) => {
-        if (!wanted) return;
-        setPage(first);
-        setItems(first.items);
-      })
-      .catch((error: unknown) => { if (wanted) setProblem(messageOf(error)); })
-      .finally(() => { if (wanted) setBusy(false); });
-    return () => { wanted = false; };
-  }, [projectId, file.path, file.modifiedAt, split]);
-
-  async function more() {
-    if (page?.next === null || page?.next === undefined) return;
-    setBusy(true);
-    try {
-      const next = await service.dataPreview(projectId, file.path, page.next, split || undefined);
-      setPage(next);
-      setItems((held) => [...held, ...next.items]);
-    } catch (error) {
-      setProblem(messageOf(error));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  if (problem) return <Problem message={problem} file={file} go={props.go} />;
-  if (!page) return <Loading>{usesHelper(file.format) ? t("Asking the project's Python to open it…") : t("Reading the first rows…")}</Loading>;
-  const columns = rowColumns({ columns: page.columns, items });
-  return (
-    <>
-      <SplitChoice splits={page.splits} current={page.split} onSplit={props.onSplit} />
-      {items.length ? (
-        <Sheet label={t("Rows of {path}", { path: file.path })} className="[&_td]:align-baseline">
-          <thead>
-            <tr>
-              <th scope="col" className="w-px">{t("Row")}</th>
-              {columns.map((column) => (
-                <th scope="col" key={column}>{column}</th>
-              ))}
-            </tr>
-          </thead>
-          <tbody>
-            {items.map((item, index) => {
-              const whole = open === index;
-              return (
-                <Fragment key={item.offset}>
-                  <tr data-selected={whole || undefined}>
-                    <td className="text-right!">
-                      {/* The number and not the arrow stands on the row's line. */}
-                      <button type="button" className={classes("flex w-full items-center justify-between gap-1 text-muted-foreground no-underline! hover:text-foreground", OPENER)} aria-pressed={whole} aria-label={t("Show row {row} whole", { row: index + 1 })} onClick={() => setOpen(whole ? null : index)}>
-                        <ChevronMark className={classes("size-3.5 transition-transform duration-150", whole && "rotate-90")} />
-                        <span className="self-baseline">{index + 1}</span>
-                      </button>
-                    </td>
-                    {item.problem ? (
-                      <td colSpan={Math.max(columns.length, 1)} className="whitespace-normal! text-muted-foreground">
-                        <span className="health-wait mr-2">{t("Left out")}</span>
-                        {item.problem}
-                      </td>
-                    ) : (
-                      columns.map((column) => (
-                        <td key={column} className="min-w-24 whitespace-pre-wrap!">{cellText(cellOf(item.row, column))}</td>
-                      ))
-                    )}
-                  </tr>
-                  {/* Whole, right under the row it belongs to. */}
-                  {whole ? (
-                    <tr className="[&>td]:bg-transparent!">
-                      <td colSpan={columns.length + 1} className="whitespace-normal!">
-                        <pre className="max-h-80 overflow-auto rounded-lg bg-card px-4 py-3 text-xs whitespace-pre-wrap [overflow-wrap:anywhere]" aria-label={t("Row {row}, whole", { row: index + 1 })}>{item.problem ? `${item.problem}\n\n${item.raw ?? ""}` : JSON.stringify(item.row, null, 2)}</pre>
-                      </td>
-                    </tr>
-                  ) : null}
-                </Fragment>
-              );
-            })}
-          </tbody>
-        </Sheet>
-      ) : (
-        <p className={MUTED}>{t("This file has no rows.")}</p>
-      )}
-      <div className="mt-3 flex flex-wrap items-center gap-3">
-        {page.next !== null ? (
-          <Button variant="outline" size="small" disabled={busy} onClick={() => void more()}>
-            {busy ? t("Reading…") : t("More rows")}
-          </Button>
-        ) : null}
-        <span className={MUTED}>{page.next === null ? t("{count} shown, the end of the file.", { count: items.length.toLocaleString("en-US") }) : t("{count} shown.", { count: items.length.toLocaleString("en-US") })} {page.note}</span>
-      </div>
-    </>
-  );
 }
 
 /** What a file's columns hold, read through once and remembered until it changes. */

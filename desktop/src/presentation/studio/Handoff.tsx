@@ -1,6 +1,6 @@
 import { useStudy } from "../shell/StudyContext.js";
 import { t } from "../../domain/i18n.js";
-import { runStatusLabel, type ExperimentRun } from "../../domain/research.js";
+import { isResult, runStatusLabel, type ExperimentRun } from "../../domain/research.js";
 import { Heading, Row } from "../home/Row.js";
 import { Button } from "../ui/base/Button.js";
 import { Notice } from "../ui/base/Notice.js";
@@ -27,7 +27,9 @@ export function Handoff(props: StudioProps) {
     (i) => i.type === "issue" && notes.filter((n) => n.type === "response" && n.parent === i.id).at(-1)?.state !== "resolved",
   );
   const reviewed = runs.filter((r) => r.sealIntact === true);
-  const flagged = runs.filter((r) => runHealth(r) !== "done" || r.sealIntact !== true);
+  // An analysis that wrote files alone has no samples to seal.
+  const sealed = runs.filter(isResult);
+  const flagged = runs.filter((r) => runHealth(r) !== "done" || (isResult(r) && r.sealIntact !== true));
   const comparisons = rebuildComparison(runs, versions);
   return (
     <>
@@ -37,7 +39,7 @@ export function Handoff(props: StudioProps) {
       <div className="study-totals mt-7">
         <div>
           <strong>
-            {reviewed.length}/{runs.length}
+            {reviewed.length}/{sealed.length}
           </strong>
           {t("Intact seals")}
         </div>

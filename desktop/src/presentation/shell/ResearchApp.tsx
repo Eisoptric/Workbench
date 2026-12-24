@@ -4,6 +4,7 @@ import darkMark from "../../assets/eisoptric-mark-nocturne.svg";
 import vellum from "../../assets/eisoptric-glyph-vellum.svg";
 import nocturne from "../../assets/eisoptric-glyph-nocturne.svg";
 import { desktop } from "../../application/desktop.js";
+import { onExampleStudy, openExampleStudy } from "../../application/example-study.js";
 import { shortcut, t } from "../../domain/i18n.js";
 import { firstLaunchSteps, isWorkScreen, quitQuestion, screenLabels, statusText, windowTitle } from "../../domain/workbench.js";
 import type { Model, Profile, Project } from "../../domain/model.js";
@@ -144,7 +145,7 @@ export function ResearchApp() {
 
   const [profile, setProfile] = useState<Profile | null>(null);
   const [models, setModels] = useState<Model[]>([]);
-  useNotifications();
+  useNotifications(notify);
   const runtime = useRuntimeStatus();
   const runtimeReady = runtime.status.state === "ready";
 
@@ -176,7 +177,7 @@ export function ResearchApp() {
   useEffect(() => {
     if (!runtimeReady) return;
     syncProjects()
-      .then(() => setNotice(null))
+      .then(() => setNotice((shown) => (shown?.tone === "good" ? shown : null)))
       .catch((error: unknown) => notify(t("The app's runtime is not answering: {reason}", { reason: messageOf(error) })))
       .finally(() => setLoaded(true));
   }, [runtimeReady, syncProjects]);
@@ -262,12 +263,14 @@ export function ResearchApp() {
       window.workbenchDesktop?.onOpenThread?.((opened) => {
         if (opened.threadId || !opened.projectId) return go("Tasks");
         const { projectId: project, experimentId } = opened;
+        // One of a project that was removed from the app since has nothing left to open.
+        if (!projects.some((item) => item.id === project)) return;
         void chooseProject(project).then(() => {
           if (experimentId) desktop.research.open(project, { kind: "experiment", experimentId });
           go("Experiments");
         });
       }),
-    [go],
+    [go, projects],
   );
 
   async function addProject() {
@@ -278,6 +281,19 @@ export function ResearchApp() {
       notify(messageOf(error));
     }
   }
+
+  // Offered on the tour's last step, on an empty Home and in the commands.
+  const openExample = useCallback(async () => {
+    try {
+      const example = await desktop.projects.openExample(document.documentElement.lang);
+      setProjects(await desktop.projects.list());
+      setProjectId(example.id);
+      go("Home");
+    } catch (error) {
+      notify(messageOf(error));
+    }
+  }, [go, notify]);
+  useEffect(() => onExampleStudy(() => void openExample()), [openExample]);
 
   async function allowAccess(request: { path: string; projectId?: string }) {
     const allowed = request.projectId
@@ -314,6 +330,7 @@ export function ResearchApp() {
           run: () => void chooseProject(item.id),
         })),
       { id: "add-project", group: t("Actions"), label: t("Add a project folder"), run: () => void addProject() },
+      { id: "example", group: t("Actions"), label: t("Open the example study"), run: openExampleStudy },
       { id: "settings", group: t("Actions"), label: t("Open Settings"), hint: shortcut("⌘,"), run: () => setSettings(true) },
       {
         id: "theme",
@@ -356,7 +373,12 @@ export function ResearchApp() {
       <Empty
         mark={theme === "dark" ? darkMark : lightMark}
         title={t("Choose a project")}
-        action={<Button onClick={() => void addProject()}>{t("Add a project folder")}</Button>}
+        action={
+          <div className="flex flex-wrap justify-center gap-2">
+            <Button onClick={() => void addProject()}>{t("Add a project folder")}</Button>
+            <Button variant="outline" onClick={openExampleStudy}>{t("Open the example study")}</Button>
+          </div>
+        }
       >
         {t("Research records live in a project's own folder, as plain files you can keep.")}
       </Empty>
@@ -511,7 +533,7 @@ export function ResearchApp() {
         </header>
         {notice ? (
           <Notice tone={notice.tone} role={notice.tone === "good" ? "status" : "alert"} className="m-2 flex items-start justify-between gap-3">
-            <span className="py-[5px]">{notice.text}</span>
+            <span className="py-[5px] whitespace-pre-line">{notice.text}</span>
             <Button variant="ghost" size="small" onClick={() => setNotice(null)}>
               {t("Dismiss")}
             </Button>

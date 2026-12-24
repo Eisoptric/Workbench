@@ -310,6 +310,7 @@ export default {
   "Send to agent": "傳送給代理",
   binary: "二進位",
   "The file was changed again after this turn; reverting puts back the version from before this turn.": "這個檔案在此回合之後又有變更。還原會恢復此回合之前的版本。",
+  "These files were changed again after this turn: {paths}. Reverting puts back how they were before it, and what was written since is lost.": "這些檔案在這一輪之後又改過：{paths}。還原會回到這一輪之前的內容，之後寫的都會不見。",
   "changed since": "後續有變更",
   Revert: "還原",
   "Click to comment on this line": "按一下以在這一行留言",
@@ -334,6 +335,11 @@ export default {
 
   // Tasks and requests to the assistant
   "Needs a decision": "需要決定",
+  "Waiting for its runs": "等待執行結束",
+  "Go on exactly where you stopped. Do not repeat what you have written.": "請從你停下的地方接著做，不要重複已經寫過的內容。",
+  "Stopped at the limit of tool steps for one turn, before it was finished.": "這一輪用完了工具步數的上限，還沒做完就停了。",
+  "Stopped at the length limit for one reply, before it was finished.": "這則回覆到了長度上限，還沒寫完就停了。",
+  "Go on": "繼續",
   "Ready for review": "可以審閱",
   Finished: "已完成",
   "Give a hint": "給我提示",

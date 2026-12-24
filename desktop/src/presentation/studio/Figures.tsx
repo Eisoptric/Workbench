@@ -5,7 +5,9 @@ import { desktop } from "../../application/desktop.js";
 import { when } from "../../application/when.js";
 import { chartOf, distinctNames, figureResult, figureTicks, fitNames, meanDot, printPdf, printPng, sharedName, textWidth, type Chart } from "../../domain/figure.js";
 import type { SampleLine } from "../../domain/research.js";
-import { runHasResults, sampleModel, scoreNumber, scoreText } from "../../domain/research.js";
+import {
+  isResult,
+  runHasResults, sampleModel, scoreNumber, scoreText } from "../../domain/research.js";
 import { t } from "../../domain/i18n.js";
 import { Button } from "../ui/base/Button.js";
 import { CheckboxField } from "../ui/base/Checkbox.js";
@@ -71,7 +73,7 @@ function Note(props: { text: string; size: number; left: number; y: number }) {
 export function Figures(props: StudioProps) {
   const { inspect, lists } = useStudy();
   const [wideView, focus] = useState(false);
-  const runs = props.records.runs.filter((run) => runHasResults(run.status) && run.sealIntact !== false);
+  const runs = props.records.runs.filter((run) => runHasResults(run.status) && isResult(run) && run.sealIntact !== false);
   const [chart, set] = useState<Chart>({
     title: "",
     metric: "",

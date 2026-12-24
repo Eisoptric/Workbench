@@ -3,25 +3,31 @@ import { desktop } from "../../application/desktop.js";
 import { t } from "../../domain/i18n.js";
 import {
   variableCell,
+  withKeysOf,
   addCell,
   clearedNotebook,
+  comeBack,
   deleteCell,
   editCell,
+  followFrom,
   hearKernelEvent,
   kernelStateLabel,
   moveCell,
   newestOutputs,
+  newestSince,
   nextKernelStatus,
   notebookLanguage,
   outputView,
   parseNotebook,
   readAt,
   runnableCells,
+  sameCellOutputs,
   runStatusNote,
   serializeNotebook,
   shownCell,
   type KernelEvent,
   type KernelStatus,
+  type LeftNotebook,
   type NewestOutputs,
   type Notebook,
   type NotebookCell,
@@ -63,14 +69,26 @@ const STATE_MARKS: Record<KernelStatus["state"], string> = {
 };
 
 /**
- * How far the kernel's events were taken in when a notebook's tab was left, by project and path. The kernel goes on without
- * it, and what it gave meanwhile is taken in from there when the person comes back.
+ * What each notebook held when its tab was left, by project and path. The kernel goes on without it, and what it gave meanwhile
+ * is taken in from there when the person comes back.
  */
-const leftAt = new Map<string, { kernel: string; next: number }>();
+const leftAt = new Map<string, LeftNotebook>();
+/** The notebooks that are open in an editor, and those among them whose tab is being closed: they leave nothing to come back to. */
+const open = new Set<string>();
+const closing = new Set<string>();
+
+/** Whose outputs of a notebook's cells are the newest, as its tab is opened again and its file has changed. */
+export async function newestOnReturn(projectId: string, path: string, keys: readonly string[]): Promise<NewestOutputs> {
+  const view = await service.status(projectId, path).catch(() => null);
+  const left = leftAt.get(`${projectId}/${path}`);
+  return newestSince(left, view, keys);
+}
 
 /** A notebook's tab was closed: the runtime ends the kernel the person used in it, once the assistant's cells there are done. */
 export function closeNotebook(projectId: string, path: string): void {
-  leftAt.delete(`${projectId}/${path}`);
+  const place = `${projectId}/${path}`;
+  leftAt.delete(place);
+  if (open.has(place)) closing.add(place);
   void service.close(projectId, path).catch(() => {});
 }
 
@@ -84,9 +102,20 @@ interface Document extends OpenNotebook {
 /** What was read from a file as the document to edit, going on from the one before when there was one. */
 function opened(result: ReturnType<typeof parseNotebook>, generation: number, before: Document | null = null, running: string | null = null): Document | null {
   if (!("notebook" in result)) return null;
+  const notebook = before ? withKeysOf(before.notebook, result.notebook) : result.notebook;
   // The file has what the assistant's runs gave, but for one that is still going.
   const assisted = before?.assisted.filter((cell) => cell.key === running) ?? [];
-  return { generation, notebook: result.notebook, read: readAt(before, result.notebook, generation), assisted, cleared: [], clears: before?.clears ?? new Set() };
+  // What the person's run gives belongs behind what it gave so far, and not behind what the file has in that cell.
+  const deaf = new Set(before?.deaf);
+  if (running && !assisted.length && !sameCellOutputs(before?.notebook, notebook, running)) deaf.add(running);
+  return { generation, notebook, read: readAt(before, notebook, generation), assisted, mine: [], clears: before?.clears ?? new Set(), deaf };
+}
+
+/** The document of a notebook that is opened, or opened again. */
+function begun(result: ReturnType<typeof parseNotebook>, generation: number, text: string, left: LeftNotebook | undefined): Document | null {
+  if (!("notebook" in result)) return null;
+  const back = comeBack(result.notebook, text, left);
+  return { ...back, generation, read: readAt(null, back.notebook, generation) };
 }
 
 /** A notebook's cells, edited in place and run in a kernel the runtime holds for as long as its tab is open. A file that is not a notebook opens as text. */
@@ -105,7 +134,7 @@ export function NotebookEditor(props: {
 }) {
   const { projectId, path, generation, initialContent, onChange, notify, newest } = props;
   const [reading, setReading] = useState(() => ({ generation, result: parseNotebook(initialContent) }));
-  const [document, setDocument] = useState<Document | null>(() => opened(reading.result, generation));
+  const [document, setDocument] = useState<Document | null>(() => begun(reading.result, generation, initialContent, leftAt.get(`${projectId}/${path}`)));
   const [status, setStatus] = useState<KernelStatus>(NO_KERNEL);
   const [problem, setProblem] = useState<string | null>(null);
   const [cellNotes, setCellNotes] = useState<Record<string, string>>({});
@@ -122,6 +151,9 @@ export function NotebookEditor(props: {
   newest.current = document ? newestOutputs(document) : new Map();
   /** The assistant's runs of code that is not the cell's they go by. */
   const looks = useRef(new Set<number>());
+  /** While what came before the tab was left is heard again: up to which event, and for which cells alone. */
+  const again = useRef<{ until: number; only: ReadonlySet<string> }>({ until: 0, only: new Set() });
+  const hearAgain = useRef<(cell: string) => void>(() => {});
 
   // The file changed under the editor, and the person took the new one. The kernel carries on.
   useEffect(() => {
@@ -129,8 +161,10 @@ export function NotebookEditor(props: {
     const result = parseNotebook(initialContent);
     setReading({ generation, result });
     saved.current = "notebook" in result ? result.notebook : null;
-    setDocument((current) => opened(result, generation, current, latest.current.running ?? null));
+    const running = latest.current.running ?? null;
+    setDocument((current) => opened(result, generation, current, running));
     setCellNotes({});
+    if (running && opened(result, generation, shown.current, running)?.deaf.has(running)) hearAgain.current(running);
   }, [generation, initialContent, reading.generation]);
 
   // What changed goes to the workspace, which saves it. What was only read has not changed.
@@ -154,8 +188,9 @@ export function NotebookEditor(props: {
   // One event from the kernel: its state at once, what it means for the cells soon after.
   const hear = useCallback(
     (event: KernelEvent) => {
+      if (event.type !== "gap" && event.seq < again.current.until && !("cell" in event && again.current.only.has(event.cell))) return;
       setStatus((current) => nextKernelStatus(current, event));
-      if (event.type !== "gap") next.current = event.seq + 1;
+      if (event.type !== "gap") next.current = Math.max(next.current, event.seq + 1);
       if (event.type === "state") latest.current = event;
       if (event.type === "gap") notify(t("Some of this notebook's output was missed while the connection was down."));
       if (event.type === "started") {
@@ -184,12 +219,31 @@ export function NotebookEditor(props: {
       const kernel = view.kernel;
       following.current = { kernel, stop };
       next.current = from;
+      // Another kernel numbers its events from the beginning: none of them was heard before.
+      again.current = { until: 0, only: new Set() };
       void service.follow(projectId, path, kernel, from, hear, stop.signal).finally(() => {
-        if (following.current?.kernel === kernel) following.current = null;
+        if (following.current?.stop === stop) following.current = null;
       });
     },
     [hear, path, projectId],
   );
+
+  // The cell that is running shows what the file has now: its run is heard again, from its beginning.
+  hearAgain.current = (cell) => {
+    void service
+      .status(projectId, path)
+      .then((view) => {
+        const run = view.ran?.[cell];
+        if (!open.has(`${projectId}/${path}`) || !run || run.by === "assistant" || following.current?.kernel !== view.kernel) return;
+        const until = next.current;
+        following.current?.stop.abort();
+        following.current = null;
+        adopt(view, run.from);
+        again.current = { until, only: new Set([cell]) };
+        next.current = until;
+      })
+      .catch(() => {});
+  };
 
   // The assistant may start a kernel for this notebook while it is open.
   useEffect(() => {
@@ -212,20 +266,32 @@ export function NotebookEditor(props: {
   // A kernel this notebook already has, when its tab was left for a while or the window reloaded.
   useEffect(() => {
     const place = `${projectId}/${path}`;
+    const left = leftAt.get(place);
     let live = true;
+    open.add(place);
     void service
       .status(projectId, path)
       .then((view) => {
-        if (!live || !view.kernel) return;
-        const left = leftAt.get(place);
+        if (!live || !view.kernel || !shown.current) return;
         // Or else from where the running cell began, so that what it has given so far is not taken for the end of an earlier run.
-        adopt(view, left?.kernel === view.kernel ? left.next : (view.runningFrom ?? view.seq));
+        const { from, until, only } = followFrom(view, left, shown.current);
+        latest.current = view;
+        adopt(view, from);
+        again.current = { until, only };
+        next.current = Math.max(from, until);
       })
       .catch(() => {});
     return () => {
       live = false;
-      // Events that wait to be shown together are not in the notebook yet.
-      if (following.current) leftAt.set(place, { kernel: following.current.kernel, next: next.current - waiting.current.length });
+      open.delete(place);
+      const held = shown.current;
+      if (closing.delete(place)) leftAt.delete(place);
+      else if (following.current && held) {
+        // Events that wait to be shown together are not in the notebook yet.
+        const waits = waiting.current.filter((event) => event.type !== "gap").length;
+        const { notebook, assisted, mine, clears, deaf } = held;
+        leftAt.set(place, { kernel: following.current.kernel, next: next.current - waits, text: serializeNotebook(notebook), open: { notebook, assisted, mine, clears, deaf } });
+      }
       following.current?.stop.abort();
       following.current = null;
       window.clearTimeout(timer.current);
@@ -249,7 +315,7 @@ export function NotebookEditor(props: {
   };
 
   const change = (update: (current: Notebook) => Notebook) => setDocument((current) => (current ? { ...current, notebook: update(current.notebook) } : current));
-  const clear = () => setDocument((current) => (current ? clearedNotebook(current) : current));
+  const clear = () => setDocument((current) => (current ? clearedNotebook(current, latest.current.running ?? null) : current));
 
   if (!document || !notebook) {
     return (

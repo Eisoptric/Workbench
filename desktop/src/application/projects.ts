@@ -27,6 +27,11 @@ export class ProjectService {
     });
   }
 
+  /** Opens the example study as a project: the one that was opened before, or a new one with its records in this language. */
+  openExample(language: string): Promise<Project> {
+    return this.runtime.request<Project>("/projects/example", { method: "POST", body: JSON.stringify({ language }) });
+  }
+
   setActive(id: string): Promise<Project> {
     return this.runtime.request<Project>(`/projects/${encodeURIComponent(id)}/active`, {
       method: "POST",

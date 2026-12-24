@@ -11,7 +11,8 @@ export type WorkspaceSnapshot = {
 };
 
 /** Agents and the connections the chat window needs. */
-export type WorktreeStatus = { threadId: string; path: string; branch: string; base: string; ahead: number; dirty: number; changedFiles: string[] };
+/** `goesOn` is what its chat started that is still going, and goes on with by itself: how many runs, and which queues. */
+export type WorktreeStatus = { goesOn?: { runs: number; batches: string[] }; threadId: string; path: string; branch: string; base: string; ahead: number; dirty: number; changedFiles: string[] };
 
 export class CatalogService {
   constructor(private readonly runtime: RuntimeClient) {}

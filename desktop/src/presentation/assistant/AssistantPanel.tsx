@@ -24,7 +24,7 @@ import { InstructionsNotice } from "../InstructionFiles.js";
 import { TrashIcon } from "../ProjectAccess.js";
 import { FilePath } from "../RunChanges.js";
 import { useAgentBrowser } from "./AgentBrowser.js";
-import { CONVERSATION, MessageBox, Turn, TURNS } from "./Turn.js";
+import { CONVERSATION, MessageBox, GO_ON, Turn, TURNS } from "./Turn.js";
 import { useConversation } from "./useConversation.js";
 
 type Attachment = "file" | "selection" | "error" | "sample";
@@ -429,7 +429,7 @@ export function AssistantPanel(props: ScreenProps & { screen: Screen; focus: Wor
       <div className={classes("min-h-0 flex-1 overflow-x-hidden overflow-y-auto", listing && "hidden")} ref={log} role="log" aria-label={t("Conversation with the research assistant")}>
         <div className={classes(TURNS, "px-4 pt-4 pb-6")}>
           {conversation.runs.map((run) => (
-            <Turn key={run.id} run={run} projectId={project.id} onComment={(comment) => void ask(comment)} onSecondOpinion={(answer) => void secondOpinion(answer)} />
+            <Turn key={run.id} run={run} projectId={project.id} onComment={(comment) => void ask(comment)} onSecondOpinion={(answer) => void secondOpinion(answer)} onGoOn={run === conversation.latest && !conversation.busy ? () => void ask(GO_ON) : undefined} />
           ))}
           {ready && !begun ? (
             // A chat that is opened has no turns either until they are read: what is said to an empty one waits for that.

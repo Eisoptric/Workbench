@@ -249,6 +249,11 @@ export type Run = {
   inputImages?: string[];
   /** What this turn may do: change things (agent, the default), only read and answer, or only read and plan. */
   mode?: RunMode;
+  /**
+   * What ended the turn before the model was done: the limit of tool steps, the length limit of one reply, or that the model
+   * or its provider declined. In the first two cases the last paragraph of `output` says so.
+   */
+  cutShort?: "steps" | "length" | "interrupted" | "declined";
   /** The app sent this message itself (an automatic fix round after verification). */
   automatic?: boolean;
   /** Started because tasks this chat started reported back: their chats' ids. */

@@ -1,15 +1,16 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { filterTasks } from "../../domain/research-lists.js";
 import { Input } from "../ui/base/Input.js";
 import { desktop } from "../../application/desktop.js";
 import type { WorktreeStatus } from "../../application/catalog.js";
-import { TASK_PREFIX, TASK_STATE_LABELS, taskState, type TaskState } from "../../domain/assistant.js";
+import { coalesce } from "../../application/refresh.js";
+import { standingState, TASK_PREFIX, TASK_STATE_LABELS, taskState, type TaskStanding } from "../../domain/assistant.js";
 import { isBusy } from "../../domain/conversation.js";
 import { t } from "../../domain/i18n.js";
 import type { Agent, Conversation } from "../../domain/model.js";
 import { lockedPathOf, type ResearchEvent, type ResearchPolicy } from "../../domain/research.js";
 import { askToConfirm } from "../../infrastructure/confirm.js";
-import { CONVERSATION, MessageBox, Turn, TURNS } from "../assistant/Turn.js";
+import { CONVERSATION, GO_ON, MessageBox, Turn, TURNS } from "../assistant/Turn.js";
 import { useConversation } from "../assistant/useConversation.js";
 import { FilePath } from "../RunChanges.js";
 import { turnState } from "../RunSteps.js";
@@ -24,10 +25,10 @@ import { useFollow } from "../ui/useFollow.js";
 import { Split } from "../ui/Split.js";
 
 const research = desktop.research;
-const STATES = ["decision", "running", "review", "open", "finished"] as const;
+const STATES = ["decision", "running", "waiting", "unfinished", "review", "open", "finished"] as const;
 const MUTED = "text-xs text-muted-foreground";
 /** The dot before the tasks that want something, and before those at work. The rest stand still, and have none. */
-const STATE_DOTS: Partial<Record<(typeof STATES)[number], string>> = { decision: "bg-wait", running: "bg-info" };
+const STATE_DOTS: Partial<Record<(typeof STATES)[number], string>> = { decision: "bg-wait", unfinished: "bg-wait", running: "bg-info", waiting: "bg-info" };
 /** Up to this width a task's overview stands above its conversation and not beside it, as styles/theme.css has it. */
 const NARROW = 725;
 
@@ -46,14 +47,16 @@ export function Tasks(props: ScreenProps & { onOpenSettings: () => void }) {
   const [starting, setStarting] = useState(false);
   const [policy, setPolicy] = useState<ResearchPolicy | null>(null);
   const [events, setEvents] = useState<ResearchEvent[]>([]);
-  // What each task's chat last did, for grouping the list; the detail knows more once it is open.
-  const [states, setStates] = useState<Record<string, TaskState>>({});
+  /** How each open task stands, whichever one is shown. */
+  const [standings, setStandings] = useState<Record<string, TaskStanding>>({});
 
-  const load = useCallback(async () => {
+  // Changes come in bursts while a task works: one look at a time, and one more after it.
+  const load = useMemo(() => coalesce(async () => {
     try {
       const found = await desktop.assistant.agent();
       setAgent(found.agent);
       if (found.agent) setTasks(await desktop.assistant.tasks(found.agent, project.id));
+      setStandings(Object.fromEntries((await research.tasks(project.id)).items.map((item) => [item.task, item])));
       setPolicy(await research.policy(project.id));
       setEvents((await research.events(project.id)).items);
     } catch (error) {
@@ -61,7 +64,7 @@ export function Tasks(props: ScreenProps & { onOpenSettings: () => void }) {
     } finally {
       setReady(true);
     }
-  }, [notify, project.id]);
+  }), [notify, project.id]);
 
   useEffect(() => {
     void load();
@@ -71,7 +74,7 @@ export function Tasks(props: ScreenProps & { onOpenSettings: () => void }) {
 
   const visible = filterTasks(tasks, query, TASK_PREFIX);
   const current = tasks.find((item) => item.id === selected) ?? tasks[0] ?? null;
-  const stateOf = (task: Conversation) => task.worktree ? states[task.id] ?? "open" : "finished";
+  const stateOf = (task: Conversation) => task.worktree ? standingState(standings[task.id]) : "finished";
 
   async function start() {
     if (!agent || starting || !prompt.trim()) return;
@@ -164,7 +167,8 @@ export function Tasks(props: ScreenProps & { onOpenSettings: () => void }) {
           notify={notify}
           go={props.go}
           onChanged={load}
-          onState={(state) => setStates((known) => (known[current.id] === state ? known : { ...known, [current.id]: state }))}
+          goesOn={standings[current.id]?.goesOn}
+          checking={Boolean(standings[current.id]?.checking)}
         />
       ) : (
         <Empty title={t("No tasks yet")}>{t("Hand off batch runs, cleanups and long work here, and keep writing what you want to write yourself.")}</Empty>
@@ -183,9 +187,12 @@ function TaskDetail(props: {
   notify: (message: string) => void;
   go: ScreenProps["go"];
   onChanged: () => Promise<void>;
-  onState: (state: TaskState) => void;
+  /** What the task goes on with by itself: runs it started. */
+  goesOn: TaskStanding["goesOn"];
+  /** What its last turn did is being checked. */
+  checking: boolean;
 }) {
-  const { task, agent, projectId, policy, events, notify, onChanged, onState } = props;
+  const { task, agent, projectId, policy, events, notify, onChanged } = props;
   const conversation = useConversation(agent.id, task.id, notify);
   const [status, setStatus] = useState<WorktreeStatus | null>(null);
   const [followUp, setFollowUp] = useState("");
@@ -207,12 +214,12 @@ function TaskDetail(props: {
   const [log, setLog] = useState(false);
 
   const running = isBusy(conversation.latest);
-  const state = taskState(Boolean(task.worktree), conversation.latest?.status, running);
+  const goesOn = task.worktree && !running ? props.goesOn : undefined;
+  const state = taskState(Boolean(task.worktree), conversation.latest?.status, running || props.checking, Boolean(goesOn), Boolean(conversation.latest?.cutShort));
+  // What the task changed, which git is asked for: once a turn begins and once it ends, and not with every change elsewhere.
+  const branch = task.worktree?.branch;
   useEffect(() => {
-    if (conversation.latest || !task.worktree) onState(state);
-  }, [conversation.latest, task.worktree, onState, state]);
-  useEffect(() => {
-    if (!task.worktree) {
+    if (!branch) {
       setStatus(null);
       return;
     }
@@ -221,7 +228,7 @@ function TaskDetail(props: {
       if (current) setStatus(result);
     }).catch(() => { if (current) setStatus(null); });
     return () => { current = false; };
-  }, [conversation.runs.length, running, task.id, task.worktree]);
+  }, [conversation.runs.length, running, task.id, branch]);
 
   const activity = useFollow<HTMLDivElement>(`${task.id}:${String(log)}`);
   const runIds = new Set(conversation.runs.map((run) => run.id));
@@ -234,7 +241,8 @@ function TaskDetail(props: {
 
   async function finish(how: "merge" | "discard") {
     const question = how === "merge" ? t("Merge {branch} into {base}?", { branch: task.worktree?.branch ?? "", base: task.worktree?.base ?? "" }) : t("Discard this task's worktree and everything in it?");
-    if (!(await askToConfirm(question))) return;
+    const rest = props.checking && !running ? `\n\n${t("What it did is still being checked. If the check fails, the task does not go on to mend it.")}` : goesOn ? `\n\n${t("This task still waits for runs it started. They go on, but the task does not.")}` : "";
+    if (!(await askToConfirm(question + rest))) return;
     try {
       await desktop.catalog.finishWorktree(task.id, how);
       await onChanged();
@@ -286,6 +294,8 @@ function TaskDetail(props: {
           {task.worktree ? null : <Badge tone="good">{t("Worktree closed")}</Badge>}
           {state === "decision" ? <Badge tone="wait">{t("Needs your decision")}</Badge> : null}
           {state === "running" ? <Badge tone="info">{t("Running")}</Badge> : null}
+          {state === "waiting" ? <Badge tone="info">{TASK_STATE_LABELS.waiting}</Badge> : null}
+          {state === "unfinished" ? <Badge tone="wait">{TASK_STATE_LABELS.unfinished}</Badge> : null}
           {conversation.latest && state === "review" ? <Badge tone="accent">{t("Ready for review")}</Badge> : null}
           {/* The overview says it too. It takes only what the task's own name leaves. */}
           {task.worktree && !overview ? <code className={classes(MUTED, "min-w-0 flex-1 truncate @max-[560px]:hidden")} title={task.worktree.branch}>{task.worktree.branch}</code> : null}
@@ -348,7 +358,7 @@ function TaskDetail(props: {
           <div className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto" ref={activity} role="log" aria-label={t("What this task did")}>
             <div className={classes(TURNS, "px-4 pt-4 pb-6")}>
               {(log ? conversation.runs : conversation.runs.slice(-1)).map((run) => (
-                <Turn key={run.id} run={run} projectId={projectId} onComment={(text) => void conversation.send(text, "agent")} />
+                <Turn key={run.id} run={run} projectId={projectId} onComment={(text) => void conversation.send(text, "agent")} onGoOn={run === conversation.latest && task.worktree && !conversation.busy ? () => void conversation.send(GO_ON, "agent") : undefined} />
               ))}
             </div>
           </div>
@@ -396,6 +406,12 @@ function TaskDetail(props: {
                   {run.status === "waiting_approval" ? null : <> · <code>{run.id.slice(-8)}</code></>}
                 </Happened>
               ))}
+              {props.checking && !running ? <Happened dot="bg-info">{t("What it did is being checked. It mends what the check finds.")}</Happened> : null}
+              {goesOn ? (
+                <Happened dot="bg-info">
+                  {goesOn.runs ? t("Waits for runs it started: {count}. It goes on when they end.", { count: goesOn.runs }) : t("Waits for its queue: {names}. It goes on when that ends.", { names: goesOn.batches.join(", ") })}
+                </Happened>
+              ) : null}
               {own.map((event, index) => (
                 <Happened key={`${event.at}-${index}`} dot={event.kind === "refused" ? "bg-wait" : undefined}>
                   {event.kind === "refused" ? t("Refused: {reason}", { reason: event.reason }) : event.kind === "integrity_changed" ? t("Changed outside its tools: {paths}", { paths: event.paths.join(", ") }) : t("Changed {path} with your approval", { path: event.path })}

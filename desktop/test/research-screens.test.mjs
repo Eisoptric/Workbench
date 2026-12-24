@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { browserHost, removalQuestion } from "../src/domain/model.ts";
-import { bytesText, changedSince, changeRereadsList, comparisonFactors, devicesText, durationText, earlierSweeps, heldFixed, kitState, labelsOf, lastActive, mechanismOf, packagesShown, readSamplePages, restoredByLayer, reviewProgress, runnableVersion, runOfExperiment, scoreSources, tabAfterClosing, scorerSaysWrong, sweepMeasure, throughput } from "../src/domain/research.ts";
+import { bytesText, changedSince, changeRereadsList, comparisonFactors, devicesText, durationText, earlierSweeps, heldFixed, kitState, labelsOf, lastActive, mechanismOf, packagesShown, readSamplePages, restoredByLayer, reviewProgress, earlierWordings, outputView, rewordedAfterRun, runnableVersion, runOfExperiment, scoreSources, tabAfterClosing, scorerSaysWrong, sweepMeasure, throughput } from "../src/domain/research.ts";
 
 test("removing a connection says who uses it and what becomes of them", () => {
   assert.equal(removalQuestion("A", [], "model", "B"), "Remove A?");
@@ -154,6 +154,12 @@ test("a run here starts from the newest version frozen here, and an experiment b
   assert.equal(runnableVersion([version("v1"), version("v2", { imported: true })]).id, "v1", "nor one that came from elsewhere");
   assert.equal(runnableVersion([version("v1"), version("v2"), version("v3", { seedOf: "v1" })]).id, "v2", "nor one made for a seed of an older version");
   assert.equal(runnableVersion([]), undefined);
+  const hypothesis = { id: "h", title: "C", earlier: [{ revision: 1, until: "2026-12-02", title: "A", verdict: "undecided" }, { revision: 2, until: "2026-12-04", title: "B" }, { revision: 3, until: "2026-12-05", title: "B", verdict: "supported" }, { revision: 4, until: "2026-12-06", title: "C" }] };
+  assert.deepEqual(earlierWordings(hypothesis).map((state) => state.revision), [3, 1], "a verdict alone is no other wording");
+  assert.deepEqual(earlierWordings({ text: "never changed" }), []);
+  const tested = (at) => rewordedAfterRun(hypothesis, [{ id: "e", hypothesisId: "h" }, { id: "other" }], [{ experimentId: "e", createdAt: at }, { experimentId: "other", createdAt: "2026-12-01" }]);
+  assert.deepEqual([tested("2026-12-03"), tested("2026-12-07")], [true, false]);
+  assert.deepEqual(["a/loss.PNG", "paper.pdf", "scores.csv", "rows.jsonl", "notes.md", "results.json", "Makefile", ".env"].map(outputView), ["picture", "paper", "table", "table", "markdown", "text", "text", "text"]);
   const run = { id: "r", experimentId: "e1" };
   assert.equal(runOfExperiment(run, "e1"), run);
   assert.equal(runOfExperiment(run, "e2"), null, "another experiment's run is not this one's");

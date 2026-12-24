@@ -175,6 +175,12 @@ export function uxShortcut(e: { key: string; altKey: boolean; metaKey: boolean; 
   );
 }
 
+/** The finished runs whose files are among a version's inputs, each once. */
+export function runsRead(inputs: unknown): string[] {
+  const read = Array.isArray(inputs) ? inputs.filter((input) => input?.role === "run") : [];
+  return [...new Set(read.map((input) => /\/runs\/(run_\w+)\//.exec(String(input.path))?.[1] ?? "").filter(Boolean))];
+}
+
 /** Run evidence has used both a list of frozen inputs and older grouped declarations. */
 export function inputCounts(value: unknown) {
   const roles = ["code", "data", "scorer", "environment"] as const;

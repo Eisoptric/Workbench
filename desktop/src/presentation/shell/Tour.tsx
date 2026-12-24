@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { desktop } from "../../application/desktop.js";
+import { openExampleStudy } from "../../application/example-study.js";
 import { t } from "../../domain/i18n.js";
 import type { Model, Project } from "../../domain/model.js";
 import { homeShortened } from "../ProjectAccess.js";
@@ -136,6 +137,12 @@ export function Tour(props: {
               <span>{props.models.length ? (props.models.length === 1 ? t("1 model connected for the assistant") : t("{count} models connected for the assistant", { count: props.models.length })) : <span className="text-xs text-muted-foreground">{t("No model yet; code and experiments work without one")}</span>}</span>
               <Button variant="outline" onClick={props.onOpenSettings}>
                 {props.models.length ? t("Settings") : t("Connect a model")}
+              </Button>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 py-1 *:first:min-w-0 *:first:flex-[1_1_140px]">
+              <span className="text-xs text-muted-foreground">{t("Or look around in a finished study first.")}</span>
+              <Button variant="outline" disabled={busy} onClick={() => void props.onFinish().then(openExampleStudy)}>
+                {t("Example study")}
               </Button>
             </div>
             <Field label={t("Your first question")}>

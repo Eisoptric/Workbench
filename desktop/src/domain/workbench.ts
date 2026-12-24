@@ -344,6 +344,10 @@ export interface Notice {
   experimentId?: string;
   batchId?: string;
   samples?: number;
+  /** What a chat whose turn ended still waits for, and goes on with by itself. */
+  goesOn?: { runs: number; batches: string[] };
+  /** Why its last answer was cut off, when it was. */
+  cutShort?: string;
 }
 
 /** A batch's name as the interface shows it. The runtime names one by its experiment and version, and how many seeds it has. */
@@ -364,9 +368,24 @@ export function jobName(label: string, t: Words = english): string {
 export function noticeText(notice: Notice, t: Words = english): { title: string; body: string } {
   const body = notice.kind === "queue_ended" ? batchName(notice.title, t) : notice.title;
   if (notice.kind === "turn_waiting") return { title: t("A task needs your decision"), body };
+  if (notice.kind === "turn_ended" && notice.goesOn) return { title: t("Waiting for the runs it started"), body };
+  if (notice.kind === "turn_ended" && notice.cutShort && notice.status === "completed") return { title: t("A task stopped before it was finished"), body };
   if (notice.kind === "turn_ended") return { title: notice.status === "failed" ? t("A task failed") : t("A task finished"), body };
   if (notice.kind === "queue_ended") return { title: notice.status === "completed" ? t("The queue is done") : t("The queue ended before all of it completed"), body };
+  if (notice.status === "timed_out") return { title: t("An experiment run was stopped at its time limit"), body };
   return { title: notice.status === "completed" ? t("An experiment run completed") : t("An experiment run did not complete"), body };
+}
+
+/** What experiments came to while the app was closed, in a sentence or two. Nothing when none ended then. */
+export function missedText(notices: readonly Notice[], t: Words = english): string {
+  const ended = notices.filter((notice) => notice.kind === "run_ended" || notice.kind === "queue_ended");
+  if (!ended.length) return "";
+  const said = ended.slice(-3).map((notice) => {
+    const { title, body } = noticeText(notice, t);
+    return `${title}: ${body}`;
+  });
+  const more = ended.length - said.length;
+  return [t("While the app was closed or starting:"), ...said, ...(more ? [t("And {count} more, in Experiments.", { count: more })] : [])].join("\n");
 }
 
 /** The window's title, and what assistive technology reads as the page's name, given the screen's name as shown. */

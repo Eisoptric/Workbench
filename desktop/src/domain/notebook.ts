@@ -339,6 +339,8 @@ export interface KernelStatus {
   runningFrom?: number | null;
   queued: string[];
   seq: number;
+  /** The event each cell last began with in this kernel, by its key, and whether the assistant ran it. Only the first word about a kernel has it. */
+  ran?: Record<string, { from: number; by?: string }>;
 }
 
 /** What is not kept in the file about a run in progress: cells whose outputs go when their next output comes. */
@@ -375,22 +377,120 @@ export interface OpenNotebook {
   notebook: Notebook;
   /** The cells the assistant has run, with what that gave. The runtime saves it in the file, so it is no edit of the person's. */
   assisted: NotebookCell[];
-  /** The cells whose outputs from the assistant's runs the person has cleared since. */
-  cleared: string[];
+  /** The cells whose outputs the person cleared, or that they ran, after the assistant did. */
+  mine: string[];
   clears: PendingClears;
+  /** The cells that show other outputs than those of the run that goes on in them, which is not taken in until they begin again. */
+  deaf: ReadonlySet<string>;
+}
+
+/** A notebook's tab as it was left: what it held, as text and as it was open, and the kernel's events it had taken in, up to `next`. */
+export interface LeftNotebook {
+  kernel: string;
+  next: number;
+  text: string;
+  open: OpenNotebook;
 }
 
 /** Whose outputs of a cell are the newest, by the cell's key, where that is known. */
 export type NewestOutputs = ReadonlyMap<string, "mine" | "theirs">;
 
-/** What an open notebook knows of that, for a save that meets a newer file: the assistant ran a cell last, or the person cleared it. */
+/** What an open notebook knows of that, for a save that meets a newer file: the assistant ran a cell last, or the person ran or cleared it. */
 export function newestOutputs(open: OpenNotebook): NewestOutputs {
-  return new Map([...open.cleared.map((key) => [key, "mine"] as const), ...open.assisted.map((cell) => [cell.key, "theirs"] as const)]);
+  return new Map([...open.mine.map((key) => [key, "mine"] as const), ...open.assisted.map((cell) => [cell.key, "theirs"] as const)]);
 }
 
-/** The notebook without any output: its own, and what the assistant's runs show over them. */
-export function clearedNotebook<Open extends OpenNotebook>(open: Open): Open {
-  return { ...open, notebook: clearAllOutputs(open.notebook), assisted: [], cleared: [...new Set([...open.cleared, ...open.assisted.map((cell) => cell.key)])] };
+/**
+ * Whose outputs of each of these cells are the newest when the person comes back to a notebook whose file has changed: those of
+ * whoever ran it since its tab was left, or else what was known then. Of a cell that nobody ran here the file has the newer ones.
+ */
+export function newestSince(left: LeftNotebook | undefined, view: Pick<KernelStatus, "kernel" | "ran"> | null, keys: readonly string[]): NewestOutputs {
+  const known: NewestOutputs = left ? newestOutputs(left.open) : new Map();
+  return new Map(keys.map((key) => {
+    const run = view?.ran?.[key];
+    const by = run ? (run.by === "assistant" ? "theirs" : "mine") : "theirs";
+    const since = run !== undefined && !(left && left.kernel === view?.kernel && run.from < left.next);
+    return [key, since ? by : (known.get(key) ?? by)];
+  }));
+}
+
+/**
+ * A notebook that was read again, whose cells have no ids, with the keys that its cells went by before: a cell that has the
+ * same code goes on under its key wherever it stands now, and any other gets one that no cell had. Where cells have ids, those
+ * are their keys already.
+ */
+export function withKeysOf(before: Notebook, notebook: Notebook): Notebook {
+  const named = [before, notebook].every((read) => read.cells.every((cell) => isObject(cell.raw) && cell.raw.id === cell.key));
+  if (named) return notebook;
+  const left = [...before.cells];
+  let nextKey = Math.max(before.nextKey, notebook.nextKey);
+  const known = notebook.cells.map((cell) => {
+    if (isObject(cell.raw) && cell.raw.id === cell.key) return cell;
+    const at = left.findIndex((item) => item.kind === cell.kind && item.source === cell.source && !(isObject(item.raw) && item.raw.id === item.key));
+    return at < 0 ? null : { ...cell, key: (left.splice(at, 1)[0] as NotebookCell).key };
+  });
+  const taken = new Set([...before.cells, ...notebook.cells].map((cell) => cell.key));
+  const cells = known.map((cell, index) => {
+    if (cell) return cell;
+    do nextKey += 1; while (taken.has(`cell-${nextKey}`));
+    return { ...(notebook.cells[index] as NotebookCell), key: `cell-${nextKey}` };
+  });
+  return { ...notebook, cells, nextKey };
+}
+
+/** Whether two cells show the same outputs. */
+function sameOutputs(one: NotebookCell, other: NotebookCell): boolean {
+  return one.executionCount === other.executionCount && JSON.stringify(one.outputs) === JSON.stringify(other.outputs);
+}
+
+/** Whether a cell shows the same outputs in two readings of a notebook. */
+export function sameCellOutputs(before: Notebook | undefined, now: Notebook, key: string): boolean {
+  const [one, other] = [before, now].map((notebook) => notebook?.cells.find((cell) => cell.key === key));
+  return Boolean(one && other && sameOutputs(one, other));
+}
+
+/**
+ * A notebook opened again after its tab was left. When it is the very text that was left, everything goes on from there. When
+ * the file was changed meanwhile, the assistant's runs go on in the cells that still have their code, and a cell that now
+ * shows other outputs takes in nothing of the run it had before.
+ */
+export function comeBack(notebook: Notebook, text: string, left: LeftNotebook | undefined): OpenNotebook {
+  if (!left) return { notebook, assisted: [], mine: [], clears: new Set(), deaf: new Set() };
+  if (left.text === text) return left.open;
+  notebook = withKeysOf(left.open.notebook, notebook);
+  const of = (from: readonly NotebookCell[], key: string) => from.find((cell) => cell.key === key);
+  const deaf = notebook.cells.filter((cell) => {
+    const before = of(left.open.notebook.cells, cell.key);
+    return !before || !sameOutputs(before, cell);
+  });
+  return {
+    notebook,
+    assisted: left.open.assisted.filter((cell) => of(notebook.cells, cell.key)?.source === cell.source),
+    mine: left.open.mine,
+    clears: left.open.clears,
+    deaf: new Set(deaf.map((cell) => cell.key)),
+  };
+}
+
+/**
+ * Where to follow the kernel from after that, and which cells alone are to be heard up to `until`, where the tab was left: those
+ * that show other outputs than the person's last run of them, which is heard again from its beginning.
+ */
+export function followFrom(view: KernelStatus, left: LeftNotebook | undefined, open: OpenNotebook): { from: number; until: number; only: ReadonlySet<string> } {
+  const start = view.runningFrom ?? view.seq;
+  if (!left || left.kernel !== view.kernel) return { from: start, until: start, only: new Set() };
+  const again = [...open.deaf].filter((key) => {
+    const run = view.ran?.[key];
+    return run && run.by !== "assistant" && run.from < left.next;
+  });
+  return { from: Math.min(left.next, ...again.map((key) => view.ran?.[key]?.from ?? left.next)), until: left.next, only: new Set(again) };
+}
+
+/** The notebook without any output: its own, and what the assistant's runs show over them. One of those that is still going shows what it gives from now on. */
+export function clearedNotebook<Open extends OpenNotebook>(open: Open, running: string | null = null): Open {
+  const goes = open.assisted.filter((cell) => cell.key === running).map((cell) => setOutputs(cell, [], null));
+  const over = open.assisted.filter((cell) => cell.key !== running).map((cell) => cell.key);
+  return { ...open, notebook: clearAllOutputs(open.notebook), assisted: goes, mine: [...new Set([...open.mine, ...over])] };
 }
 
 /**
@@ -411,12 +511,17 @@ export function readAt(before: { notebook: Notebook; read: Record<string, number
 export function hearKernelEvent(open: OpenNotebook, event: KernelEvent): OpenNotebook {
   if (!("cell" in event)) return open;
   const begins = event.type === "started";
+  if (open.deaf.has(event.cell) && event.by !== "assistant") {
+    if (!begins) return open;
+    open = { ...open, deaf: new Set([...open.deaf].filter((key) => key !== event.cell)) };
+  }
   const others = begins ? open.assisted.filter((cell) => cell.key !== event.cell) : open.assisted;
-  const cleared = begins ? open.cleared.filter((key) => key !== event.cell) : open.cleared;
-  if (event.by !== "assistant") return { ...applyKernelEvent(open.notebook, open.clears, event), assisted: others, cleared };
+  const before = begins ? open.mine.filter((key) => key !== event.cell) : open.mine;
+  const mine = begins && event.by !== "assistant" ? [...before, event.cell] : before;
+  if (event.by !== "assistant") return { ...applyKernelEvent(open.notebook, open.clears, event), assisted: others, mine, deaf: open.deaf };
   const ran = begins ? open.notebook.cells.filter((cell) => cell.key === event.cell && cell.source === event.code) : [];
   const next = applyKernelEvent({ ...open.notebook, cells: [...others, ...ran] }, open.clears, event);
-  return { notebook: open.notebook, assisted: next.notebook.cells, cleared, clears: next.clears };
+  return { notebook: open.notebook, assisted: next.notebook.cells, mine, clears: next.clears, deaf: open.deaf };
 }
 
 /** A cell as it is shown: with what the assistant's run of the very code it has gave, when there was one. */
@@ -443,7 +548,8 @@ function together(own: NotebookCell, other: NotebookCell, newest: "mine" | "thei
  * side left alone is taken from the other. Where both changed a cell, a new source goes before new outputs, and of two
  * outputs those that `newest` says are the newer, or else the person's. A cell that one side deleted stays deleted when the
  * other did no more than run it. Null when both gave a cell a new source, or the file has one for a cell the person deleted,
- * which the person has to choose between, and when the cells have no ids to know them by and some came or went.
+ * which the person has to choose between. Cells without ids are known by where they stand, and one that was moved, or put in
+ * another's place, is not the one the file has there: null too, when the file changed that one or some came or went.
  */
 export function mergeNotebooks(base: string, mine: string, theirs: string, newest: NewestOutputs = new Map()): string | null {
   const readings = [base, mine, theirs].map(parseNotebook);
@@ -457,6 +563,7 @@ export function mergeNotebooks(base: string, mine: string, theirs: string, newes
   const merged = new Map<string, NotebookCell>();
   for (const key of new Set(keys.flat())) {
     const [was, own, other] = all.map((notebook) => notebook.cells.find((cell) => cell.key === key));
+    if (!named && other?.text !== was?.text && own?.source !== was?.source && own?.source !== other?.source) return null;
     let kept: NotebookCell | undefined;
     if (other?.text === was?.text) kept = own;
     // Outputs that the person cleared are a change of theirs, though the cell is as it was before the assistant ran it.

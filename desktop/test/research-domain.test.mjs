@@ -11,7 +11,7 @@ test("project-wide analysis outputs remain reachable when a run or inspection se
   assert.deepEqual(artifactsInContext(items, "r", undefined, true).map((item) => item.id), ["project", "run", "session", "other"]);
   assert.deepEqual(artifactsInContext(items).map((item) => item.id), ["project", "run", "session", "other"]);
 });
-import { ablationStanding, ablationText, canResume, comparisonText, controlCeiling, everyComparison, sampleErrorText, featurePeaks, featuresText, isRunActive, lineageOrder, lineageRows, promptPatchText, readingDifference, reconstructionIsPoor, runHasResults, sampleIdParts, scoreText, signedText, strongestPatch, metricsRun, plotPoints, sampleModel } from "../src/domain/research.ts";
+import { ablationStanding, ablationText, canResume, comparisonText, controlCeiling, everyComparison, sampleErrorText, featurePeaks, featuresText, isRunActive, isSilent, lineageOrder, lineageRows, promptPatchText, readingDifference, reconstructionIsPoor, runHasResults, sampleIdParts, scoreText, signedText, strongestPatch, metricsRun, plotPoints, sampleModel } from "../src/domain/research.ts";
 
 const model = (id, parentId) => ({ id, parentId, source: id, floating: false, revision: 1, createdAt: "", updatedAt: "" });
 
@@ -134,6 +134,9 @@ test("two readings differ cell by cell, over the layers both have", () => {
 
 test("a paused run is still going, and only a local run that ended before its work was done can be resumed", () => {
   assert.equal(isRunActive("paused"), true);
+  assert.equal(isSilent({ remote: { host: "gpu" }, remoteConnection: "disconnected" }), true);
+  assert.equal(isSilent({ remote: { host: "gpu" }, remoteConnection: "connected" }), false);
+  assert.equal(isSilent({}), false);
   assert.equal(runHasResults("paused"), false);
   const run = (status, fields = {}) => ({ status, ...fields });
   assert.deepEqual(["stopped", "interrupted", "failed"].map((status) => canResume(run(status))), [true, true, true]);

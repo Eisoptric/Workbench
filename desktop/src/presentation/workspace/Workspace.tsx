@@ -29,7 +29,7 @@ import { ChevronMark, CloseMark, OpenMark, PencilMark, PlayMark, PlusMark } from
 import { messageOf } from "../ui/Parts.js";
 import { useResearchLists } from "../ui/useRecords.js";
 import { Split } from "../ui/Split.js";
-import { closeNotebook, NotebookEditor } from "./NotebookEditor.js";
+import { closeNotebook, newestOnReturn, NotebookEditor } from "./NotebookEditor.js";
 import { Resources } from "./Resources.js";
 import { DocumentView } from "./DocumentView.js";
 import { SourceEditor } from "./SourceEditor.js";
@@ -95,6 +95,16 @@ export interface WorkspaceFocus {
   sample: SampleItem | null;
 }
 
+/** A file's text that is not saved, with the revision it began from. */
+type Unsaved = Map<string, { content: string; revision: string | null }>;
+/** Each project's unsaved texts, and its open notebooks as they were last read or saved, which hold while another project is open. */
+const buffers = new Map<string, { unsaved: Unsaved; bases: Map<string, { content: string; revision: string }> }>();
+function buffersOf(project: string) {
+  const held = buffers.get(project) ?? { unsaved: new Map(), bases: new Map() };
+  buffers.set(project, held);
+  return held;
+}
+
 /** Whether a notebook is larger than the app opens. */
 const tooLarge = (text: string) => new TextEncoder().encode(text).length > NOTEBOOK_SIZE_LIMIT;
 const TOO_LARGE = t("This notebook is over 8 MB with its outputs, so it would not open again. Clear its outputs, then save.");
@@ -138,6 +148,9 @@ export function Workspace(props: ScreenProps & { onFocus: (focus: WorkspaceFocus
     return () => {
       mounted.current = false;
       opening.current++;
+      // Another project is opened: what is not saved here waits for the person to come back.
+      const { open: file, dirty: changed } = editing.current;
+      if (file && changed && !file.document && !file.readOnly) unsaved.current.set(file.path, { content: content.current, revision: file.revision });
       window.removeEventListener("pagehide", storage.flush);
       storage.flush();
     };
@@ -160,9 +173,9 @@ export function Workspace(props: ScreenProps & { onFocus: (focus: WorkspaceFocus
   // keeps it here until it is shown again, saved or closed.
   // An installed package's file is not kept between sessions: it opens again from its definition.
   const [tabs, setTabs] = useState<string[]>(() => (session.current.tabs ?? (session.current.file ? [session.current.file] : [])).filter((path) => !isLibraryPath(path)));
-  const unsaved = useRef(new Map<string, { content: string; revision: string | null }>());
+  const unsaved = useRef(buffersOf(projectId).unsaved);
   /** Each open notebook as it was last read or saved, which its unsaved text began from. */
-  const bases = useRef(new Map<string, { content: string; revision: string }>());
+  const bases = useRef(buffersOf(projectId).bases);
   /** Whose outputs of each cell are the newest in the notebook that is open. */
   const newest = useRef<NewestOutputs>(new Map());
   const editing = useRef<{ open: OpenFile | null; dirty: boolean }>({ open: null, dirty: false });
@@ -345,10 +358,15 @@ export function Workspace(props: ScreenProps & { onFocus: (focus: WorkspaceFocus
         unsaved.current.delete(path);
         let buffer = restoreBuffer(view, kept);
         // The assistant may have run or changed a notebook while its tab was left, which asks nothing of the person as long as
-        // both fit together. It did so after them, so its outputs are the newer ones.
+        // both fit together.
         const from = bases.current.get(path);
         if (buffer.conflict && isNotebookPath(path) && from?.revision === buffer.revision) {
-          const merged = mergeNotebooks(from.content, buffer.initial, view.content, new Map(notebookCellKeys(view.content).map((key) => [key, "theirs"])));
+          const newer = await newestOnReturn(projectId, path, notebookCellKeys(view.content));
+          if (request !== opening.current) {
+            if (kept) unsaved.current.set(path, kept);
+            return;
+          }
+          const merged = mergeNotebooks(from.content, buffer.initial, view.content, newer);
           if (merged !== null) buffer = { initial: merged, dirty: merged !== view.content, revision: view.revision, conflict: false };
         }
         switchTab({ path, initial: buffer.initial, revision: buffer.revision, generation }, buffer.dirty);
@@ -608,7 +626,12 @@ export function Workspace(props: ScreenProps & { onFocus: (focus: WorkspaceFocus
         if (!mounted.current || editing.current.open !== open) return false;
         const saved = await service.writeSource(projectId, open.path, writing, revision);
         if (isNotebookPath(open.path)) bases.current.set(open.path, { content: writing, revision: saved.revision });
-        if (!mounted.current) return false;
+        if (!mounted.current) {
+          const kept = unsaved.current.get(open.path);
+          if (kept?.content === writing) unsaved.current.delete(open.path);
+          else if (kept?.revision === open.revision) kept.revision = saved.revision;
+          return false;
+        }
         languageServices.current?.saved(open.path, writing);
         if (editing.current.open !== open) {
           const kept = unsaved.current.get(open.path);
@@ -651,6 +674,12 @@ export function Workspace(props: ScreenProps & { onFocus: (focus: WorkspaceFocus
 
   const handleEdit = useCallback(
     (next: string) => {
+      const shown = editing.current.open;
+      if (shown?.path !== open?.path) {
+        // A cell printed while the person went to another file: this is still the notebook's text.
+        if (shown && open) unsaved.current.set(open.path, { content: next, revision: unsaved.current.get(open.path)?.revision ?? open.revision });
+        return;
+      }
       editing.current.dirty = true;
       content.current = next;
       setDirty(true);

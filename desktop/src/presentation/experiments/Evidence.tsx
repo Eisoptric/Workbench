@@ -3,7 +3,7 @@ import { desktop } from "../../application/desktop.js";
 import { whenFull, whenTime } from "../../application/when.js";
 import { t } from "../../domain/i18n.js";
 import { bytesText, durationText, packagesShown, type RunEvidence, type RunPython, type RunSandbox, type Uncontrolled } from "../../domain/research.js";
-import { inputCounts } from "../../domain/study-scope.js";
+import { inputCounts, runsRead } from "../../domain/study-scope.js";
 import { Badge } from "../ui/base/Badge.js";
 import { classes } from "../ui/base/classes.js";
 import { messageOf } from "../ui/Parts.js";
@@ -160,6 +160,8 @@ function PythonFacts(props: { python: RunPython }) {
 function inputsText(inputs: unknown): string {
   const roles = [t("code"), t("data"), t("scorer"), t("environment")];
   const named = inputCounts(inputs).flatMap((count, index) => (count ? [`${count} ${roles[index]}`] : []));
+  const runs = runsRead(inputs).length;
+  if (runs) named.push(runs === 1 ? t("1 finished run") : t("{count} finished runs", { count: runs }));
   return named.length ? named.join(", ") : t("none declared");
 }
 
@@ -257,7 +259,11 @@ export function Evidence(props: { projectId: string; runId: string }) {
                   {environment.withheld ? <> · {t("{count} others withheld", { count: environment.withheld })}</> : null}
                 </Fact>
               ) : null}
-              {snapshot.inputs.map((input) => (
+              {/* The files of a run that it read are said together: there may be hundreds. */}
+              {runsRead(snapshot.inputs).map((run) => (
+                <Fact key={run}>{t("Read run {run}: {count} files", { run, count: snapshot.inputs.filter((input) => input.role === "run" && input.path.includes(`/${run}/`)).length })}</Fact>
+              ))}
+              {snapshot.inputs.filter((input) => input.role !== "run").map((input) => (
                 <Fact key={input.path}>
                   <code>{input.path}</code> · {howText(input.how)} · <code title={input.sha256}>{input.sha256.slice(0, 12)}</code>
                 </Fact>

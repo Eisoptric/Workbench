@@ -49,6 +49,7 @@ import { Replay } from "./Replay.js";
 import { ResearchMap } from "./Cycle.js";
 import { Lab, PeerReview } from "./Review.js";
 import { Compute } from "./Compute.js";
+import { pageOf } from "./exportPage.js";
 import { Trials, Monitor, runChoices } from "./Trials.js";
 
 const service = desktop.research;
@@ -715,6 +716,23 @@ function Deliverables(props: StudioProps) {
                 }
               >
                 {t("Export Markdown")}
+              </Button>
+              <Button
+                variant="outline"
+                disabled={busy || !body.trim()}
+                title={t("One file for somebody without the app: the report, its figures and the runs behind it. It opens in any browser.")}
+                onClick={() =>
+                  void act(async () => {
+                    const page = await pageOf(project.id, report, body, records, cited);
+                    const link = document.createElement("a");
+                    link.href = URL.createObjectURL(new Blob([page], { type: "text/html" }));
+                    link.download = `${report.title.replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-|-$/g, "").slice(0, 60) || "report"}.html`;
+                    link.click();
+                    setTimeout(() => URL.revokeObjectURL(link.href), 30_000);
+                  })
+                }
+              >
+                {t("Export page")}
               </Button>
               <Button
                 variant="outline"

@@ -9,6 +9,8 @@ import {
   changedSince,
   FINDING_LABELS,
   lastActive,
+  isResult,
+  rewordedAfterRun,
   runHasResults,
   runStatusLabel,
   type Hypothesis,
@@ -28,6 +30,7 @@ import { classes } from "../ui/base/classes.js";
 import { useRecords } from "../ui/useRecords.js";
 import { FirstStudy } from "./FirstStudy.js";
 import { Overview } from "./Overview.js";
+import { Earlier } from "../Earlier.js";
 import { Heading, Row } from "./Row.js";
 
 const service = desktop.research;
@@ -51,7 +54,7 @@ export function Home(props: ScreenProps) {
   const visited = session.visitedAt ?? null;
   const { scope, ready, choose, lists, refresh: reload, inspect, navigate } = useStudy();
   const { value: records, refresh, failed } = useRecords(() => homeRecords(service, projectId, scope), props.notify);
-  const reviewRun = scope.runs.filter((r) => runHasResults(r.status)).at(-1);
+  const reviewRun = scope.runs.filter((r) => isResult(r) && runHasResults(r.status)).at(-1);
   useEffect(() => {
     if (ready) void refresh();
   }, [ready, refresh, reviewRun?.id, scope.questionId]);
@@ -99,7 +102,7 @@ export function Home(props: ScreenProps) {
         )}
       </div>
     );
-  const lastWithResults = scope.runs.filter((r) => runHasResults(r.status)).at(-1);
+  const lastWithResults = scope.runs.filter((r) => isResult(r) && runHasResults(r.status)).at(-1);
   const value = {
     ...records,
     ...scope,
@@ -228,6 +231,7 @@ export function Home(props: ScreenProps) {
                   {item.verdict !== "undecided" && byAssistant(item) ? (
                     <Badge tone="violet">{t("Assistant suggestion · not signed off")}</Badge>
                   ) : null}
+                  <Earlier record={item} warning={rewordedAfterRun(item, value.experiments, value.runs) ? t("after a run tested it") : undefined} />
                 </span>
                 <Choice
                   ariaLabel={`${t("Verdict")} · ${item.title}`}
@@ -282,6 +286,7 @@ export function Home(props: ScreenProps) {
                     </button>
                   ))}
                 </div>
+                <Earlier record={item} />
               </div>
             ))
         ) : (

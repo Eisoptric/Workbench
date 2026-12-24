@@ -10,17 +10,28 @@ export const ASSISTANT_NAME = "Research assistant";
 /** The built-in tools the assistant works with a project's research through. */
 export const RESEARCH_TOOLS = "research";
 
-/** Where a task stands: waiting on the person, working, done and waiting for review, or closed. */
-export type TaskState = "decision" | "running" | "review" | "finished";
+/** Where a task stands: waiting on the person, working, waiting for runs it started, stopped in the middle of its work, done and waiting for review, or closed. */
+export type TaskState = "decision" | "running" | "waiting" | "unfinished" | "review" | "finished";
 
-export function taskState(hasWorktree: boolean, latestStatus: string | undefined, busy: boolean): TaskState {
+/** `goesOn` is whether it goes on by itself once runs it started have ended. */
+export function taskState(hasWorktree: boolean, latestStatus: string | undefined, busy: boolean, goesOn = false, cutShort = false): TaskState {
   if (!hasWorktree) return "finished";
   if (latestStatus === "waiting_approval") return "decision";
   if (busy) return "running";
-  return "review";
+  if (goesOn) return "waiting";
+  return cutShort ? "unfinished" : "review";
 }
 
-export const TASK_STATE_LABELS: Record<TaskState, string> = { decision: t("Needs a decision"), running: t("Running"), review: t("Ready for review"), finished: t("Finished") };
+/** How an open task stands, as the runtime lists it: its last turn's status, how much of it waits for the person, and what it goes on with by itself. */
+export type TaskStanding = { task: string; status: string; waitingFor: number; goesOn?: { runs: number; batches: string[] }; /** What its last turn did is being checked, and it mends what the check finds. */ checking?: boolean; /** Its last answer was cut off there. */ cutShort?: string };
+
+/** The state an open task's standing amounts to. One that is not known yet, or has had no turn, is only open. */
+export function standingState(standing: TaskStanding | undefined): TaskState | "open" {
+  if (!standing?.status) return "open";
+  return taskState(true, standing.waitingFor ? "waiting_approval" : standing.status, standing.checking || ["running", "queued"].includes(standing.status), Boolean(standing.goesOn), Boolean(standing.cutShort));
+}
+
+export const TASK_STATE_LABELS: Record<TaskState, string> = { decision: t("Needs a decision"), running: t("Running"), waiting: t("Waiting for its runs"), unfinished: t("Stopped before it was finished"), review: t("Ready for review"), finished: t("Finished") };
 
 /** Requests that keep a person writing the code themselves. */
 export const MANUAL_REQUESTS: { label: string; prompt: string }[] = [

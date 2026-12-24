@@ -3,7 +3,7 @@ import { t } from "../../domain/i18n.js";
 import { desktop } from "../../application/desktop.js";
 import { useStudy } from "../shell/StudyContext.js";
 import { runHealth } from "../../domain/study-scope.js";
-import { scoreCell, scoreNumber, runStatusLabel, type SampleLine } from "../../domain/research.js";
+import { isResult, scoreCell, scoreNumber, runStatusLabel, type SampleLine } from "../../domain/research.js";
 import { Heading } from "./Row.js";
 import { askAssistant } from "../../application/assistant-requests.js";
 
@@ -12,7 +12,7 @@ export function Overview({ project }: { project: string }) {
   const { scope, inspect, current, navigate } = useStudy();
   const [focused, set] = useState("");
   const run =
-    scope.runs.find((r) => r.id === focused) ?? scope.runs.filter((r) => r.status === "completed" && r.sealIntact !== false).at(-1);
+    scope.runs.find((r) => r.id === focused) ?? scope.runs.filter((r) => isResult(r) && r.status === "completed" && r.sealIntact !== false).at(-1);
   const [data, load] = useState<{ id: string; rows: SampleLine[] }>();
   useEffect(() => {
     let live = true;
@@ -50,6 +50,7 @@ export function Overview({ project }: { project: string }) {
         <Heading action={<button type="button" className="scope-link" onClick={() => navigate("Experiments")}>{t("Compare runs")}</button>}>{t("Recent experiments")}</Heading>
         <div className="run-strip">
           {scope.runs
+            .filter(isResult)
             .slice(-6)
             .reverse()
             .map((r) => {

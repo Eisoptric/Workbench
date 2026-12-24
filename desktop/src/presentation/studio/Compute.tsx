@@ -230,7 +230,7 @@ export function Compute(props: StudioProps) {
             <Choice
               className="flex-[1_1_280px]"
               label={t("Frozen version")}
-              options={versions.map((v) => ({ value: v.id, label: versionTitle(props.records, v.id), hint: v.id + " · " + v.command }))}
+              options={[...versions].reverse().map((v) => ({ value: v.id, label: versionTitle(props.records, v.id), hint: [v.seedOf && v.seeds?.length ? t("Seed {seed}", { seed: v.seeds.join(", ") }) : "", v.id, v.command].filter(Boolean).join(" · ") }))}
               value={version?.id ?? ""}
               onChange={select}
             />
@@ -360,11 +360,12 @@ export function Compute(props: StudioProps) {
                 const queue = queueOf(n.body);
                 const ended = queue?.jobs?.map((job) => job.status) ?? queue?.runs.map(([, status]) => status) ?? [];
                 const done = ended.filter((status) => status === "completed").length;
+                const failed = ended.filter((status) => status === "failed").length;
                 return (
                   <details key={n.id}>
                     <summary title={n.subject}>
                       {versionTitle(props.records, n.subject)}{" "}
-                      <small title={whenFull(n.at)}>{[ended.length ? t("{done} of {count} done", { done, count: ended.length }) : "", when(n.at)].filter(Boolean).join(" · ")}</small>
+                      <small title={whenFull(n.at)}>{[ended.length ? t("{done} of {count} done", { done, count: ended.length }) : "", failed ? t("{count} failed", { count: failed }) : "", when(n.at)].filter(Boolean).join(" · ")}</small>
                     </summary>
                     {queue ? (
                       <>

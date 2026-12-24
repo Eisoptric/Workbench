@@ -1,6 +1,6 @@
 import katex from "katex";
 import "katex/dist/katex.min.css";
-import { useState, type ReactNode } from "react";
+import { createContext, useContext, useState, type ReactNode } from "react";
 import { t } from "../domain/i18n.js";
 import { parseMarkdown, type Block, type Inline } from "../domain/markdown.js";
 import { Button } from "./ui/base/Button.js";
@@ -8,6 +8,9 @@ import { classes } from "./ui/base/classes.js";
 
 const CODE = "rounded-[4px] bg-foreground/7 box-decoration-clone px-1 py-px text-xs";
 const HEADING = ["text-base font-semibold", "text-base font-semibold", "text-sm font-semibold", "text-sm font-semibold", "text-sm font-semibold", "text-sm font-semibold"];
+
+/** Set around text whose formulas are to stand as MathML, which a page shows without KaTeX's own styles and fonts. */
+export const MathAsMarkup = createContext(false);
 
 /** A reply as the assistant wrote it: Markdown drawn as headings, lists, tables and quotes, with fenced code as copyable snippets. */
 export function FormattedOutput(props: { text: string }) {
@@ -109,7 +112,8 @@ function inlines(items: Inline[]): ReactNode[] {
  * trusted (`trust` stays off, so no links or images); a formula it cannot read is shown as written, in red.
  */
 function Formula(props: { text: string; display?: boolean }) {
-  const html = katex.renderToString(props.text, { displayMode: props.display ?? false, throwOnError: false, output: "html", strict: "ignore" });
+  const output = useContext(MathAsMarkup) ? "mathml" : "html";
+  const html = katex.renderToString(props.text, { displayMode: props.display ?? false, throwOnError: false, output, strict: "ignore" });
   // eslint-disable-next-line react/no-danger
   return <span className={props.display ? "block overflow-x-auto py-1" : undefined} dangerouslySetInnerHTML={{ __html: html }} />;
 }

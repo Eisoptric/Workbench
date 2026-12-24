@@ -39,7 +39,9 @@ export interface CheckedText {
   figures: CheckedFigure[];
   /** How many figures past the most that are looked for were left out. */
   more: number;
-  /** What was not read, where a figure may still be: runs it names, files of theirs, comparisons of them, and other runs. */
+  /** Decimals and percentages that were not looked for, as they read as settings, versions, limits or amounts. */
+  passed?: string[];
+  /** What was not read, where a figure may still be: runs of which only the sums were, files, comparisons, and other runs. */
   unread: { runs: number; files: number; comparisons: number; others: number };
 }
 
@@ -132,10 +134,21 @@ export function problemOfRun(problem: CheckedText["problems"][number]["problem"]
 /** What was not read, in words, or nothing when all of it was. */
 export function unreadText({ unread }: CheckedText): string {
   const parts = [
-    unread.runs ? t("{count} of the runs it names, read by their sums alone", { count: unread.runs }) : "",
+    unread.runs ? t("{count} runs, of which only the sums were read", { count: unread.runs }) : "",
     unread.files ? t("{count} files its runs wrote", { count: unread.files }) : "",
     unread.comparisons ? t("{count} comparisons of its runs", { count: unread.comparisons }) : "",
     unread.others ? t("{count} other runs", { count: unread.others }) : "",
   ].filter(Boolean);
   return parts.length ? t("Not looked through, so a figure may still be there: {parts}.", { parts: parts.join(t("; ")) }) : "";
+}
+
+/** How many of the numbers that were passed over are named. */
+const PASSED_NAMED = 8;
+
+/** What the check passed over, in words, or nothing when that is nothing: one of them may be a result all the same. */
+export function passedText({ passed = [] }: CheckedText): string {
+  if (!passed.length) return "";
+  const named = passed.slice(0, PASSED_NAMED).join(", ");
+  const list = passed.length > PASSED_NAMED ? t("{list} and {count} more", { list: named, count: passed.length - PASSED_NAMED }) : named;
+  return t("Not looked for, as they read as settings, versions, limits or amounts: {list}.", { list });
 }

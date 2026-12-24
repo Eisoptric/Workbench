@@ -1,4 +1,5 @@
 import { askAssistant } from "../../application/assistant-requests.js";
+import { openExampleStudy } from "../../application/example-study.js";
 import { comparePrompt, firstStudySteps, nextStep, offersComparison, type StepAction, type StudyProgress } from "../../domain/first-study.js";
 import { t } from "../../domain/i18n.js";
 import type { Screen } from "../../domain/workbench.js";
@@ -36,6 +37,14 @@ export function FirstStudy(props: { progress: StudyProgress; go: (screen: Screen
       <div className="flex gap-1" aria-hidden="true">
         {steps.map((step) => <span key={step.id} className={classes("h-1 flex-1 rounded-full", step.done ? "bg-good" : step.id === next.id ? "bg-(--line-strong)" : "bg-muted")} />)}
       </div>
+      {done === 0 ? (
+        <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2 border-b border-border pb-3">
+          <p className="min-w-0 flex-[1_1_320px] text-xs text-muted-foreground">{t("New here? The example study is a small finished one: runs you can open sample by sample, a figure and a report. It opens as a project of its own and changes nothing in this one.")}</p>
+          <Button size="small" variant="outline" onClick={openExampleStudy}>
+            {t("Open the example study")}
+          </Button>
+        </div>
+      ) : null}
       {offersComparison(props.progress) ? (
         // The quickest way to something worth reading: two evaluations already at hand, compared sample by sample. The
         // question, hypothesis and the rest can follow once there is a regression to explain.

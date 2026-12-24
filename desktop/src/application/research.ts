@@ -1,3 +1,4 @@
+import type { TaskStanding } from "../domain/assistant.js";
 import type { CheckedText } from "../domain/claims.js";
 import type { Citation, Entry } from "../domain/studio.js";
 import type { QueueRequest } from "./queue.js";
@@ -24,7 +25,7 @@ import type {
   Question,
   ResearchEvent,
   ResearchPolicy,
-  LabelAgreement, RunLabels,
+  LabelAgreement, RunFile, RunLabels,
   RunResources,
   RunSummary,
   ResearchSession,
@@ -315,6 +316,11 @@ export class ResearchService {
     return this.runtime.request(`${this.route(project)}/runs/${run}`);
   }
 
+  /** How the project's open tasks stand. */
+  tasks(project: string): Promise<{ items: TaskStanding[] }> {
+    return this.runtime.request(`${this.route(project)}/tasks`);
+  }
+
   runs(project: string): Promise<RecordList<ExperimentRun>> {
     return this.runtime.request(`${this.route(project)}/runs`);
   }
@@ -325,6 +331,26 @@ export class ResearchService {
 
   evidence(project: string, run: string): Promise<RunEvidence> {
     return this.runtime.request(`${this.route(project)}/runs/${run}/evidence`);
+  }
+
+  /** The files a run's program wrote. */
+  runFiles(project: string, run: string): Promise<{ files: RunFile[]; truncated: boolean }> {
+    return this.runtime.request(`${this.route(project)}/runs/${run}/output`);
+  }
+
+  /** One of them as text, up to 256 KiB. */
+  runFileText(project: string, run: string, path: string): Promise<{ text: string | null; size: number; truncated: boolean; binary: boolean }> {
+    return this.runtime.request(`${this.route(project)}/runs/${run}/output?${new URLSearchParams({ path })}`);
+  }
+
+  /** One of them whole, base64: a picture or a paper to show, or any file to save. */
+  runFile(project: string, run: string, path: string): Promise<{ mime: string; data: string; size: number }> {
+    return this.runtime.request(`${this.route(project)}/runs/${run}/output?${new URLSearchParams({ path, as: "document" })}`);
+  }
+
+  /** A page of the rows of a table that a run wrote. */
+  runTable(project: string, run: string, path: string, cursor: number): Promise<DataPage> {
+    return this.runtime.request(`${this.route(project)}/data/preview?${new URLSearchParams({ run, path, cursor: String(cursor) })}`);
   }
 
   log(project: string, run: string, stream: "stdout" | "stderr"): Promise<{ text: string }> {

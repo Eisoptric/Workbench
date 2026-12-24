@@ -1,7 +1,7 @@
 // How a notebook is read, edited and written back, and how its outputs are shown. Running one is in contract/notebooks.test.mjs.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { addCell, applyKernelEvent, clearAllOutputs, clearedNotebook, deleteCell, editCell, hearKernelEvent, isNotebookPath, kernelStateLabel, mergeNotebooks, moveCell, newestOutputs, nextKernelStatus, notebookLanguage, outputView, parseNotebook, plainText, readAt, runnableCells, serializeNotebook, shownCell } from "../src/domain/notebook.ts";
+import { addCell, applyKernelEvent, clearAllOutputs, clearedNotebook, comeBack, withKeysOf, deleteCell, editCell, followFrom, hearKernelEvent, isNotebookPath, kernelStateLabel, mergeNotebooks, moveCell, newestOutputs, newestSince, nextKernelStatus, notebookLanguage, outputView, parseNotebook, plainText, readAt, runnableCells, serializeNotebook, shownCell } from "../src/domain/notebook.ts";
 
 const STORED = {
   cells: [
@@ -306,7 +306,7 @@ test("what the assistant ran is shown over the cell that has the same code, and 
     { type: "output", seq: 5, cell: "b", run: 2, by: "assistant", output: { output_type: "stream", name: "stdout", text: "elsewhere" } },
     { type: "finished", seq: 6, cell: "b", run: 2, by: "assistant", status: "ok", count: 5 },
   ];
-  let open = events.reduce(hearKernelEvent, { notebook, assisted: [], cleared: [], clears: new Set() });
+  let open = events.reduce(hearKernelEvent, { notebook, assisted: [], mine: [], clears: new Set(), deaf: new Set() });
   assert.equal(open.notebook, notebook, "nothing to save");
   const [a, b] = open.notebook.cells.map((cell) => shownCell(cell, open.assisted));
   assert.deepEqual([a.outputs[0].text, a.executionCount, b.outputs[0].text], ["one", 4, "old"]);
@@ -358,6 +358,11 @@ test("without ids, cells are known by their places only while none came or went"
   assert.deepEqual(cellsOf(mergeNotebooks(base, fileOf([[null, "a"], [null, "edited"]]), fileOf([[null, "a", "said"], [null, "b"]]))), [[null, "a", "said"], [null, "edited", undefined]]);
   assert.equal(mergeNotebooks(base, fileOf([[null, "new"], [null, "a"], [null, "b"]]), fileOf([[null, "a", "said"], [null, "b"]])), null);
   assert.equal(mergeNotebooks(base, base, "not a notebook"), null);
+  // Moved, or one deleted and another added: the output of one is not put under the other's code.
+  assert.equal(mergeNotebooks(base, fileOf([[null, "b"], [null, "a"]]), fileOf([[null, "a", "said"], [null, "b"]])), null);
+  assert.equal(mergeNotebooks(base, fileOf([[null, "b"], [null, "new"]]), fileOf([[null, "a"], [null, "b", "said"]])), null);
+  const three = fileOf([[null, "a"], [null, "b"], [null, "c"]]);
+  assert.deepEqual(cellsOf(mergeNotebooks(three, fileOf([[null, "a"], [null, "c"], [null, "b"]]), fileOf([[null, "a", "said"], [null, "b"], [null, "c"]]))), [[null, "a", "said"], [null, "c", undefined], [null, "b", undefined]]);
 });
 
 test("a save keeps the outputs of the newer run, whoever asked for it, and what the person cleared stays cleared", () => {
@@ -365,14 +370,14 @@ test("a save keeps the outputs of the newer run, whoever asked for it, and what 
   // The person ran both and did not save. Then the assistant changed one and ran both.
   const mine = fileOf([["a", "lr = 0.1", "0.1"], ["b", "train()", "accuracy 0.71"]]);
   const theirs = fileOf([["a", "lr = 0.01", "0.01"], ["b", "train()", "accuracy 0.93"]]);
-  const open = { notebook: read(mine), assisted: read(theirs).cells, cleared: [], clears: new Set() };
+  const open = { notebook: read(mine), assisted: read(theirs).cells, mine: [], clears: new Set(), deaf: new Set() };
   assert.deepEqual(cellsOf(mergeNotebooks(base, mine, theirs, newestOutputs(open))), [["a", "lr = 0.01", "0.01"], ["b", "train()", "accuracy 0.93"]]);
   // The person ran the second again after that.
   const later = hearKernelEvent(open, { type: "started", seq: 1, cell: "b", run: 9 });
   assert.deepEqual(cellsOf(mergeNotebooks(base, mine, theirs, newestOutputs(later)))[1], ["b", "train()", "accuracy 0.71"]);
   // Cleared: the cell is as it was before the assistant ran it, and the file's outputs go all the same.
   const cleared = clearedNotebook({ ...open, notebook: read(base) });
-  assert.deepEqual([cleared.assisted, cleared.cleared], [[], ["a", "b"]]);
+  assert.deepEqual([cleared.assisted, cleared.mine], [[], ["a", "b"]]);
   const ran = fileOf([["a", "lr = 0.1", "0.1"], ["b", "train()", "accuracy 0.93"]]);
   assert.deepEqual(cellsOf(mergeNotebooks(base, base, ran, newestOutputs(cleared))), [["a", "lr = 0.1", undefined], ["b", "train()", undefined]]);
 });
@@ -402,4 +407,77 @@ test("a cell whose text is as it was goes on in its editor when the file is read
   const next = { notebook: again, read: readAt(opened, again, 2) };
   assert.deepEqual(next.read, { a: 1, b: 2, c: 2 });
   assert.deepEqual(readAt(next, again, 3), { a: 1, b: 2, c: 2 });
+});
+
+/** One line that a cell printed, as an event of a run that began with the event `from`. */
+const printed = (seq, cell, text, by) => ({ type: "output", seq, cell, ...(by ? { by } : {}), output: { output_type: "stream", name: "stdout", text } });
+const begins = (seq, cell, code, by) => ({ type: "started", seq, cell, code, ...(by ? { by } : {}) });
+const saysOf = (open) => open.notebook.cells.map((cell) => shownCell(cell, open.assisted).outputs.map((output) => output.text).join(""));
+/** What the editor takes in after a return: every event from where it follows, but for those it is told to leave out. */
+const heard = (open, events, view, left) => {
+  const { from, until, only } = followFrom(view, left, open);
+  return events.filter((event) => event.seq >= from && (event.seq >= until || only.has(event.cell))).reduce(hearKernelEvent, open);
+};
+
+test("back at a notebook whose text is the one that was left, everything goes on from there", () => {
+  const text = fileOf([["a", "slow", "last week"], ["b", "2"]]);
+  const events = [begins(3, "a", "slow", "assistant"), printed(4, "a", "1 ", "assistant"), printed(5, "a", "2 ", "assistant"), printed(6, "a", "3", "assistant")];
+  const open = events.slice(0, 2).reduce(hearKernelEvent, comeBack(read(text), text, undefined));
+  const left = { kernel: "k", next: 5, text, open };
+  const view = { kernel: "k", runningFrom: 3, seq: 7, ran: { a: { from: 3, by: "assistant" } } };
+  const back = heard(comeBack(read(text), text, left), events, view, left);
+  assert.deepEqual(saysOf(back), ["1 2 3", ""]);
+  assert.equal(newestOutputs(back).get("a"), "theirs", "a save keeps them");
+  // Closed and opened again, it is followed from where the cell began.
+  assert.deepEqual(saysOf(heard(comeBack(read(text), text, undefined), events, view, undefined)), ["1 2 3", ""]);
+});
+
+test("back at another text, a cell never shows the end of one run after another's", () => {
+  const events = [begins(3, "a", "slow"), printed(4, "a", "mine 1 "), printed(5, "a", "mine 2"), begins(6, "a", "slow", "assistant"), printed(7, "a", "theirs 1 ", "assistant"), printed(8, "a", "theirs 2", "assistant")];
+  const before = fileOf([["a", "slow", "last week"]]);
+  const open = events.slice(0, 2).reduce(hearKernelEvent, comeBack(read(before), before, undefined));
+  const left = { kernel: "k", next: 5, text: serializeNotebook(open.notebook), open };
+  // The assistant ran the cell after the person did: the file has what that gave, and what is left of the person's run is not added.
+  const now = fileOf([["a", "slow", "theirs 1 theirs 2"]]);
+  const view = { kernel: "k", runningFrom: null, seq: 9, ran: { a: { from: 6, by: "assistant" } } };
+  assert.equal(newestSince(left, view, ["a"]).get("a"), "theirs");
+  assert.deepEqual(saysOf(heard(comeBack(read(now), now, left), events, view, left)), ["theirs 1 theirs 2"]);
+  // A notebook too large to have been kept is as its file has it: the person's run is heard again from its beginning, and only that.
+  const other = begins(2, "b", "x");
+  const large = fileOf([["a", "slow", "last week"]]);
+  const running = { kernel: "k", runningFrom: 3, seq: 6, ran: { a: { from: 3 } } };
+  assert.deepEqual(saysOf(heard(comeBack(read(large), large, left), [other, ...events.slice(0, 3)], running, left)), ["mine 1 mine 2"]);
+});
+
+test("whose outputs are the newer after a return is known by who ran the cell last", () => {
+  const text = fileOf([["a", "1"], ["b", "2"], ["c", "3"], ["d", "4"]]);
+  const events = [begins(1, "a", "1", "assistant"), begins(2, "a", "1"), begins(3, "b", "2", "assistant")];
+  const left = { kernel: "k", next: 4, text, open: events.reduce(hearKernelEvent, comeBack(read(text), text, undefined)) };
+  const ran = { a: { from: 2 }, b: { from: 3, by: "assistant" }, c: { from: 9, by: "assistant" } };
+  const newest = (view) => Object.fromEntries(newestSince(left, view, ["a", "b", "c", "d"]));
+  assert.deepEqual(newest({ kernel: "k", ran }), { a: "mine", b: "theirs", c: "theirs", d: "theirs" });
+  assert.deepEqual(newest({ kernel: "k", ran: { ...ran, b: { from: 10 } } }).b, "mine");
+  assert.deepEqual(newest(null), { a: "mine", b: "theirs", c: "theirs", d: "theirs" }, "without a kernel, what was known holds");
+});
+
+test("clearing outputs leaves the assistant's cell that is still going to show what comes, and the file to keep it", () => {
+  const base = fileOf([["a", "train()"], ["b", "2", "two"]]);
+  const open = [begins(1, "a", "train()", "assistant"), printed(2, "a", "epoch 1 ", "assistant")].reduce(hearKernelEvent, comeBack(read(base), base, undefined));
+  const cleared = hearKernelEvent(clearedNotebook(open, "a"), printed(3, "a", "epoch 2", "assistant"));
+  assert.deepEqual(saysOf(cleared), ["epoch 2", ""]);
+  const file = fileOf([["a", "train()", "epoch 1 epoch 2"], ["b", "2", "two"]]);
+  assert.deepEqual(cellsOf(mergeNotebooks(base, serializeNotebook(cleared.notebook), file, newestOutputs(cleared))), [["a", "train()", "epoch 1 epoch 2"], ["b", "2", undefined]]);
+});
+
+test("without ids, a cell keeps its key when the notebook is read again with others before it", () => {
+  const plain = (sources) => JSON.stringify({ cells: sources.map((source) => ({ cell_type: "code", execution_count: null, metadata: {}, outputs: [], source })), metadata: {}, nbformat: 4, nbformat_minor: 4 }, null, 1);
+  const first = read(plain(["a", "slow", "keep"]));
+  const again = withKeysOf(first, read(plain(["a", "new", "slow", "keep"])));
+  assert.deepEqual(again.cells.map((cell) => [cell.source, cell.key]), [["a", "cell-1"], ["new", "cell-5"], ["slow", "cell-2"], ["keep", "cell-3"]]);
+  const text = plain(["a", "new", "slow", "keep"]);
+  const left = { kernel: "k", next: 1, text: "other", open: comeBack(first, "other", undefined) };
+  const heardOn = [begins(1, "cell-2", "slow"), printed(2, "cell-2", "epoch")].reduce(hearKernelEvent, comeBack(read(text), text, left));
+  assert.deepEqual(heardOn.notebook.cells.map((cell) => cell.outputs.length), [0, 0, 1, 0], "what a run gives lands in its own cell");
+  const named = fileOf([["x", "a"], ["y", "slow"]]);
+  assert.deepEqual(withKeysOf(first, read(named)).cells.map((cell) => cell.key), ["x", "y"]);
 });

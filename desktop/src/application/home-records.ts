@@ -1,5 +1,5 @@
 import type { ResearchService } from "./research.js";
-import { reviewProgress, runHasResults } from "../domain/research.ts";
+import { isResult, reviewProgress, runHasResults } from "../domain/research.ts";
 
 /** Read independent lists together. A failed review or environment check must not hide the project's records. */
 export async function homeRecords(
@@ -10,7 +10,8 @@ export async function homeRecords(
   const [questions, hypotheses, history, findings, events, experiments, environment] = await Promise.all([
     scope ? { items: scope.questions } : service.questions(project),
     scope ? { items: scope.hypotheses } : service.hypotheses(project),
-    scope ? { items: scope.runs } : service.runs(project),
+    // A paper that was compiled is a run by its record, and no result to look at.
+    scope ? { items: scope.runs.filter(isResult) } : service.runs(project).then(({ items }) => ({ items: items.filter(isResult) })),
     scope ? { items: scope.findings } : service.findings(project),
     service.events(project),
     scope ? { items: scope.experiments } : service.experiments(project),

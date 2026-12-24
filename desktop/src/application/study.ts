@@ -1,8 +1,12 @@
 import type { DesktopApp } from "./desktop.js";
 import type { ResearchArtifact } from "../domain/research.js";
 import type { Run } from "../domain/model.js";
+import { answerOf, joinedAnswer } from "../domain/conversation.ts";
 import { t } from "../domain/i18n.ts";
 import { doiOf, studyEvidence, evidenceReport, paperOf, reportDois, type Citation, type Paper } from "../domain/studio.ts";
+
+/** What a stage is sent when its turn was cut short. */
+const GO_ON = "Go on exactly where you stopped. Do not repeat what you have written.";
 
 /** The checked plan is a list of actual assistant turns, not time estimates. */
 export const phases = [
@@ -158,7 +162,8 @@ export class Study {
     }
   }
 
-  private async turn(thread: string, prompt: string, readOnly: boolean, reviewer?: string) {
+  /** One turn to its end. One that was cut short, by its steps or its length, goes on in another, a few times at most. */
+  private async turn(thread: string, prompt: string, readOnly: boolean, reviewer?: string, more = 3): Promise<string> {
     const job = this.history!;
     await this.check();
     if (this.interrupted) throw new Error("Stopped");
@@ -176,7 +181,8 @@ export class Study {
     this.running.delete(turn.id);
     if (turn.status !== "completed") throw new Error(turn.error || turn.status);
     await this.check(turn.id);
-    return turn.output.trim();
+    if (!turn.cutShort || !more) return turn.output.trim();
+    return joinedAnswer(answerOf(turn), await this.turn(thread, GO_ON, readOnly, reviewer, more - 1));
   }
 
   /** Reviews have separate read-only histories. They never share a writable working copy. */
