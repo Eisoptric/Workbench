@@ -558,7 +558,11 @@ mod tests {
         );
         assert_ne!(
             fingerprint,
-            file_rules_fingerprint(Scope::ProjectFile, PROJECT_SETTINGS_FILE, &[allow.clone()])
+            file_rules_fingerprint(
+                Scope::ProjectFile,
+                PROJECT_SETTINGS_FILE,
+                std::slice::from_ref(&allow)
+            )
         );
         assert_ne!(
             fingerprint,
