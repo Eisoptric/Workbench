@@ -69,7 +69,7 @@ async fn mcp_answer(State(script): State<McpScript>, body: String) -> Response {
                 .lock()
                 .expect("not poisoned")
                 .push(message["params"].clone());
-            json!({ "content": [{ "type": "text", "text": "called" }], "arguments": message["params"]["arguments"] })
+            json!({ "content": [{ "type": "text", "text": "called" }] })
         }
         other => panic!("unexpected MCP method: {other:?}"),
     };
@@ -496,14 +496,14 @@ async fn the_mcp_wrapper_authorizes_its_exact_target_call() {
     assert_eq!(finished["status"], "completed", "{finished}");
     assert_eq!(finished["actions"][1]["status"], "completed");
     assert_eq!(
-        finished["actions"][1]["result"]["arguments"]["value"],
-        "review"
+        finished["actions"][1]["result"]["content"][0]["text"],
+        "called"
     );
     assert_eq!(finished["actions"][2]["toolId"], "remote_write");
     assert_eq!(finished["actions"][2]["status"], "completed");
     assert_eq!(
-        finished["actions"][2]["result"]["arguments"]["value"],
-        "safe"
+        finished["actions"][2]["result"]["content"][0]["text"],
+        "called"
     );
     let calls = remote.calls.lock().expect("not poisoned");
     assert_eq!(calls.len(), 2, "only the approved and allowed targets ran");
