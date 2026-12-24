@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use tokio::io::AsyncWriteExt;
 use workbench_domain::policies::is_read_only_call;
 use workbench_domain::research::{
-    PolicyVerdict, SCHEMA_VERSION, check_policy, policy_verdict, sha256_hex,
+    PolicyVerdict, SCHEMA_VERSION, check_policy, loosens_sandbox, policy_verdict, sha256_hex,
 };
 use workbench_domain::skills::patch::{FileChange, parse_patch};
 use workbench_domain::time::{iso_time, now_millis};
@@ -308,6 +308,67 @@ impl Kernel {
             .get("chatMode")
             .and_then(Value::as_str)
             .map(str::to_owned)
+    }
+
+    /// Why an execution action needs the person's approval in the default mode, based on the record it names.
+    pub(crate) async fn research_execution_needs_approval(
+        &self,
+        run: &Value,
+        tool: &str,
+        arguments: &Value,
+    ) -> Option<String> {
+        let project = self.thread_project(run)?;
+        let action = text(arguments, "action");
+        let (record, operation, imported_experiment) = match (tool, action) {
+            ("research_run", "freeze") => (
+                self.research_record(&project, "experiments", text(arguments, "experiment"))
+                    .await
+                    .ok()?,
+                "freezing it",
+                true,
+            ),
+            ("research_run", "start") => (
+                self.research_record(&project, "versions", text(arguments, "version"))
+                    .await
+                    .ok()?,
+                "starting it",
+                false,
+            ),
+            ("research_run", "resume") => {
+                let resumed = self
+                    .research_run(&project, text(arguments, "run"))
+                    .await
+                    .ok()?;
+                (
+                    self.research_record(&project, "versions", text(&resumed, "versionId"))
+                        .await
+                        .ok()?,
+                    "resuming it",
+                    false,
+                )
+            }
+            ("research_remote", "start") => (
+                self.research_record(&project, "versions", text(arguments, "version"))
+                    .await
+                    .ok()?,
+                "starting it remotely",
+                false,
+            ),
+            _ => return None,
+        };
+        if imported_experiment && record["imported"] == true {
+            return Some(
+                "This experiment came from imported evidence; freezing its command needs your approval"
+                    .to_owned(),
+            );
+        }
+        if !imported_experiment && (record["imported"] == true || record["archived"] == true) {
+            return None;
+        }
+        let what = loosens_sandbox(&Value::Null, &record)?;
+        Some(format!(
+            "This research action would {what}; {operation} needs your approval"
+        ))
     }
 
     /// Why this call must wait for the user even with approvals off: a Pair chat asks about anything that changes something.

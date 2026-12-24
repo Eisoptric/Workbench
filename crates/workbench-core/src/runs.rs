@@ -1361,6 +1361,16 @@ impl Kernel {
                 );
                 continue;
             }
+            let research_approval = if mode == GuardrailMode::Bypass {
+                None
+            } else {
+                self.research_execution_needs_approval(
+                    &current,
+                    &call.name,
+                    &call.arguments,
+                )
+                .await
+            };
             let escapes = call.name == "code"
                 && text(&call.arguments, "sandbox") == "off"
                 && self.sandbox_of(run_id).mode != workbench_tools::sandbox::SandboxMode::Off;
@@ -1370,6 +1380,8 @@ impl Kernel {
                     "Runs outside the sandbox: this command may write anywhere on this computer"
                         .to_owned(),
                 )
+            } else if research_approval.is_some() {
+                research_approval
             } else if let Some(decision) = ruling
                 .as_ref()
                 .filter(|decision| decision.effect == Effect::Ask)

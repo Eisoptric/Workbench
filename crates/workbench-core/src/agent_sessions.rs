@@ -648,21 +648,29 @@ impl SkillsBridge {
                 json!({ "id": denied, "toolId": tool, "arguments": arguments, "status": "denied", "reason": reason }),
             );
         }
-        let asks = match ruled.as_ref().map(|decision| decision.effect) {
-            Some(Effect::Allow) => false,
-            Some(Effect::Ask) => true,
-            _ => {
-                self.approval == GuardrailMode::Review
-                    || (self.approval == GuardrailMode::Default
-                        && is_sensitive_operation(
-                            tool,
-                            &arguments.as_object().cloned().unwrap_or_default(),
-                        ))
-            }
+        let research_approval = if self.approval == GuardrailMode::Bypass {
+            None
+        } else {
+            kernel
+                .research_execution_needs_approval(&run, tool, arguments)
+                .await
         };
+        let asks = research_approval.is_some()
+            || match ruled.as_ref().map(|decision| decision.effect) {
+                Some(Effect::Allow) => false,
+                Some(Effect::Ask) => true,
+                _ => {
+                    self.approval == GuardrailMode::Review
+                        || (self.approval == GuardrailMode::Default
+                            && is_sensitive_operation(
+                                tool,
+                                &arguments.as_object().cloned().unwrap_or_default(),
+                            ))
+                }
+            };
         if asks {
             let waiting = self.action_for(tool, arguments)?;
-            let reason = ruled.as_ref().map(explain);
+            let reason = research_approval.or_else(|| ruled.as_ref().map(explain));
             let allow = turn
                 .ask(text(&self.agent, "name"), &waiting, tool, reason.as_deref())
                 .await?;

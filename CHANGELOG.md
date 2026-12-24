@@ -6,6 +6,7 @@ The major changes in each Eisoptric Workbench release, for deciding whether to u
 
 ### Security
 
+- **Imported research bundles no longer grant an assistant permission to run their commands.** Auto asks before freezing an imported experiment and before starting, resuming or remotely starting a version that turns off isolation or passes through environment variables. A normal sandboxed experiment still freezes and starts without an extra approval, and Agent mode still follows its explicit ask-nothing setting.
 - **Two libraries with published security advisories are updated.** serde_json, which reads the JSON the app receives from model providers, MCP servers and agents, is now 1.0.157: before it, parsing a value from untrusted input could overflow the stack (RUSTSEC-2026-0650), and reading a raw value out of a map skipped its validation (RUSTSEC-2026-0649). DOMPurify, which cleans the documentation a language server shows when you hover over code, is now 3.5.1, past two high-severity advisories (GHSA-qm7q-q8h9-jg8q, GHSA-hrxw-jjj6-2g2j).
 
 ## 0.7.1 (2026-11-23)

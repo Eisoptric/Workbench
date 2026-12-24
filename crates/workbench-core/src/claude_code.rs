@@ -366,22 +366,31 @@ impl ClaudeTurn {
                     && self.turn.kernel.chat_mode_of(&run).as_deref() == Some("pair")
             }
         };
-        let asks = match ruled.as_ref().map(|decision| decision.effect) {
-            Some(Effect::Allow) => false,
-            Some(Effect::Ask) => true,
-            _ => {
-                pair || match self.approval {
-                    GuardrailMode::Bypass => false,
-                    GuardrailMode::Default => {
-                        risky(tool, &input, &self.workdir, self.turn.kernel.store.root())
-                    }
-                    GuardrailMode::Review => true,
-                }
-            }
+        let research_approval = if self.approval == GuardrailMode::Bypass {
+            None
+        } else {
+            self.turn
+                .kernel
+                .research_execution_needs_approval(&run, &ruled_tool, &input)
+                .await
         };
+        let asks = research_approval.is_some()
+            || match ruled.as_ref().map(|decision| decision.effect) {
+                Some(Effect::Allow) => false,
+                Some(Effect::Ask) => true,
+                _ => {
+                    pair || match self.approval {
+                        GuardrailMode::Bypass => false,
+                        GuardrailMode::Default => {
+                            risky(tool, &input, &self.workdir, self.turn.kernel.store.root())
+                        }
+                        GuardrailMode::Review => true,
+                    }
+                }
+            };
         if asks {
             let shown = skill_of(tool).unwrap_or(tool);
-            let reason = ruled.as_ref().map(explain);
+            let reason = research_approval.or_else(|| ruled.as_ref().map(explain));
             let allow = self
                 .turn
                 .ask(text(&self.agent, "name"), &id, shown, reason.as_deref())
