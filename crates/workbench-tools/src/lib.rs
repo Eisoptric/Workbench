@@ -20,6 +20,8 @@ pub use workbench_sandbox::{
 #[cfg(windows)]
 pub use workbench_sandbox::{process_started, tree_usage};
 
+pub use workbench_sandbox::plain_path;
+
 /// What a tool returns to the model, or the message saying why it could not.
 pub type ToolResult = Result<Value, String>;
 

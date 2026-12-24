@@ -19,11 +19,11 @@ regex = "1"
 reqwest = { version = "0.13", default-features = false, features = ["native-tls", "stream"] }
 rmcp = { version = "3", default-features = false, features = ["client", "transport-child-process", "transport-streamable-http-client-reqwest"] }
 sse-stream = "0.2"
-workbench-browser = { path = "../../../workbench-sdk/crates/workbench-browser" }
-workbench-computer = { path = "../../../workbench-sdk/crates/workbench-computer" }
+workbench-browser = "0.7.0"
+workbench-computer = "0.7.0"
 workbench-domain = { path = "../workbench-domain" }
 workbench-llm = { path = "../workbench-llm" }
-workbench-programs = { path = "../../../workbench-sdk/crates/workbench-programs" }
+workbench-programs = "0.7.0"
 workbench-store = { path = "../workbench-store" }
 workbench-telemetry = { path = "../workbench-telemetry" }
 workbench-tools = { path = "../workbench-tools" }

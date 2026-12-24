@@ -1,8 +1,10 @@
 # SDK & Crate Decoupling Architecture
 
-General-purpose infrastructure crates without official ecosystem equivalents have been decoupled from product rules and extracted into the standalone open-source workspace at `../workbench-sdk`.
+General-purpose infrastructure crates without official ecosystem equivalents have been decoupled from product rules and extracted into the standalone open-source workspace [eisoptric/workbench-sdk](https://github.com/eisoptric/workbench-sdk). Workbench takes them from crates.io, at the versions and checksums in `Cargo.lock`.
 
-## Standalone SDK Repository (`../workbench-sdk`, 5 crates, zero cross-dependencies)
+To try a change to one of them before it is published, add a `[patch.crates-io]` entry with its path to the root `Cargo.toml`, and leave that out of the commit.
+
+## Standalone SDK Repository (5 crates, zero cross-dependencies)
 
 Each functional SDK crate is completely independent (no shared private `*-foundation` or `*-telemetry` dependencies):
 

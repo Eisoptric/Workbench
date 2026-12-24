@@ -14,7 +14,7 @@ regex = "1"
 # Decompresses pages itself, since a page may be compressed however the server likes.
 reqwest = { version = "0.13", default-features = false, features = ["brotli", "deflate", "gzip", "native-tls"] }
 workbench-domain = { path = "../workbench-domain" }
-workbench-sandbox = { path = "../../../workbench-sdk/crates/workbench-sandbox" }
+workbench-sandbox = "0.7.0"
 workbench-telemetry = { path = "../workbench-telemetry" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip", "preserve_order"] }

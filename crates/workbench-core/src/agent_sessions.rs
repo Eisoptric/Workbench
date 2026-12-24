@@ -104,7 +104,7 @@ impl Kernel {
         let workdir = self.program_workdir(run).await?;
         Ok(tokio::fs::canonicalize(&workdir)
             .await
-            .map_or(workdir, workbench_domain::plain_path))
+            .map_or(workdir, workbench_tools::plain_path))
     }
 }
 

@@ -594,6 +594,8 @@ dependencies = [
 [[package]]
 name = "workbench-appcontainer"
 version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e4eb3d2ecbbcd8f3641e7371d504459ace99cf6ee1a31b1d7c4bbda46455e1cc"
 dependencies = [
  "serde",
  "serde_json",
@@ -603,7 +605,7 @@ dependencies = [
 
 [[package]]
 name = "workbench-domain"
-version = "0.7.1"
+version = "0.7.2"
 dependencies = [
  "getrandom",
  "jiff",
