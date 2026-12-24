@@ -1,11 +1,12 @@
 import { Fragment, useId, type ReactNode } from "react";
+import { t } from "../../../domain/i18n.js";
 import { classes } from "./classes.js";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectSeparator, SelectTrigger } from "./Select.js";
 
 /** A form's field: its name above what fills it in. */
 export function Field(props: { label: ReactNode; hint?: ReactNode; className?: string; children: ReactNode }) {
   return (
-    <label className={classes("flex min-w-0 flex-col gap-1 text-xs text-muted-foreground", props.className)}>
+    <label className={classes("flex min-w-0 flex-col gap-1.5 text-xs text-muted-foreground", props.className)}>
       {props.label}
       {props.children}
       {props.hint ? <span className="text-xs text-muted-foreground">{props.hint}</span> : null}
@@ -45,9 +46,10 @@ export function Choice(props: { label?: ReactNode; ariaLabel?: string; value: st
   const id = useId();
   const trigger = (
     <Select value={props.value || null} items={props.options} disabled={props.disabled} onValueChange={(value) => props.onChange(String(value ?? ""))}>
-      <SelectTrigger aria-labelledby={props.label ? id : undefined} aria-label={props.ariaLabel} placeholder={props.placeholder} className={classes("w-full text-foreground", props.triggerClassName)} />
-      {/* A list whose options explain themselves gets room for a sentence under each name. */}
-      <SelectContent className={props.options.some((option) => option.hint) ? "max-w-[min(24rem,var(--available-width))]" : undefined}>
+      <SelectTrigger aria-labelledby={props.label ? id : undefined} aria-label={props.ariaLabel} placeholder={props.placeholder ?? t("Choose")} className={classes("w-full", props.triggerClassName)} />
+      {/* A list whose options explain themselves gets room for a sentence under each name, and for its check beside what fitted the trigger. */}
+      <SelectContent className={props.options.some((option) => option.hint) ? "max-w-[max(24rem,calc(var(--anchor-width)+2.5rem))] min-w-[min(calc(var(--anchor-width)+2.5rem),var(--available-width))]" : undefined}>
+        {props.options.length ? null : <p className="px-2 py-1.5 text-sm text-muted-foreground">{t("Nothing yet.")}</p>}
         {optionGroups(props.options).map((group, index) => {
           const items = group.options.map((option) => (
             <Fragment key={option.value}>
@@ -62,7 +64,7 @@ export function Choice(props: { label?: ReactNode; ariaLabel?: string; value: st
   );
   if (!props.label) return <div className={classes("min-w-0", props.className)}>{trigger}</div>;
   return (
-    <div className={classes("flex min-w-0 flex-col gap-1 text-xs text-muted-foreground", props.className)}>
+    <div className={classes("flex min-w-0 flex-col gap-1.5 text-xs text-muted-foreground", props.className)}>
       <span id={id}>{props.label}</span>
       {trigger}
     </div>

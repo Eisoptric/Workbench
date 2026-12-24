@@ -18,7 +18,6 @@ use workbench_tools::{Captured, run_captured};
 
 use crate::permissions::{CLAUDE_SETTINGS_FILE, read_json};
 use crate::records::{by_id, by_id_mut, remove, text};
-use crate::runs::StartOptions;
 use crate::{CoreError, Kernel, log};
 
 const DEFAULT_TIMEOUT_MS: f64 = 30_000.0;
@@ -459,6 +458,9 @@ impl Kernel {
         let Ok(agent) = self.get_agent(text(run, "agentId")) else {
             return Ok(());
         };
+        let worktree = self
+            .find_thread(thread_id)
+            .map_or(Value::Null, |thread| thread["worktree"].clone());
         let Some((hooks, cwd)) = self.active_hooks(run, HookEvent::Stop, "").await else {
             return Ok(());
         };
@@ -497,7 +499,7 @@ impl Kernel {
         if messages.is_empty() {
             return Ok(());
         }
-        if self.automatic_rounds(thread_id) >= 2 {
+        if self.fix_rounds(thread_id) >= 2 {
             log(
                 "agent",
                 "warning",
@@ -505,21 +507,37 @@ impl Kernel {
             );
             return Ok(());
         }
-        self.start_run(
-            text(run, "agentId"),
+        self.start_fix(
+            run,
+            &worktree,
             &format!(
                 "A stop hook did not accept this turn:\n\n{}\n\nAddress it, then finish again.",
                 messages.join("\n\n")
             ),
-            Some(thread_id),
-            None,
-            StartOptions {
-                automatic: true,
-                ..StartOptions::default()
-            },
         )
-        .await?;
-        Ok(())
+        .await
+    }
+
+    /// How many turns in a row the app started in a chat to have something fixed, since the user's own last message. One that
+    /// the end of a task or an experiment run started is work of its own, and takes none of these.
+    pub(crate) fn fix_rounds(&self, thread_id: &str) -> usize {
+        let is_fix = |run: &&Value| {
+            let told = ["fromTasks", "fromRuns"]
+                .iter()
+                .any(|field| run.get(*field).is_some());
+            !told
+        };
+        self.store.read(|state| {
+            state
+                .runs
+                .iter()
+                .filter(|run| {
+                    text(run, "threadId") == thread_id && text(run, "parentRunId").is_empty()
+                })
+                .take_while(|run| run.get("automatic").and_then(Value::as_bool) == Some(true))
+                .filter(is_fix)
+                .count()
+        })
     }
 
     /// Automatic runs in a chat since the user's own last message (newest runs come first in state).
@@ -534,5 +552,36 @@ impl Kernel {
                 .take_while(|run| run.get("automatic").and_then(Value::as_bool) == Some(true))
                 .count()
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn a_turn_that_a_run_started_is_not_counted_among_the_attempts_to_fix_something() {
+        let (kernel, _data) = crate::testing::kernel().await;
+        let turn = |fields: serde_json::Value| {
+            let mut turn = json!({ "threadId": "thread_1", "automatic": true });
+            turn.as_object_mut()
+                .expect("an object")
+                .extend(fields.as_object().cloned().unwrap_or_default());
+            turn
+        };
+        // The newest first: a fix, two that ends of runs started, a sub-agent's, a fix, and what the person asked.
+        let turns = vec![
+            turn(json!({ "id": "run_6" })),
+            turn(json!({ "id": "run_5", "fromRuns": ["run_a"] })),
+            turn(json!({ "id": "run_4", "fromTasks": ["thread_2"] })),
+            turn(json!({ "id": "run_3", "parentRunId": "run_4", "automatic": null })),
+            turn(json!({ "id": "run_2" })),
+            turn(json!({ "id": "run_1", "automatic": null })),
+            turn(json!({ "id": "run_0" })),
+        ];
+        let saved = kernel.store.update(|state| state.runs = turns).await;
+        saved.expect("the turns are saved");
+        assert_eq!(kernel.fix_rounds("thread_1"), 2);
+        assert_eq!(kernel.automatic_rounds("thread_1"), 4);
     }
 }

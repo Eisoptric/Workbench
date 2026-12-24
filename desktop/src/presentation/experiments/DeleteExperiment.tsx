@@ -11,8 +11,7 @@ import { messageOf } from "../ui/Parts.js";
  * Deletes an experiment after asking: it moves, with its versions, runs and labels, into the records' trash folder,
  * where it can be found again. The runtime refuses while a run is going or while other records refer to it.
  */
-export function DeleteExperiment(props: { projectId: string; experiment: ExperimentDraft; onDeleted: () => void }) {
-  const [asking, setAsking] = useState(false);
+export function DeleteExperiment(props: { projectId: string; experiment: ExperimentDraft; open: boolean; onOpenChange: (open: boolean) => void; onDeleted: () => void }) {
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
 
@@ -21,7 +20,7 @@ export function DeleteExperiment(props: { projectId: string; experiment: Experim
     setProblem(null);
     try {
       await desktop.research.deleteExperiment(props.projectId, props.experiment);
-      setAsking(false);
+      props.onOpenChange(false);
       props.onDeleted();
     } catch (error) {
       setProblem(messageOf(error));
@@ -30,10 +29,15 @@ export function DeleteExperiment(props: { projectId: string; experiment: Experim
     }
   };
 
+  /** A refusal belongs to the time it was asked: the dialog opens without the last one. */
+  const show = (open: boolean) => {
+    setProblem(null);
+    props.onOpenChange(open);
+  };
+
   return (
     <>
-      <Button variant="ghost" className="text-muted-foreground" onClick={() => { setProblem(null); setAsking(true); }}>{t("Delete experiment")}</Button>
-      <Dialog open={asking} onOpenChange={(open) => { if (!open) setAsking(false); }}>
+      <Dialog open={props.open} onOpenChange={show}>
         <DialogContent className="max-w-md">
           <DialogHeader>
             <DialogTitle>{t("Delete “{title}”?", { title: props.experiment.title })}</DialogTitle>
@@ -41,7 +45,7 @@ export function DeleteExperiment(props: { projectId: string; experiment: Experim
           </DialogHeader>
           {problem ? <Notice tone="bad">{problem}</Notice> : null}
           <DialogFooter>
-            <Button variant="ghost" onClick={() => setAsking(false)}>{t("Cancel")}</Button>
+            <Button variant="ghost" onClick={() => show(false)}>{t("Cancel")}</Button>
             <Button variant="danger" disabled={busy} onClick={() => void remove()}>{busy ? t("Deleting…") : t("Delete")}</Button>
           </DialogFooter>
         </DialogContent>

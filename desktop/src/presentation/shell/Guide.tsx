@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { t } from "../../domain/i18n.js";
 import { guidePlaces, type GuidePlace, type Screen } from "../../domain/workbench.js";
 import { Button } from "../ui/base/Button.js";
-import { followTourTarget, type TourBox } from "./tour-focus.js";
+import { followTourTarget, markedPlace, type TourBox } from "./tour-focus.js";
 
 const EVENT = "workbench-guide";
 const CARD_WIDTH = 300;
@@ -58,7 +58,7 @@ export function Guide(props: { go: (screen: Screen) => void }) {
     setBox(null);
     return followTourTarget(
       () => {
-        const element = document.querySelector<HTMLElement>(`[data-tour="${place.id}"]`);
+        const element = markedPlace(place.id);
         const rect = element?.getBoundingClientRect();
         if (!element || !rect || rect.width === 0 || rect.height === 0) return null;
         // Once, when it first appears: after that the page is the person's to scroll.
@@ -85,28 +85,26 @@ export function Guide(props: { go: (screen: Screen) => void }) {
   return (
     <div className="pointer-events-none fixed inset-0 z-30">
       {box ? <div className="absolute rounded-lg border-2 border-primary shadow-[0_0_0_3px_var(--bg),0_0_0_5px_var(--accent)]" style={{ top: box.top, left: box.left, width: box.width, height: box.height }} /> : null}
-      <section className="glass pointer-events-auto absolute flex max-w-[calc(100vw-32px)] flex-col gap-1.5 rounded-xl px-3.5 py-3 text-foreground shadow-lg ring-1 ring-foreground/10" aria-label={t("Walking you through it")} style={{ top, left, width: CARD_WIDTH }}>
-        <div className="text-[11px] text-muted-foreground">
+      <section className="pointer-events-auto absolute flex max-w-[calc(100vw-32px)] flex-col gap-1.5 rounded-[14px] bg-popover px-4 pt-3.5 pb-3 text-foreground shadow-(--shadow-float) ring-1 ring-foreground/10" aria-label={t("Walking you through it")} style={{ top, left, width: CARD_WIDTH }}>
+        <div className="text-2xs text-muted-foreground">
           {t("{step} of {count}", { step: at + 1, count: places.length })}
         </div>
         <h2 aria-live="polite" className="m-0! text-sm font-semibold">{place.title}</h2>
         <p className="text-xs text-muted-foreground">{place.hint}</p>
         {box ? null : <p className="text-xs text-wait">{place.when ? t("Not on this screen yet: it appears once {condition}.", { condition: place.when }) : t("Not on this screen yet.")}</p>}
         <div className="mt-2 flex items-center gap-2">
-          <Button variant="ghost" onClick={() => setPlaces([])}>
-            {t("Done")}
-          </Button>
+          {last ? null : (
+            <Button variant="ghost" className="-ml-3.25 font-normal text-muted-foreground" onClick={() => setPlaces([])}>
+              {t("Done")}
+            </Button>
+          )}
           <div className="flex-1" />
           {at > 0 ? (
             <Button variant="outline" onClick={() => setAt(at - 1)}>
               {t("Back")}
             </Button>
           ) : null}
-          {last ? null : (
-            <Button onClick={() => setAt(at + 1)}>
-              {t("Next")}
-            </Button>
-          )}
+          <Button onClick={() => (last ? setPlaces([]) : setAt(at + 1))}>{last ? t("Done") : t("Next")}</Button>
         </div>
       </section>
     </div>

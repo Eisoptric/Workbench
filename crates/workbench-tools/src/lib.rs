@@ -6,6 +6,7 @@ use workbench_domain::Arguments;
 use workbench_domain::js;
 
 pub mod code;
+pub mod devices;
 pub mod file;
 pub mod general;
 pub mod jobs;

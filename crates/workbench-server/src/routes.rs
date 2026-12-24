@@ -13,7 +13,6 @@ use axum::routing::{get, post};
 use futures_util::stream::Stream;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
-use tokio_stream::wrappers::ReceiverStream;
 use workbench_core::events::{EventWatch, run_fingerprint};
 use workbench_core::run_images::parse_images;
 use workbench_core::runs::StartOptions;
@@ -113,6 +112,13 @@ async fn create_model(State(kernel): Shared, body: Body) -> Answer {
 
 async fn create_project(State(kernel): Shared, body: Body) -> Answer {
     created(kernel.create_project(&body_of(body)).await?)
+}
+
+/// Opens the example study, in the reader's language.
+async fn open_example(State(kernel): Shared, body: Body) -> Answer {
+    let body = body_of(body);
+    let language = given(&body, "language").unwrap_or("en");
+    created(kernel.open_example_study(language).await?)
 }
 
 async fn list_projects(State(kernel): Shared) -> Answer {
@@ -301,6 +307,9 @@ async fn update_thread(State(kernel): Shared, Path(id): Path<String>, body: Body
     let body = body_of(body);
     if let Some(mode) = given(&body, "chatMode") {
         return ok(kernel.set_chat_mode(&id, mode).await?);
+    }
+    if let Some(wait) = body.get("reportsWait").and_then(Value::as_bool) {
+        return ok(kernel.set_reports_wait(&id, wait).await?);
     }
     ok(kernel
         .rename_thread(&id, given(&body, "title").unwrap_or(""))
@@ -524,12 +533,29 @@ pub(crate) fn event(name: &str, data: &Value) -> Event {
     Event::default().event(name).data(data.to_string())
 }
 
+/// How soon after the last event of a burst an empty comment follows it.
+const NUDGE_AFTER: Duration = Duration::from_millis(50);
+
+/// The events as they come, and an empty comment once they pause. The web view on macOS may hold back the last piece of a
+/// burst until more arrives, which was the next keep-alive: a cell or a reply that had ended looked as if it went on.
+fn nudged(rx: mpsc::Receiver<Event>) -> impl Stream<Item = Event> {
+    futures_util::stream::unfold((rx, false), |(mut rx, owed)| async move {
+        if !owed {
+            return rx.recv().await.map(|event| (event, (rx, true)));
+        }
+        match tokio::time::timeout(NUDGE_AFTER, rx.recv()).await {
+            Ok(event) => event.map(|event| (event, (rx, true))),
+            Err(_) => Some((Event::default().comment(""), (rx, false))),
+        }
+    })
+}
+
 /// A server-sent event stream fed by a task. The task ends when the client goes, since its sends then fail.
 pub(crate) fn stream_of(
     rx: mpsc::Receiver<Event>,
 ) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
     use futures_util::StreamExt;
-    Sse::new(ReceiverStream::new(rx).map(Ok)).keep_alive(
+    Sse::new(nudged(rx).map(Ok)).keep_alive(
         KeepAlive::new()
             .interval(Duration::from_secs(20))
             .text("keep-alive"),
@@ -563,22 +589,50 @@ async fn computer_pointer(State(kernel): Shared) -> Response {
     stream_of(rx).into_response()
 }
 
-/// Live updates: which runs changed, and whether anything else did.
+/// The newest notice there is, by id.
+async fn last_notice(kernel: &Kernel) -> Option<String> {
+    let kept = kernel.notices(None).await.ok()?;
+    Some(kept["items"].as_array()?.last()?["id"].as_str()?.to_owned())
+}
+
+/// Live updates: which runs changed, whether anything else did, and each notice as it is given.
 async fn events(State(kernel): Shared) -> Response {
     let (tx, rx) = mpsc::channel(32);
     let mut changes = kernel.store.changes();
     let research_tx = tx.clone();
     let mut research = kernel.research_changes();
+    let mut previous = research.borrow_and_update().clone();
+    let notice_tx = tx.clone();
+    let telling = Arc::clone(&kernel);
+    let mut given = kernel.notices_given();
+    given.borrow_and_update();
+    // Only what comes from now on: whoever was away asks for the rest.
+    let mut last = last_notice(&kernel).await;
+    tokio::spawn(async move {
+        while given.changed().await.is_ok() {
+            let Ok(news) = telling.notices(last.as_deref()).await else {
+                continue;
+            };
+            for notice in news["items"].as_array().into_iter().flatten() {
+                last = notice["id"].as_str().map(str::to_owned);
+                if notice_tx.send(event("notice", notice)).await.is_err() {
+                    return;
+                }
+            }
+        }
+    });
     tokio::spawn(async move {
         while research.changed().await.is_ok() {
             tokio::time::sleep(THROTTLE).await;
-            research.borrow_and_update();
-            // Only that something changed: what changed is read back, which also covers a dropped connection.
-            if research_tx
-                .send(event("research", &json!({})))
-                .await
-                .is_err()
-            {
+            let counts = research.borrow_and_update().clone();
+            let changed: Vec<_> = counts
+                .iter()
+                .filter(|(key, count)| previous.get(*key) != Some(*count))
+                .map(|(key, _)| key)
+                .collect();
+            let update = event("research", &json!({ "collections": changed }));
+            previous = counts;
+            if research_tx.send(update).await.is_err() {
                 return;
             }
         }
@@ -606,6 +660,18 @@ async fn events(State(kernel): Shared) -> Response {
         }
     });
     stream_of(rx).into_response()
+}
+
+/// What ended or needs the person since the notice named, or all that are kept.
+async fn notices(State(kernel): Shared, Query(query): QueryText) -> Answer {
+    ok(kernel
+        .notices(query.get("after").map(String::as_str))
+        .await?)
+}
+
+/// Everything that is going on, in every project.
+async fn progress(State(kernel): Shared) -> Answer {
+    ok(kernel.progress().await?)
 }
 
 /// One run as it changes, with its sub-agents' changes, which show nested in its steps.
@@ -713,6 +779,7 @@ pub fn router(kernel: Arc<Kernel>) -> Router {
         .route("/agents/{id}/runs", post(start_run))
         .route("/connections/models", get(list_models).post(create_model))
         .route("/projects", get(list_projects).post(create_project))
+        .route("/projects/example", post(open_example))
         .route(
             "/threads/{id}",
             axum::routing::patch(update_thread).delete(delete_thread),
@@ -769,5 +836,7 @@ pub fn router(kernel: Arc<Kernel>) -> Router {
         .route("/permissions", get(permission_layers))
         .route("/permissions/rules", post(add_rule).delete(remove_rule))
         .route("/events", get(events))
+        .route("/notices", get(notices))
+        .route("/progress", get(progress))
         .with_state(kernel)
 }

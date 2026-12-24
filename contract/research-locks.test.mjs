@@ -101,6 +101,16 @@ test("the data and scorer of a frozen version are locked for agents, and the cod
   assert.equal(await text(folder, "set.jsonl"), "{}\n");
 });
 
+test("a version that came in with a bundle takes no lock away", async () => {
+  const { folder, route, turn } = await bed({ "probe.py": "c\n", "set.jsonl": "{}\n" });
+  const experiment = await workbench.api("POST", `${route}/experiments`, { title: "E", command: "x", inputs: { code: ["probe.py"], data: ["set.jsonl"] } });
+  await workbench.api("POST", `${route}/experiments/${experiment.id}/versions`, {});
+  const later = Buffer.from(JSON.stringify({ schemaVersion: 1, id: "version_00000000000000ff", revision: 1, experimentId: experiment.id, number: 99, fingerprint: "x", createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z", inputs: [] }));
+  await writeFile(path.join(folder, "study.json"), JSON.stringify({ format: "workbench.research.bundle", schemaVersion: 1, files: [{ path: "versions/version_00000000000000ff.json", encoding: "base64", size: later.length, sha256: sha(later), data: later.toString("base64") }] }));
+  await workbench.api("POST", `${route}/bundles/import`, { path: "study.json" });
+  assert.equal((await turn([write("set.jsonl", "easier\n")])).actions[0].status, "failed");
+});
+
 test("a lock can be released for the next version, and freezing it locks the file again", async () => {
   const { folder, route, turn, events } = await bed({ "probe.py": "c\n", "set.jsonl": "{}\n", "score.py": "s\n" });
   const experiment = await workbench.api("POST", `${route}/experiments`, { title: "E", command: "x", inputs: { code: ["probe.py"], scorer: ["score.py"] } });

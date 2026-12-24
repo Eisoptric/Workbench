@@ -54,6 +54,18 @@ test("reading a project with no records creates nothing", async () => {
   assert.equal(existsSync(path.join(folder, ".workbench")), false);
 });
 
+test("what a hypothesis said before it was reworded stays with it, with who worded it, and no request can take it away", async () => {
+  const { route } = await project();
+  const first = await workbench.api("POST", `${route}/hypotheses`, { title: "Layer 8 reads the name" });
+  assert.deepEqual([first.titleBy, first.earlier], ["person", undefined]);
+  const item = `${route}/hypotheses/${first.id}`;
+  const judged = await workbench.api("PATCH", item, { expectedRevision: 1, verdict: "supported" });
+  const reworded = await workbench.api("PATCH", item, { expectedRevision: 2, title: "Layer 8 copies the name", earlier: [] });
+  assert.deepEqual(reworded.earlier.map((state) => [state.revision, state.title, state.verdict, state.by]), [[1, "Layer 8 reads the name", "undecided", "person"], [2, "Layer 8 reads the name", "supported", "person"]]);
+  assert.deepEqual(reworded.earlier.map((state) => state.until), [judged.updatedAt, reworded.updatedAt]);
+  assert.deepEqual((await workbench.api("GET", item)).earlier, reworded.earlier);
+});
+
 test("a change needs the revision it was based on, and of two changes on one revision only one lands", async () => {
   const { route } = await project();
   const question = await workbench.api("POST", `${route}/questions`, { title: "First" });

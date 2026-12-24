@@ -5,6 +5,12 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { Pointer } from "./presentation/pointer/Pointer";
 import { ResearchApp } from "./presentation/shell/ResearchApp";
+// Bundle the typefaces with the desktop app so no document text or requests go to a font host.
+import "@fontsource-variable/cormorant-garamond";
+import "@fontsource-variable/eb-garamond";
+import "@fontsource-variable/noto-serif-tc";
+import "@fontsource/ibm-plex-mono/latin-400.css";
+import "@fontsource/ibm-plex-mono/latin-600.css";
 import "./styles/tokens.css";
 import "./styles/theme.css";
 

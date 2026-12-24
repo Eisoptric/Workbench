@@ -1,158 +1,206 @@
-/* The app's colors, type and sizes, in light and dark. Every screen's style uses these names. */
+/*
+ * The app's colors, type and sizes, in light and dark. Every screen's style uses these names.
+ *
+ * The colors are the pigments of eisoptric.com/brand: Vellum, Ink, Lapis, Vermilion, Gilt and Verdigris. The light theme
+ * takes them as they are. The dark one keeps its pigments on warm charcoal instead of the brand's blue-black, which is
+ * easier on the eyes over a day, and lifts two of them so that small text stays readable on every surface.
+ */
 :root {
-  --bg: #f1f0ec;
-  --stage: rgba(255, 255, 255, 0.3);
-  --panel: rgba(250, 249, 245, 0.55);
-  --fg: #1f1e1c;
-  --muted: #6f6d67;
-  --subtle: #a3a19a;
-  --line: rgba(31, 30, 28, 0.1);
-  --line-strong: rgba(31, 30, 28, 0.17);
-  --card: rgba(255, 255, 255, 0.85);
+  /* Surfaces. The page, and the panes beside it; what floats; what is typed into. */
+  --bg: #faf8f4;
+  --stage: #faf8f4;
+  --panel: #f1ede6;
   --elevated: #ffffff;
-  --hover: rgba(31, 30, 28, 0.06);
-  --input: rgba(255, 255, 255, 0.6);
-  --code-bg: rgba(31, 30, 28, 0.05);
-  --accent: #1f1e1c;
-  --on-accent: #ffffff;
-  --ok: #15803d;
-  --ok-bg: rgba(21, 128, 61, 0.1);
-  --wait: #b45309;
-  --wait-bg: rgba(180, 83, 9, 0.12);
-  --off: #b91c1c;
-  --off-bg: rgba(185, 28, 28, 0.1);
-  --shadow-sm: 0 1px 2px rgba(24, 24, 27, 0.05);
-  --shadow-md: 0 8px 24px rgba(24, 24, 27, 0.07);
-  --focus: rgba(31, 30, 28, 0.12);
-  --blue: #2563eb;
-  --blue-hover: #1d4ed8;
-  --on-blue: #ffffff;
-  --violet: #7c3aed;
-  --violet-bg: rgba(124, 58, 237, 0.1);
-  --blue-bg: rgba(37, 99, 235, 0.1);
-  --nav-width: 226px;
-  --inspector-width: 420px;
-  --term-bg: #ffffff;
-  --term-fg: #1f2328;
-  --term-cmd: #1f2328;
-  --term-prompt: #0969da;
-  --term-stdout: #24292f;
-  --term-stderr: #cf222e;
-  --term-exit-bg: rgba(207, 34, 46, 0.1);
-  --term-running: #9a6700;
-  --term-caret: #0969da;
-  --term-selection: rgba(9, 105, 218, 0.2);
+  --input: #ffffff;
+  /* A group of things that belong together: a veil, so it is one step from the page, a pane or a dialog alike. */
+  --card: rgba(94, 70, 28, 0.065);
+  /* The same step as a color, for a heading that rows scroll under. */
+  --card-solid: #f0ece6;
+  /* A few choices side by side: the track they stand in, and the chosen one, raised in it. */
+  --track: rgba(94, 70, 28, 0.075);
+  --raised: #ffffff;
+  --hover: rgba(94, 70, 28, 0.075);
+  /* The row you are on, in any list and in the rail. */
+  --selected: #e8e3da;
+  /* Text, and the quieter text of labels and captions. `--subtle` is for icons and marks, never for words. */
+  --fg: #1f1a14;
+  --muted: #5e5446;
+  --subtle: #8a7f6e;
+  /* A hairline is a veil, like the cards it runs in, so that it shows as much in a card on a pane as on the page. */
+  --line: rgba(94, 70, 28, 0.15);
+  --line-strong: #cfc6b7;
   /*
-   * Color says what something is, never how it should feel: states, what the assistant wrote, kinds of data in a chart or
-   * a list, and code. Everything else is neutral.
+   * Color says what something is, never how it should feel: what can be pressed (lapis), states, what the assistant wrote,
+   * kinds of data in a chart or a list, and code. Everything else is neutral. A state's tint is a color of its own, not
+   * the state's at a low opacity, so its word reads the same on any surface.
    */
-  --series-1: #2f6fdc;
-  --series-2: #0e8f80;
-  --series-3: #7c3aed;
-  --series-4: #c9730a;
-  --series-5: #cf3d82;
-  --series-6: #6f6d67;
-  --code-keyword: #7c3aed;
-  --code-string: #15803d;
-  --code-number: #b45309;
-  --code-function: #1d63c9;
-  --code-type: #b83280;
-  /* Floats over the page, and blurs what is behind it. */
-  --glass: rgba(255, 255, 255, 0.76);
-  /* The soft light behind the translucent surfaces, which is what makes them read as frosted. */
-  --backdrop: radial-gradient(1100px 700px at 12% -10%, rgba(255, 255, 255, 0.95), transparent 70%), radial-gradient(900px 700px at 100% 110%, rgba(31, 30, 28, 0.05), transparent 70%);
-  /* The row of where you are, in the rail. */
-  --selected: rgba(31, 30, 28, 0.1);
+  --accent: #23407a;
+  --on-accent: #faf8f4;
+  --blue: #23407a;
+  --blue-hover: #1a3263;
+  --blue-bg: #e3e8f3;
+  --ok: #006e64;
+  --ok-bg: #dcebe6;
+  --wait: #7a5614;
+  --wait-bg: #f4e8cc;
+  --off: #a8321f;
+  --off-bg: #f6e1db;
+  --violet: #6d4a8f;
+  --violet-bg: #ebe4f2;
+  /* The section sign. */
+  --vermilion: #a8321f;
+  --focus: rgba(35, 64, 122, 0.16);
+  /* Depth is for what comes and goes over the page. In the brand's ink, not black. */
+  --shadow-chip: 0 1px 2px rgba(31, 26, 20, 0.1), 0 0 0 0.5px rgba(31, 26, 20, 0.05);
+  --shadow-float: 0 1px 2px rgba(31, 26, 20, 0.05), 0 16px 40px -14px rgba(31, 26, 20, 0.26);
+  --shadow-dialog: 0 2px 6px rgba(31, 26, 20, 0.06), 0 32px 72px -24px rgba(31, 26, 20, 0.4);
+  /* What dims the page behind a dialog. */
+  --scrim: rgba(31, 26, 20, 0.3);
+  /* A faint wash in the brand's lapis and gilt over the work area, and a warm gray down the rail, behind everything else. */
+  --stage-wash: radial-gradient(1100px 520px at 100% -8%, rgba(35, 64, 122, 0.055), transparent 62%), radial-gradient(900px 480px at -10% 110%, rgba(201, 166, 90, 0.12), transparent 60%);
+  --rail-wash: linear-gradient(180deg, #f4f1eb 0%, #eeeae3 100%);
+  /* Kinds of data in a chart, in the order they are taken: neighbours stay apart for every kind of color vision. The last is
+     for whatever is left over. */
+  --series-1: #3a5ea8;
+  --series-2: #9c7a2e;
+  --series-3: #00897d;
+  --series-4: #a8321f;
+  --series-5: #7d5aa3;
+  --series-6: #8a7f6e;
+  --code-keyword: #6d4a8f;
+  --code-string: #006e64;
+  --code-number: #7a5614;
+  --code-function: #23407a;
+  --code-type: #3a5ea8;
+  --term-bg: #faf8f4;
+  --term-fg: #1f1a14;
+  --term-prompt: #23407a;
+  --term-selection: rgba(35, 64, 122, 0.18);
+  /* The mark in a checked box, in the color that sits on lapis. */
+  --check: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23faf8f4' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3.5 8.5l3 3 6-7'/%3E%3C/svg%3E");
   color-scheme: light;
 }
 
 :root[data-theme="dark"] {
-  --bg: #191919;
-  --stage: transparent;
-  --panel: #272625;
-  --fg: #eeeeee;
-  --muted: #9c9c9c;
-  --subtle: #6e6e6e;
-  --line: #303030;
-  --line-strong: #3d3d3d;
-  --card: rgba(255, 255, 255, 0.04);
-  --elevated: #2a2a2a;
-  /* A light veil, as the light theme's is a dark one, so a highlight shows on whatever it is drawn over. As a solid
-     color it was the same as --elevated, and a highlighted row in a dialog or a menu looked like any other. */
-  --hover: rgba(255, 255, 255, 0.075);
-  --input: #202020;
-  --code-bg: #141414;
-  --accent: #eeeeee;
-  --on-accent: #191919;
-  --ok: #4ade80;
-  --ok-bg: rgba(74, 222, 128, 0.12);
-  --wait: #fbbf24;
-  --wait-bg: rgba(251, 191, 36, 0.14);
-  --off: #f87171;
-  --off-bg: rgba(248, 113, 113, 0.14);
-  --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.35);
-  --shadow-md: 0 12px 32px rgba(0, 0, 0, 0.45);
-  --focus: rgba(244, 243, 239, 0.14);
-  --blue: #4d8ae6;
-  --blue-hover: #2f6fdc;
-  --on-blue: #f3f7ff;
-  --violet: #a78bfa;
-  --violet-bg: rgba(167, 139, 250, 0.14);
-  --blue-bg: rgba(96, 165, 250, 0.14);
-  --term-bg: #0d1117;
-  --term-fg: #f0f6fc;
-  --term-cmd: #f0f6fc;
-  --term-prompt: #58a6ff;
-  --term-stdout: #c9d1d9;
-  --term-stderr: #f85149;
-  --term-exit-bg: rgba(248, 81, 73, 0.14);
-  --term-running: #d29922;
-  --term-caret: #58a6ff;
-  --term-selection: rgba(88, 166, 255, 0.25);
-  --series-1: #6ea3f7;
-  --series-2: #4cc7b5;
-  --series-3: #b294fb;
-  --series-4: #eda84e;
-  --series-5: #f283b4;
-  --series-6: #a3a29c;
-  --code-keyword: #b9a1fb;
-  --code-string: #7ed39a;
-  --code-number: #e9b872;
-  --code-function: #7fb0f5;
-  --code-type: #ef9dc2;
-  --glass: rgba(42, 42, 42, 0.78);
-  --backdrop: radial-gradient(1100px 700px at 12% -10%, rgba(255, 255, 255, 0.07), transparent 70%), radial-gradient(900px 700px at 100% 110%, rgba(255, 255, 255, 0.035), transparent 70%);
-  /* The row of where you are, in the rail. */
-  --selected: #474645;
+  --bg: #262624;
+  --stage: #262624;
+  --panel: #1f1e1d;
+  --elevated: #302f2c;
+  --input: #1b1a19;
+  /* Light veils, as the light theme's are dark ones, so that a card or a highlight shows on whatever it is drawn over. As
+     a solid color the highlight was the same as --elevated, and a highlighted row in a dialog looked like any other. */
+  --card: rgba(238, 230, 214, 0.05);
+  --card-solid: #30302d;
+  /* A step down, as a field is: a lighter track on a card in a dialog left the words in it under 4.5:1. */
+  --track: rgba(0, 0, 0, 0.24);
+  --raised: rgba(238, 230, 214, 0.13);
+  --hover: rgba(238, 230, 214, 0.07);
+  --selected: #3a3834;
+  --fg: #eee6d6;
+  --muted: #aea696;
+  --subtle: #857e71;
+  --line: rgba(238, 230, 214, 0.1);
+  --line-strong: #514d46;
+  --accent: #8fa8e0;
+  --on-accent: #1f1a14;
+  --blue: #8fa8e0;
+  --blue-hover: #a9bde8;
+  --blue-bg: #2d3447;
+  --ok: #4eb9ad;
+  --ok-bg: #213b37;
+  --wait: #d4a95a;
+  --wait-bg: #3f3522;
+  --off: #e88f79;
+  --off-bg: #452d27;
+  --violet: #bda4dc;
+  --violet-bg: #393146;
+  --vermilion: #e07a62;
+  --focus: rgba(143, 168, 224, 0.26);
+  --shadow-chip: 0 1px 2px rgba(0, 0, 0, 0.3);
+  --shadow-float: 0 1px 2px rgba(0, 0, 0, 0.3), 0 18px 44px -12px rgba(0, 0, 0, 0.65);
+  --shadow-dialog: 0 2px 6px rgba(0, 0, 0, 0.35), 0 40px 90px -24px rgba(0, 0, 0, 0.8);
+  --scrim: rgba(0, 0, 0, 0.5);
+  --stage-wash: radial-gradient(1100px 520px at 100% -8%, rgba(143, 168, 224, 0.07), transparent 62%), radial-gradient(900px 480px at -10% 110%, rgba(201, 166, 90, 0.05), transparent 60%);
+  --rail-wash: linear-gradient(180deg, #222120 0%, #1b1a19 100%);
+  --series-1: #7c9ede;
+  --series-2: #be984c;
+  --series-3: #46b3a3;
+  --series-4: #dd7b68;
+  --series-5: #b28cce;
+  --series-6: #857e71;
+  --code-keyword: #bda4dc;
+  --code-string: #4eb9ad;
+  --code-number: #d4a95a;
+  --code-function: #8fa8e0;
+  --code-type: #a9bde8;
+  --term-bg: #1f1e1d;
+  --term-fg: #eee6d6;
+  --term-prompt: #8fa8e0;
+  --term-selection: rgba(143, 168, 224, 0.25);
+  --check: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%231f1a14' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3.5 8.5l3 3 6-7'/%3E%3C/svg%3E");
   color-scheme: dark;
 }
 
-
-* {
-  box-sizing: border-box;
-}
-
-
 :root {
-  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif;
-  --font-mono: "SF Mono", "JetBrains Mono", Menlo, Monaco, Consolas, monospace;
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  --font-title: "Cormorant Garamond Variable", "Noto Serif TC Variable", Georgia, serif;
+  --font-reading: "EB Garamond Variable", "Noto Serif TC Variable", Georgia, serif;
+  --font-mono: "IBM Plex Mono", "SF Mono", "JetBrains Mono", Menlo, Monaco, Consolas, monospace;
+  /* Four sizes of interface text: a tag, a label or caption, the text itself, and a title inside a card. */
+  --text-micro: 11px;
   --text-small: 12px;
   --text-body: 13px;
+  --text-large: 15px;
   --text-title: 18px;
-  --rail-width: 148px;
-  --bar-height: 44px;
+  --leading-body: 1.5;
+  /* Room above and below a table's or a list's row. */
+  --cell-y: 9px;
+  --rail-width: 200px;
+  --bar-height: 48px;
+  /* Corners by size: a tag or a row in a menu, a control, a card, a dialog. */
+  --radius-small: 6px;
   --radius: 8px;
-  /* Room for the macOS window buttons, and for those the Windows bridge draws. */
-  --traffic-space: 0px;
+  --radius-card: 12px;
+  --radius-dialog: 16px;
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
+  /* The arrow of anything that opens in place, and a cross, for what is not drawn by a component: painted in the color they stand in. */
+  --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23000' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 4l4 4-4 4'/%3E%3C/svg%3E");
+  --cross: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23000' stroke-width='1.5' stroke-linecap='round'%3E%3Cpath d='M4.2 4.2l7.6 7.6M11.8 4.2l-7.6 7.6'/%3E%3C/svg%3E");
+  /* Room for the window buttons the Windows bridge draws. */
   --window-buttons: var(--workbench-window-buttons, 0px);
 }
 
-:root[data-platform="darwin"] {
-  --traffic-space: 78px;
+/* Chinese needs more air between its lines than Latin text of the same size. */
+:root:lang(zh-Hant) {
+  --leading-body: 1.65;
+}
+
+/* Display density, on the root and not the frame: lists, menus and dialogs are drawn outside it. */
+:root[data-density="comfortable"] {
+  --text-micro: 12px;
+  --text-small: 13px;
+  --text-body: 14px;
+  --text-large: 16px;
+  --cell-y: 13px;
+}
+
+:root[data-density="compact"] {
+  --text-small: 11px;
+  --text-body: 12px;
+  --text-large: 14px;
+  --cell-y: 5px;
 }
 
 * {
   box-sizing: border-box;
+}
+
+/* Thin, and with no track of their own, so that a pane that scrolls is not cut off by a stripe of another color. */
+@supports (scrollbar-color: auto) {
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: color-mix(in srgb, var(--fg) 22%, transparent) transparent;
+  }
 }
 
 /* The window itself never scrolls or bounces: only the panes inside it do. */
@@ -166,9 +214,9 @@ body,
 
 body {
   margin: 0;
-  background: var(--backdrop), var(--bg);
+  background: var(--bg);
   color: var(--fg);
-  font: var(--text-body) / 1.5 var(--font-sans);
+  font: var(--text-body) / var(--leading-body) var(--font-sans);
   -webkit-font-smoothing: antialiased;
 }
 
@@ -207,18 +255,29 @@ pre {
   margin: 0;
 }
 
+strong,
+b {
+  font-weight: 600;
+}
+
+small {
+  font-size: var(--text-small);
+}
+
 code,
 pre {
   font-family: var(--font-mono);
 }
 
 :focus-visible {
-  outline: 2px solid var(--blue);
+  outline: 2px solid var(--accent);
   outline-offset: 1px;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  * {
+  *,
+  *::before,
+  *::after {
     transition: none !important;
     animation: none !important;
   }

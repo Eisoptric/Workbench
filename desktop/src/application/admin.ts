@@ -1,3 +1,4 @@
+import {modelsChanged} from "./model-changes.ts";
 import type { Activity, AgentBrowser, LlmChoice, LlmProvider, ProviderModels, LogLine, Mcp, CliStatus, Hook, HookSet, PermissionLayer, Plugin, PermissionRule, PermissionScope, Profile, RuntimeInfo, SandboxSettings, SandboxStatus, UsageSummary } from "../domain/model.js";
 import type { RuntimeClient } from "../infrastructure/runtime-client.js";
 import { userAction } from "../infrastructure/telemetry.js";
@@ -10,6 +11,7 @@ export type ConsoleSnapshot = {
 
 /** Local settings, logs, and model or MCP connections edited from Settings. */
 export type CodexStatus = {
+  external?: boolean;
   loggedIn: boolean;
   authMethod: string;
   configDir: string;
@@ -216,11 +218,12 @@ export class AdminService {
     return this.runtime.request<UsageSummary>(`/usage/summary${suffix ? `?${suffix}` : ""}`);
   }
 
-  createModel(input: { provider: string; model: string; name?: string; contextTokens?: number; capabilities?: Record<string, boolean>; baseUrl?: string; secret?: string; effort?: string }): Promise<void> {
+  async createModel(input: { provider: string; model: string; name?: string; contextTokens?: number; capabilities?: Record<string, boolean>; baseUrl?: string; secret?: string; effort?: string }): Promise<void> {
     const attributes = { "gen_ai.provider.name": input.provider, "gen_ai.request.model": input.model };
-    return userAction("ui.connect_model", attributes, () =>
+    await userAction("ui.connect_model", attributes, () =>
       this.runtime.request("/connections/models", { method: "POST", body: JSON.stringify(input) }),
     );
+    modelsChanged();
   }
 
   updateModelKey(id: string, secret: string): Promise<void> {
@@ -235,9 +238,10 @@ export class AdminService {
   }
 
   /** Removes a model. A model in use is refused unless `moveAgentsTo` names one to take over, or "none". */
-  deleteModel(id: string, moveAgentsTo?: string): Promise<void> {
+  async deleteModel(id: string, moveAgentsTo?: string): Promise<void> {
     const query = moveAgentsTo ? `?moveAgentsTo=${encodeURIComponent(moveAgentsTo)}` : "";
-    return this.runtime.request(`/connections/models/${id}${query}`, { method: "DELETE" });
+    await this.runtime.request(`/connections/models/${id}${query}`, { method: "DELETE" });
+    modelsChanged();
   }
 
   createMcp(url: string): Promise<Mcp> {
@@ -287,7 +291,7 @@ export class AdminService {
   }
 
   /** Opens the System Settings pane where the user grants one of those permissions. */
-  openPermissionPane(which: "accessibility" | "screenRecording"): Promise<{ ok: boolean }> {
+  openPermissionPane(which: "accessibility" | "screenRecording" | "notifications"): Promise<{ ok: boolean }> {
     return this.runtime.request("/computer/permissions/open", { method: "POST", body: JSON.stringify({ which }) });
   }
 

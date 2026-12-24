@@ -1,14 +1,14 @@
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
 import { desktop } from "../../application/desktop";
+import { when } from "../../application/when";
 import { t } from "../../domain/i18n";
 import type { AgentUsage, ModelUsage, UsageTally } from "../../domain/model";
-import { Badge } from "../ui/base/Badge.js";
-import { Button } from "../ui/base/Button.js";
-import { Card } from "../ui/base/Card.js";
 import { classes } from "../ui/base/classes.js";
 import { Input } from "../ui/base/Input.js";
-import { RowError } from "./Parts";
+import { Notice } from "../ui/base/Notice.js";
+import { Segmented } from "../ui/base/Segmented.js";
+import { Section, TABLE } from "./Parts";
 
 type Period = "today" | "week" | "month" | "30d" | "all" | "custom";
 const PERIODS: [Period, string][] = [
@@ -63,11 +63,10 @@ function savedPeriod(): Period {
   }
 }
 
-
-/** Small amounts keep four decimals so a few cents of testing still shows up. */
+/** Cents, so that a column of them lines up; less than one keeps four decimals and still shows up. */
 function usd(value: number): string {
-  if (value === 0) return "$0.00";
-  return `$${value < 1 ? value.toFixed(4) : value.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  if (value > 0 && value < 0.01) return `$${value.toFixed(4)}`;
+  return `$${value.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
 
 function tokens(value: number): string {
@@ -84,47 +83,33 @@ function total(tally: UsageTally): number {
   return tally.inputTokens + tally.outputTokens;
 }
 
-/** How the figures are set: the page's own width, not the window's, decides how many columns fit. */
-const USAGE = "@container flex flex-col gap-3";
-const STAT = "text-[28px] font-semibold tracking-tight tabular-nums @max-[380px]:text-[22px]";
-const SECTION_HEAD = "mb-2 flex flex-wrap items-baseline justify-between gap-3";
-const EMPTY = "m-0 rounded-lg border border-dashed border-input p-3 text-center text-xs text-muted-foreground";
-const NAME = "flex min-w-0 flex-col gap-0.5";
-const NAME_TITLE = "flex items-center gap-1.5 text-[13px]";
-const NAME_NOTE = "text-[11.5px] text-muted-foreground [overflow-wrap:anywhere]";
-
-/** One line of a usage table; the narrower the page, the fewer columns it keeps. */
-function UsageRow(props: { agent?: boolean; head?: boolean; children: ReactNode }) {
-  return (
-    <div
-      className={classes(
-        "grid items-start gap-3 border-t border-border py-2.5 text-[12.5px] tabular-nums [&>span:not(:first-child)]:text-right",
-        props.agent
-          ? "grid-cols-[minmax(200px,1fr)_52px_96px_104px] @max-[640px]:grid-cols-[minmax(0,1fr)_90px_90px] @max-[640px]:[&>span:nth-child(2)]:hidden"
-          : "grid-cols-[minmax(180px,1fr)_52px_88px_88px_96px_104px] @max-[640px]:grid-cols-[minmax(0,1fr)_80px_90px] @max-[640px]:[&>span:nth-child(-n+4):not(:first-child)]:hidden",
-        props.head && "border-t-0 pt-0 text-[11px] font-semibold tracking-wider text-muted-foreground uppercase",
-      )}
-    >
-      {props.children}
-    </div>
-  );
-}
+/** How a table of usage is set: names take the room, and figures stand under their headings on the right. */
+const USAGE_TABLE = classes(TABLE, "[&_:is(th,td):not(:first-child)]:w-px [&_:is(th,td):not(:first-child)]:text-right [&_:is(th,td):not(:first-child)]:whitespace-nowrap [&_td]:py-2.5");
+/** A column that only a wide enough page has room for; the page's own width decides, not the window's. */
+const WIDE_ONLY = "@max-[520px]:hidden";
 
 /** The cost cell: a figure, a figure with unpriced calls noted, or a dash when nothing had a price. */
 function Cost(props: { tally: UsageTally }) {
   const { tally } = props;
   if (tally.unpricedCalls === tally.calls) {
-    return (
-      <span className="flex flex-col items-end text-muted-foreground" title={t("No official price for this model, so it is not included in the bill")}>
-        —
-      </span>
-    );
+    return <td className="text-muted-foreground" title={t("No official price for this model, so it is not included in the bill")}>—</td>;
   }
   return (
-    <span className="flex flex-col items-end">
-      <strong>{usd(tally.costUsd)}</strong>
-      {tally.unpricedCalls ? <small className="text-[11px] text-wait">{t("+{count} unpriced", { count: tally.unpricedCalls })}</small> : null}
-    </span>
+    <td className="font-medium" title={`$${tally.costUsd}`}>
+      {usd(tally.costUsd)}
+      {tally.unpricedCalls ? <small className="block text-2xs font-normal text-muted-foreground">{t("+{count} unpriced", { count: tally.unpricedCalls })}</small> : null}
+    </td>
+  );
+}
+
+/** One of the two totals: its name, the figure in the titles' own face, and what it is made of. */
+function Total(props: { label: string; figure: string; children: ReactNode }) {
+  return (
+    <div className="min-w-0">
+      <div className="text-xs text-muted-foreground">{props.label}</div>
+      <div className="mt-1.5 mb-2 font-(family-name:--font-title) text-[34px] leading-none font-medium lining-nums tabular-nums">{props.figure}</div>
+      <p className="text-xs text-pretty text-muted-foreground">{props.children}</p>
+    </div>
   );
 }
 
@@ -153,23 +138,20 @@ export function UsageBilling(props: { refreshOn?: readonly unknown[] }) {
     placeholderData: keepPreviousData,
   });
   const summary = query.data ?? null;
+  // A provider by its name; the records keep only its id.
+  const { data: providers = [] } = useQuery({ queryKey: ["admin", "providers"], queryFn: () => desktop.admin.providers() });
+  const providerName = (id: string) => providers.find((item) => item.id === id)?.label ?? id;
   const error = query.error ? (query.error instanceof Error ? query.error.message : t("Could not load usage")) : "";
 
   const label = PERIODS.find(([id]) => id === period)?.[1] ?? "";
   const filter = (
-    <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-      <div className="inline-flex flex-wrap gap-0.5 rounded-lg border border-border p-0.5" role="group" aria-label={t("Period")}>
-        {PERIODS.map(([id, text]) => (
-          <Button key={id} type="button" variant={period === id ? "soft" : "ghost"} size="small" className={period === id ? undefined : "text-muted-foreground"} aria-pressed={period === id} onClick={() => choose(id)}>
-            {text}
-          </Button>
-        ))}
-      </div>
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-2.5">
+      <Segmented label={t("Period")} value={period} options={PERIODS.map(([value, text]) => ({ value, label: text }))} onChoose={choose} className="flex-wrap *:flex-auto" />
       {period === "custom" ? (
-        <div className="inline-flex items-center gap-1.5">
-          <Input type="date" className="w-auto [color-scheme:light_dark]" aria-label={t("From")} value={custom.from} max={custom.to || undefined} onChange={(event) => setCustom({ ...custom, from: event.target.value })} />
-          <span className="text-[12.5px] text-muted-foreground">{t("to")}</span>
-          <Input type="date" className="w-auto [color-scheme:light_dark]" aria-label={t("To")} value={custom.to} min={custom.from || undefined} onChange={(event) => setCustom({ ...custom, to: event.target.value })} />
+        <div className="inline-flex items-center gap-2 text-xs text-muted-foreground">
+          <Input type="date" className="w-auto" aria-label={t("From")} value={custom.from} max={custom.to || undefined} onChange={(event) => setCustom({ ...custom, from: event.target.value })} />
+          {t("to")}
+          <Input type="date" className="w-auto" aria-label={t("To")} value={custom.to} min={custom.from || undefined} onChange={(event) => setCustom({ ...custom, to: event.target.value })} />
         </div>
       ) : null}
     </div>
@@ -177,130 +159,124 @@ export function UsageBilling(props: { refreshOn?: readonly unknown[] }) {
 
   if (!summary) {
     return (
-      <div className={USAGE}>
+      <>
         {filter}
-        {error ? <RowError className="mt-0">{error}</RowError> : <p className="text-[12.5px] text-muted-foreground">{t("Loading usage…")}</p>}
-      </div>
+        {error ? <Notice tone="bad">{error}</Notice> : <p className="text-xs text-muted-foreground">{t("Loading usage…")}</p>}
+      </>
     );
   }
   const { totals } = summary;
-  const since = summary.since ? new Date(summary.since).toLocaleDateString() : null;
-  const window_ = period === "all" ? (since ? t("since {date}", { date: since }) : "") : period === "custom" ? `${custom.from || "…"} – ${custom.to || "…"}` : label.toLowerCase();
+  const window_ = period === "all" ? (summary.since ? t("since {date}", { date: when(summary.since) }) : "") : period === "custom" ? `${custom.from || "…"} – ${custom.to || "…"}` : label.toLowerCase();
 
   return (
-    <div className={USAGE}>
-      {filter}
-      {error ? <RowError className="mt-0">{error}</RowError> : null}
-      <div className="grid grid-cols-2 gap-3 @max-[380px]:grid-cols-1">
-        <Card className="gap-1">
-          <span className="text-xs font-medium text-muted-foreground">{t("Total tokens")}</span>
-          <strong className={STAT}>{tokens(total(totals))}</strong>
-          <small className="text-xs text-muted-foreground">
+    <div className="@container flex flex-col gap-7">
+      <div className="flex flex-col gap-4">
+        {filter}
+        {error ? <Notice tone="bad">{error}</Notice> : null}
+        <div className="grid grid-cols-2 gap-x-8 gap-y-5 rounded-lg bg-card px-4.5 py-4 @max-[380px]:grid-cols-1">
+          {/* A dot stays with the words before it when a line ends. */}
+          <Total label={t("Total tokens")} figure={tokens(total(totals))}>
             {t("{count} input", { count: tokens(totals.inputTokens) })}
             {totals.cachedInputTokens ? ` ${t("({count} from cache, {percent}%)", { count: tokens(totals.cachedInputTokens), percent: Math.round((totals.cachedInputTokens / Math.max(1, totals.inputTokens)) * 100) })}` : ""}
-            {" · "}
+            {"\u00a0· "}
             {t("{count} output", { count: tokens(totals.outputTokens) })}
-            {" · "}
+            {"\u00a0· "}
             {totals.calls === 1 ? t("1 call") : t("{count} calls", { count: totals.calls })}
-          </small>
-        </Card>
-        <Card className="gap-1">
-          <span className="text-xs font-medium text-muted-foreground">{t("Total bill")}</span>
-          <strong className={STAT}>{usd(totals.costUsd)}</strong>
-          <small className="text-xs text-muted-foreground">
-            {t("USD at each model's official price")}{window_ ? ` · ${window_}` : ""}
-            {totals.unpricedCalls ? ` · ${t("{count} calls on unpriced models not included", { count: totals.unpricedCalls })}` : ""}
-          </small>
-        </Card>
+          </Total>
+          <Total label={t("Total bill")} figure={totals.calls > 0 && totals.unpricedCalls === totals.calls ? "—" : usd(totals.costUsd)}>
+            {t("USD at each model's official price")}{window_ ? `\u00a0· ${window_}` : ""}
+            {totals.unpricedCalls ? `\u00a0· ${t("{count} calls on unpriced models not included", { count: totals.unpricedCalls })}` : ""}
+          </Total>
+        </div>
       </div>
 
-      <Card className="gap-0">
-        <div className={SECTION_HEAD}>
-          <strong className="text-sm">{t("By model")}</strong>
-          <span className="text-[12.5px] text-muted-foreground">{t("Priced at the rate in force when each call was made")}</span>
-        </div>
+      <Section title={t("By model")} end={t("Priced at the rate in force when each call was made")}>
         {summary.models.length === 0 ? (
-          <p className={EMPTY}>{period === "all" ? t("No model calls recorded yet.") : t("No model calls in this period.")}</p>
+          <p className={NONE}>{period === "all" ? t("No model calls recorded yet.") : t("No model calls in this period.")}</p>
         ) : (
-          <div className="flex flex-col">
-            <UsageRow head>
-              <span>{t("Model")}</span>
-              <span>{t("Calls")}</span>
-              <span>{t("Input")}</span>
-              <span>{t("Output")}</span>
-              <span>{t("Tokens")}</span>
-              <span>{t("Cost")}</span>
-            </UsageRow>
-            {summary.models.map((model) => <ModelRow key={`${model.provider}/${model.model}`} model={model} totals={totals} />)}
-          </div>
+          <table className={USAGE_TABLE}>
+            <thead>
+              <tr>
+                <th scope="col">{t("Model")}</th>
+                <th scope="col" className={WIDE_ONLY}>{t("Calls")}</th>
+                <th scope="col" className={WIDE_ONLY}>{t("Input")}</th>
+                <th scope="col" className={WIDE_ONLY}>{t("Output")}</th>
+                <th scope="col">{t("Tokens")}</th>
+                <th scope="col">{t("Cost")}</th>
+              </tr>
+            </thead>
+            <tbody>{summary.models.map((model) => <ModelRow key={`${model.provider}/${model.model}`} model={model} provider={providerName(model.provider)} totals={totals} />)}</tbody>
+          </table>
         )}
-      </Card>
+      </Section>
 
-      <Card className="gap-0">
-        <div className={SECTION_HEAD}>
-          <strong className="text-sm">{t("By agent")}</strong>
-          <span className="text-[12.5px] text-muted-foreground">{t("Each call counts toward the model the agent was using at that moment")}</span>
-        </div>
+      <Section title={t("By agent")} end={t("Each call counts toward the model the agent was using at that moment")}>
         {summary.agents.length === 0 ? (
-          <p className={EMPTY}>{period === "all" ? t("No agent has used a model yet.") : t("No agent used a model in this period.")}</p>
+          <p className={NONE}>{period === "all" ? t("No agent has used a model yet.") : t("No agent used a model in this period.")}</p>
         ) : (
-          <div className="flex flex-col">
-            <UsageRow agent head>
-              <span>{t("Agent")}</span>
-              <span>{t("Calls")}</span>
-              <span>{t("Tokens")}</span>
-              <span>{t("Cost")}</span>
-            </UsageRow>
-            {summary.agents.map((agent) => <AgentRow key={agent.agentId} agent={agent} />)}
-          </div>
+          <table className={USAGE_TABLE}>
+            <thead>
+              <tr>
+                <th scope="col">{t("Agent")}</th>
+                <th scope="col" className={WIDE_ONLY}>{t("Calls")}</th>
+                <th scope="col">{t("Tokens")}</th>
+                <th scope="col">{t("Cost")}</th>
+              </tr>
+            </thead>
+            <tbody>{summary.agents.map((agent) => <AgentRow key={agent.agentId} agent={agent} />)}</tbody>
+          </table>
         )}
-      </Card>
+      </Section>
     </div>
   );
 }
 
-function ModelRow(props: { model: ModelUsage; totals: UsageTally }) {
+/** Where a table would stand, when there is nothing to put in it. */
+const NONE = "border-t border-border pt-3 text-xs text-muted-foreground";
+
+/** What went to one model, and its share of the whole as a bar under its name. */
+function ModelRow(props: { model: ModelUsage; provider: string; totals: UsageTally }) {
   const { model, totals } = props;
   const share = totals.costUsd > 0 ? model.costUsd / totals.costUsd : total(totals) ? total(model) / total(totals) : 0;
   return (
-    <UsageRow>
-      <span className={NAME}>
-        <strong className={NAME_TITLE}>{model.label}</strong>
-        <small className={NAME_NOTE}>{model.provider} · <code className="text-[11px]">{model.model}</code></small>
-        <small className={classes(NAME_NOTE, model.price ? "text-muted-foreground" : "text-wait")}>{model.price ?? t("No official price")}</small>
-        <span className="mt-1 block h-[3px] overflow-hidden rounded-sm bg-muted" aria-hidden="true"><span className="block h-full bg-info" style={{ width: `${Math.max(share * 100, 1)}%` }} /></span>
-      </span>
-      <span>{model.calls}</span>
-      <span title={model.cachedInputTokens ? t("{count} of these from the cache, billed at its lower rate", { count: tokens(model.cachedInputTokens) }) : undefined}>{tokens(model.inputTokens)}{model.cachedInputTokens ? <small className="text-[11px] text-muted-foreground"> · {t("{percent}% cached", { percent: Math.round((model.cachedInputTokens / Math.max(1, model.inputTokens)) * 100) })}</small> : null}</span>
-      <span>{tokens(model.outputTokens)}</span>
-      <span><strong>{tokens(total(model))}</strong></span>
+    <tr>
+      <td>
+        <span className="block text-sm font-medium [overflow-wrap:anywhere]">{model.label}</span>
+        <span className="block text-muted-foreground [overflow-wrap:anywhere]">{props.provider} · <code>{model.model}</code></span>
+        <span className="block text-muted-foreground">{model.price ?? t("No official price")}</span>
+        <span className="mt-1.5 block h-[3px] max-w-60 overflow-hidden rounded-[2px] bg-muted" aria-hidden="true"><span className="block h-full bg-series-1" style={{ width: `${Math.max(share * 100, 1)}%` }} /></span>
+      </td>
+      <td className={WIDE_ONLY}>{model.calls}</td>
+      <td className={WIDE_ONLY} title={model.cachedInputTokens ? t("{count} of these from the cache, billed at its lower rate", { count: tokens(model.cachedInputTokens) }) : undefined}>
+        {tokens(model.inputTokens)}
+        {model.cachedInputTokens ? <small className="block text-2xs text-muted-foreground">{t("{percent}% cached", { percent: Math.round((model.cachedInputTokens / Math.max(1, model.inputTokens)) * 100) })}</small> : null}
+      </td>
+      <td className={WIDE_ONLY}>{tokens(model.outputTokens)}</td>
+      <td className="font-medium">{tokens(total(model))}</td>
       <Cost tally={model} />
-    </UsageRow>
+    </tr>
   );
 }
 
+/** What one agent used, and which models it went to. */
 function AgentRow(props: { agent: AgentUsage }) {
   const { agent } = props;
   return (
-    <UsageRow agent>
-      <span className={NAME}>
-        <strong className={NAME_TITLE}>
+    <tr>
+      <td>
+        <span className="block text-sm font-medium [overflow-wrap:anywhere]">
           {agent.name}
-          {agent.exists ? null : <Badge className="h-auto px-1.5 text-[10.5px]">{t("deleted")}</Badge>}
-        </strong>
-        <span className="mt-1 flex flex-wrap gap-1">
-          {agent.models.map((model) => (
-            <span key={`${model.provider}/${model.model}`} className="inline-flex items-center gap-1.5 rounded-md bg-muted px-2 py-0.5 text-[11.5px]" title={`${model.provider} · ${model.model}`}>
-              {model.label}
-              <span className="text-muted-foreground tabular-nums">{t("{count} tokens", { count: compact(total(model)) })}</span>
-              <span className="text-muted-foreground tabular-nums">{model.unpricedCalls === model.calls ? t("unpriced") : usd(model.costUsd)}</span>
-            </span>
-          ))}
+          {agent.exists ? null : <span className="font-normal text-muted-foreground"> · {t("deleted")}</span>}
         </span>
-      </span>
-      <span>{agent.calls}</span>
-      <span><strong>{tokens(total(agent))}</strong></span>
+        {agent.models.map((model) => (
+          <span key={`${model.provider}/${model.model}`} className="block text-muted-foreground [overflow-wrap:anywhere]" title={`${model.provider} · ${model.model}`}>
+            {model.label} · {t("{count} tokens", { count: compact(total(model)) })} · {model.unpricedCalls === model.calls ? t("unpriced") : usd(model.costUsd)}
+          </span>
+        ))}
+      </td>
+      <td className={WIDE_ONLY}>{agent.calls}</td>
+      <td className="font-medium">{tokens(total(agent))}</td>
       <Cost tally={agent} />
-    </UsageRow>
+    </tr>
   );
 }

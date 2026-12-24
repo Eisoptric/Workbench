@@ -14,7 +14,6 @@ export default {
   "Bundles of skills, hooks and MCP servers": "Bundles of skills, hooks, and MCP servers",
   "OpenTelemetry traces & logs": "OpenTelemetry traces and logs",
   "Live runtime event stream": "Live runtime events",
-  "Project configuration & custom rules ({path})": "Project settings and rules ({path})",
   "Quick keyboard shortcuts for the app": "Keyboard shortcuts in the app",
   "What the earlier interface set going": "Work the previous interface started that is still running",
 
@@ -99,15 +98,9 @@ export default {
     "Writes memory notes from your chats. Chat content is sent to this model. On Automatic, memory notes use the agent's model.",
   "Every few turns, the app notes durable facts from the chat (how you like to work, a project's conventions) and gives them to agents in later chats. Read and edit the notes under Memory.":
     "Every few turns, the app notes lasting facts from the chat (how you like to work, a project's conventions) and shares them with agents in later chats. View and edit the notes under Memory.",
-  "A system notification when an agent finishes, fails or needs your approval while you are not looking at its chat. Click it to open the chat.":
-    "Get a system notification when an agent finishes, fails, or needs your approval while you're not viewing its chat. Click it to open the chat.",
+  "A system notification when an agent finishes, fails or needs your approval, or when an experiment run or the queue ends, while you are in another app. Click it to open what it is about.":
+    "Get a system notification when an agent finishes, fails, or needs your approval, or when an experiment run or the queue ends, while you're in another app. Click it to open what it's about.",
   "Where a shell command run by an agent may write. ": "Where a shell command run by an agent can write. ",
-  " confines it to the project folder (plus temp and cache folders) with the operating system's sandbox, so a stray ":
-    " confines it to the project folder (plus temp and cache folders) using the operating system's sandbox, so a stray ",
-  " or a script cannot touch anything else; ": " or script can't touch anything else; ",
-  " lets it write nowhere; ": " blocks all writes; ",
-  " runs it as you. An agent can ask to run one command outside the sandbox, which shows an approval card. macOS and Linux (with bubblewrap) sandbox; Windows does after a one-time setup. A project can override this.":
-    " runs it as you. An agent can ask to run a single command outside the sandbox, which shows an approval card. Sandboxing works on macOS and Linux (with bubblewrap), and on Windows after a one-time setup by an administrator (the row below offers it), where a sandboxed command cannot reach servers on this computer (localhost). A project can override this.",
   "Whether sandboxed commands may use the network (package installs, git push, curl). Off blocks every connection except local sockets; the agent can still ask to run a command outside the sandbox.":
     "Whether sandboxed commands can use the network (package installs, git push, curl). When off, every connection except local sockets is blocked; the agent can still ask to run a command outside the sandbox.",
   "Network for commands": "Network access for commands",
@@ -141,7 +134,6 @@ export default {
     "Remove {name} from the app? Its chats are removed too. The folder and its files stay on disk.",
   "Failed to save project rules": "Could not save the project rules",
   "Project Details": "Project details",
-  "Project Name": "Project name",
   "Workspace Path": "Project folder",
   "Git Branch": "Git branch",
   "Check After Changes": "Check after changes",
@@ -155,7 +147,6 @@ export default {
 
   // Shortcuts
   "Close popups": "Close pop-ups",
-  "Keyboard Shortcuts": "Keyboard shortcuts",
 
   // Claude Code and Codex
   "Remove the app's copy of {program}? {program} models stop working until it is downloaded again or found on your system.":

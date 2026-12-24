@@ -3,6 +3,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Value, json};
 
+use super::score_number;
+
 /// An identity excludes the selected model, so two different models can see the same prompt and trial.
 fn identity(row: &Value) -> String {
     serde_json::to_string(&(
@@ -113,10 +115,10 @@ pub fn paired(
                 } else if let (Some(x), Some(y)) = (
                     a.get("scores")
                         .and_then(|scores| scores.get(scorer))
-                        .and_then(Value::as_f64),
+                        .and_then(score_number),
                     b.get("scores")
                         .and_then(|scores| scores.get(scorer))
-                        .and_then(Value::as_f64),
+                        .and_then(score_number),
                 ) {
                     let delta = y - x;
                     if delta.is_finite() {
@@ -176,6 +178,35 @@ pub fn paired(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn right_and_wrong_are_compared_as_one_and_zero() {
+        let row =
+            |id: &str, right: Value| json!({"sampleId":id,"input":id,"scores":{"correct":right}});
+        let left = [
+            row("a", json!(false)),
+            row("b", json!(true)),
+            row("c", json!(true)),
+            row("d", json!("yes")),
+        ];
+        let right = [
+            row("a", json!(true)),
+            row("b", json!(false)),
+            row("c", json!(1)),
+            row("d", json!(true)),
+        ];
+        let compared = paired(&left, &right, "correct", true, "category", true);
+        let changes: Vec<&str> = compared["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["change"].as_str().unwrap())
+            .collect();
+        assert_eq!(changes, ["improved", "regressed", "unchanged", "excluded"]);
+        // A scorer's word is not a number, and says so.
+        assert_eq!(compared["items"][3]["reason"], "missing_numeric_score");
+        assert_eq!(compared["summary"]["paired"], 3);
+    }
 
     #[test]
     fn trials_are_grouped_and_negative_scores_keep_their_sign() {

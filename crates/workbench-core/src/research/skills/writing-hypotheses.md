@@ -17,7 +17,7 @@ Strong: "On the held-out IOI set (n=500), the SFT checkpoint's mean logit differ
 ```
 research_write { collection: "hypotheses", fields: { title: "...", questionId: "..." } }
 ```
-Link the experiment with `hypothesisId`. Do not reword a hypothesis after its experiment has run: a verdict rests on the words. If you learn it was badly stated, make a new one and say why; fix only typos in place.
+Link the experiment with `hypothesisId`. Do not reword a hypothesis after its experiment has run: a verdict rests on the words. If you learn it was badly stated, make a new one and say why; fix only typos in place. The earlier words stay with the record, and the app says when they were changed after a run had tested them.
 
 ## Keep to a few
 One primary hypothesis decides the study. Others are secondary, and you say so. Every extra comparison raises the chance of a false positive: see `statistics-for-comparisons`.

@@ -9,7 +9,9 @@ description: Create, check and pin the project's Python environment with the rig
 research_read { what: "environment" }
 research_environment_action { action: "check" }
 ```
-The check reports the interpreter, package versions, processors, the devices torch sees, and which programs are on the interpreter's PATH with their versions (git, uv, elan, lake, lean, tectonic, latexmk, pdflatex, pandoc), so a run that needs one of them is promised only when it is there. Use what exists when it is adequate.
+If a new project has neither a configured nor a suggested interpreter, the check probes the system Python 3 version only (`temporary: true`). For standard-library work, use the returned interpreter in the experiment command. Do not call `set` to run a check or a standard-library experiment. Only the person changes the project interpreter.
+
+With an existing interpreter, the check reports the interpreter, package versions, processors, the devices torch sees, and which programs are on the interpreter's PATH with their versions (git, uv, elan, lake, lean, tectonic, latexmk, pdflatex, pandoc), so a run that needs one of them is promised only when it is there. Use what exists when it is adequate.
 
 ## Make one
 ```

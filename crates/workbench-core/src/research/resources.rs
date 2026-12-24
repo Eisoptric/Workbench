@@ -172,7 +172,7 @@ impl FileStamp {
 
 /// Counts appended complete lines; truncation or a changed prefix starts fresh and records the protocol violation.
 fn count_lines(path: &Path, mut counted: Counted) -> Counted {
-    let Ok(mut file) = std::fs::File::open(path) else {
+    let Ok(mut file) = super::open_record(path) else {
         return counted;
     };
     let Ok(metadata) = file.metadata() else {

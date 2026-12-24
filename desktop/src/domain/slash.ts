@@ -31,10 +31,13 @@ export function contextSources(input: string): string {
   return /<workbench_context sources="([^"]*)">/.exec(input)?.[1] ?? "";
 }
 
-/** What went with a message that is worth saying: not the screen, which goes with every message. */
+/** What goes with every message: the screen, and the question the message box already names. */
+const ALWAYS_SENT = ["the screen you are on", "selected research question"];
+
+/** What went with a message that is worth saying: not what goes with every one. */
 export function shownSources(input: string): string {
   return [...input.matchAll(/<workbench_context sources="([^"]*)">/g)]
     .map((match) => match[1])
-    .filter((source) => source !== "the screen you are on")
+    .filter((source) => !ALWAYS_SENT.includes(source))
     .join(", ");
 }

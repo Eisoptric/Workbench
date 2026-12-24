@@ -396,7 +396,10 @@ impl Kernel {
         if server == RESEARCH_ID {
             let run = self.get_run(run_id)?;
             return Ok(
-                match self.research_agent_tool(tool, arguments, &run).await {
+                match self
+                    .research_agent_tool(tool, arguments, &run, action_id)
+                    .await
+                {
                     Ok(result) => completed(result),
                     Err(reason) => failed(&reason),
                 },

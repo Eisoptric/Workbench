@@ -1,4 +1,5 @@
-import { useCallback, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
+import { Activity, useCallback, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
+import { paneLimits } from "../../domain/panes.js";
 import { classes } from "./base/classes.js";
 import { t } from "../../domain/i18n.js";
 
@@ -24,17 +25,30 @@ export function Split(props: {
   open?: boolean;
   label: string;
   pane: ReactNode;
+  onDismiss?: () => void;
   children: ReactNode;
 }) {
   const { id, side, minimum = 120 } = props;
-  const [size, setSize] = useState(() => rememberedSize(id, props.size));
+  const [preferred, setSize] = useState(() => rememberedSize(id, props.size));
   const dragging = useRef<{ start: number; size: number } | null>(null);
   const vertical = side === "bottom";
 
+  const host = useRef<HTMLDivElement>(null);
+  const [available, setAvailable] = useState(0);
+  useLayoutEffect(() => {
+    const element = host.current!;
+    const measure = () => setAvailable(vertical ? element.clientHeight : element.clientWidth);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [vertical]);
+  const overlay = Boolean(props.onDismiss && available && available < 880);
+  const { min, max, size } = paneLimits(id, available, minimum, preferred);
+
   const apply = useCallback(
     (next: number) => {
-      const limit = (vertical ? window.innerHeight : window.innerWidth) * 0.7;
-      const bounded = Math.round(Math.min(Math.max(next, minimum), limit));
+      const bounded = Math.round(Math.min(Math.max(next, min), max));
       setSize(bounded);
       try {
         localStorage.setItem(`workbench-split-${id}`, String(bounded));
@@ -42,7 +56,7 @@ export function Split(props: {
         // Only where the splitter starts next time.
       }
     },
-    [id, minimum, vertical],
+    [id, min, max],
   );
 
   const position = (event: PointerEvent) => (vertical ? event.clientY : event.clientX);
@@ -67,12 +81,16 @@ export function Split(props: {
   }
 
   const open = props.open ?? true;
-  const pane = open ? (
-    <section className="flex min-h-0 min-w-0 flex-none flex-col overflow-hidden" aria-label={props.label} style={vertical ? { height: size } : { width: size }}>
+  const pane = (
+    <section onKeyDown={(event) => {
+      if (overlay && event.key === "Escape" && !event.defaultPrevented && !event.nativeEvent.isComposing) props.onDismiss?.();
+    }} className={classes("flex min-h-0 min-w-0 flex-none flex-col overflow-hidden", overlay && "absolute inset-y-0 right-0 z-20 w-[min(360px,90%)] border-l border-border bg-background shadow-lg")} aria-label={props.label} style={overlay ? undefined : vertical ? { height: size } : { width: size }}>
       {props.pane}
     </section>
-  ) : null;
-  const splitter = open ? (
+  );
+  // Keep a draft in the assistant while closed, without keeping its network subscriptions alive.
+  const visiblePane = props.onDismiss ? <Activity mode={open ? "visible" : "hidden"}>{pane}</Activity> : open ? pane : null;
+  const splitter = open && !overlay ? (
     <div
       className={classes("z-2 flex-none touch-none bg-[linear-gradient(var(--line),var(--line))] bg-no-repeat hover:bg-info/15 focus-visible:bg-info/15", vertical ? "-my-0.5 h-[5px] cursor-row-resize bg-[length:100%_1px] bg-center" : "-mx-0.5 w-[5px] cursor-col-resize bg-[length:1px_100%] bg-center")}
       role="separator"
@@ -80,10 +98,11 @@ export function Split(props: {
       aria-label={t("Resize {pane}", { pane: props.label })}
       aria-orientation={vertical ? "horizontal" : "vertical"}
       aria-valuenow={size}
-      aria-valuemin={minimum}
+      aria-valuemin={min}
+      aria-valuemax={max}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
-      onPointerUp={() => {
+      onLostPointerCapture={() => {
         dragging.current = null;
       }}
       onKeyDown={onKeyDown}
@@ -91,12 +110,13 @@ export function Split(props: {
   ) : null;
 
   return (
-    <div className={classes("flex min-h-0 min-w-0 flex-1", vertical && "flex-col")}>
-      {side === "left" ? pane : null}
+    <div ref={host} data-split={id} className={classes("relative flex min-h-0 min-w-0 flex-1", vertical && "flex-col")}>
+      {side === "left" ? visiblePane : null}
       {side === "left" ? splitter : null}
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col">{props.children}</div>
+      <div inert={open && overlay} className="flex min-h-0 min-w-0 flex-1 flex-col">{props.children}</div>
+      {open && overlay ? <button type="button" className="absolute inset-0 z-10 bg-(--scrim)" aria-label={t("Hide the research assistant")} onClick={props.onDismiss} /> : null}
       {side !== "left" ? splitter : null}
-      {side !== "left" ? pane : null}
+      {side !== "left" ? visiblePane : null}
     </div>
   );
 }

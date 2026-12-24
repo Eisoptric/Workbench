@@ -97,8 +97,6 @@ export default {
   "A plugin bundles skills, hooks and MCP servers in one folder with a plugin.json; Claude Code plugins (.claude-plugin/plugin.json) install as they are. Installing copies the folder, or clones the git repository, into the app and runs nothing: its hooks and local MCP servers each wait for your approval.":
     "A plugin bundles skills, hooks, and MCP servers in one folder with a plugin.json. Claude Code plugins (.claude-plugin/plugin.json) install as is. Installing copies the folder, or clones the git repository, into the app and runs nothing: its hooks and local MCP servers each wait for your approval.",
   "Choose Folder…": "Choose folder…",
-  "Turn Off": "Turn off",
-  "Turn On": "Turn on",
   "Remove {name}? Its files and its MCP servers are removed.": "Remove {name}? Its files and MCP servers will be removed.",
   "Allow These Hooks": "Allow these hooks",
   "No plugins installed.": "No plugins installed yet.",
@@ -130,6 +128,8 @@ export default {
   "telemetry.json as saved, for this page": "The telemetry.json file as the app saves it",
   "One event per line for Elastic, Splunk, Sentinel": "One event per line, for Elastic, Splunk, or Sentinel",
   "Info and up": "Info and above",
+  "1 MCP server (allow it under MCP & Skills)": "1 MCP server (allow it under MCP and skills)",
+  "{count} MCP servers (allow each under MCP & Skills)": "{count} MCP servers (allow each under MCP and skills)",
   "Warnings and up": "Warnings and above",
   "This runtime does not serve telemetry yet. Restart it to load the new version.": "This runtime doesn't provide telemetry yet. Restart it to load the new version.",
   "Empties the page and telemetry.json": "Clears this page and telemetry.json",

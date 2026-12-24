@@ -116,10 +116,13 @@ pub(crate) async fn open_permission_pane(body: Body) -> Answer {
         Some("screenRecording") => {
             "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
         }
+        Some("notifications") => "x-apple.systempreferences:com.apple.preference.notifications",
         _ => {
-            return Err(
-                CoreError::new(400, "which must be accessibility or screenRecording").into(),
-            );
+            return Err(CoreError::new(
+                400,
+                "which must be accessibility, screenRecording or notifications",
+            )
+            .into());
         }
     };
     if !cfg!(target_os = "macos") {

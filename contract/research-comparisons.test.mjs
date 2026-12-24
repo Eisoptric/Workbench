@@ -42,6 +42,18 @@ test("paired deltas report improvements, regressions, missing/error/input mismat
   assert.equal(lower.items.find((row) => row.sampleId === "a").change, "regressed");
 });
 
+test("right and wrong are compared sample by sample, as they are counted in the mean", async () => {
+  const { route, request } = await pair(
+    [{ sampleId: "a", scores: { correct: false } }, { sampleId: "b", scores: { correct: true } }, { sampleId: "c", scores: { correct: true } }],
+    [{ sampleId: "a", scores: { correct: true } }, { sampleId: "b", scores: { correct: false } }, { sampleId: "c", scores: { correct: true } }],
+  );
+  const compared = await workbench.api("POST", `${route}/comparisons`, { ...request, scorer: "correct" });
+  assert.deepEqual(compared.items.map((row) => row.change), ["improved", "regressed", "unchanged"]);
+  assert.equal(compared.summary.paired, 3);
+  assert.equal(compared.summary.excluded, 0);
+  assert.equal(compared.summary.meanDelta, 0);
+});
+
 test("slices read preserved metadata, explicit nested fields, and prefer a declared top-level category", async () => {
   const { route, request } = await pair([
     { sampleId: "a", metadata: { category: "names", group: { language: "zh" } } },
@@ -140,4 +152,18 @@ test("a run whose inputs changed while it ran is not compared as if it measured 
   assert.equal(result.summary.interval95, null, "no interval rests on a run that read other inputs");
   const across = await workbench.api("GET", `${route}/samples/a?runs=${runs[0].id},${runs[1].id}`);
   assert.equal(across.rows[1].comparison.result, "not_comparable", "nor beside it when one sample is read across runs");
+});
+
+test("paired studies compare treatments in metadata but still exclude a changed starting input", async () => {
+  const arm = (p) => [
+    { sampleId: "shared", input: { seed: 42, size: 100 }, metadata: { p }, scores: { s: p } },
+    { sampleId: "mismatch", input: { seed: 42, size: 100, p }, scores: { s: p } },
+  ];
+  const { route, request } = await ranPair(arm(0), arm(0.05));
+  const result = await workbench.api("POST", route + "/comparisons", request);
+  assert.equal(result.comparison.result, "comparable");
+  assert.equal(result.summary.paired, 1);
+  assert.equal(result.summary.excluded, 1);
+  assert.equal(result.summary.meanDelta, 0.05);
+  assert.equal(result.items.find((r) => r.sampleId === "mismatch").reason, "input_mismatch");
 });

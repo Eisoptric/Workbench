@@ -4,15 +4,29 @@ description: Analyse run outputs with scripts and make plots that do not mislead
 ---
 # Analysis and plots
 
-## Script it
-Keep analysis in a script in the project, taking run ids as arguments, so anyone can repeat it. The `analysis` kit has pandas and matplotlib. Read samples from `.workbench/research/runs/<id>/samples.jsonl`, reading only: never write there.
+## Script it, and run it as an experiment
+Keep analysis in a script in the project. The `analysis` kit has pandas and matplotlib. A figure or a number that goes into a report comes from an experiment that reads the finished runs, so that it leads to the script, the packages and the runs behind it:
 
-```python
-import json, pandas as pd
-rows = [json.loads(line) for line in open(f".workbench/research/runs/{run}/samples.jsonl")]
-frame = pd.json_normalize(rows)
 ```
-Save figures and tables outside tracked folders, or commit them deliberately. New untracked files make a new version next time. See `checkpoints-and-lineage`. To keep a figure or analysis JSON with its hash beside the run that produced it, see `analysis-outputs`.
+research_write { collection: "experiments", fields: { title: "Figure 2", kind: "analysis", command: ".venv/bin/python figures/layers.py",
+  inputs: { code: ["figures/layers.py"], runs: ["run_...", "run_..."] } } }     then freeze and start it
+```
+```python
+import json, os, pandas as pd
+frames = []
+for run in os.environ["WORKBENCH_INPUT_RUNS"].split(","):
+    folder = f".workbench/research/runs/{run}"            # the same path in the project and in a run
+    rows = [json.loads(line) for line in open(f"{folder}/samples.jsonl")]
+    frames.append(pd.json_normalize(rows).assign(run=run))  # run.json, metrics.jsonl and written/ are there too
+# Save figures and a JSON of the numbers to os.environ["WORKBENCH_RUN_OUTPUT"].
+```
+- The version holds the hash of every file it read, and refuses to run again on others. A run of `kind: "analysis"` completes when it wrote a file; it needs no samples.
+- Only runs that have ended, and only on this computer. Read there, never write.
+- Give the numbers of the figure in the JSON as well: the check of a report's figures reads it (`research_read what=claims`).
+- A version whose `runFilesAbsent` is not empty was frozen without those files of its runs, such as large ones left on a host. Say so beside the figure, or bring them and freeze again.
+- While you are still exploring, run the script from the project: set `WORKBENCH_INPUT_RUNS` and `WORKBENCH_RUN_OUTPUT` yourself. Keep what it saves out of tracked folders: new untracked files make a new version next time.
+
+To keep a figure or analysis JSON made elsewhere with its hash, see `analysis-outputs`.
 
 ## Plots
 - **One axis.** Two scales on one plot mislead. Use two plots.
@@ -27,4 +41,4 @@ Save figures and tables outside tracked folders, or commit them deliberately. Ne
 Round to what the interval justifies: `0.42 ± 0.05`, and not `0.4213`. Include n, the error count, and the run id.
 
 ## From analysis to claim
-Every figure in a report names the run and the script that made it. If you explored many views, say so, and treat anything found that way as a lead that needs a new test.
+Every figure in a report names the analysis run that made it. If you explored many views, say so, and treat anything found that way as a lead that needs a new test.

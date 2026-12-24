@@ -19,3 +19,20 @@ export function rememberScreen(screen: Screen): void {
     // Only where the app reopens.
   }
 }
+
+import { t } from "../../domain/i18n.js";
+export const subLabels = {
+  handoff: t("Handoff"),
+  map: t("Research map"),
+  lab: t("Analysis lab"),
+  compute: t("Compute"),
+  peer: t("Peer review"),
+  study: t("Autopilot"),
+  outputs: t("Deliverables"),
+  library: t("Literature"),
+  figures: t("Figures"),
+  manuscript: t("LaTeX"),
+  replay: t("Replay"),
+  trials: t("Ablations"),
+  monitor: t("Remote runs"),
+};

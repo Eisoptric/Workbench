@@ -62,10 +62,9 @@ impl Kernel {
             }
         }
         let (all_versions, _) = read_folder(&records.join("versions")).await?;
-        let versions: Vec<Value> = all_versions
+        let (versions, others): (Vec<Value>, Vec<Value>) = all_versions
             .into_iter()
-            .filter(|version| text(version, "experimentId") == id)
-            .collect();
+            .partition(|version| text(version, "experimentId") == id);
         if by_agent && !imported_only(&experiment, &versions) {
             return Err(CoreError::new(
                 403,
@@ -94,6 +93,13 @@ impl Kernel {
             ));
         }
 
+        if self.queue_holds(&version_ids).await {
+            return Err(CoreError::new(
+                409,
+                "Runs of this experiment are still in the queue. Stop the queue first.",
+            ));
+        }
+
         // Anything else that names the experiment, a version or a run keeps it where it is.
         let mut names: Vec<&str> = vec![id];
         names.extend(version_ids.iter().copied());
@@ -106,6 +112,22 @@ impl Kernel {
                 if names.iter().any(|name| written.contains(name)) {
                     referring.push(format!("{} ({collection})", text(&item, "id")));
                 }
+            }
+        }
+        // Nor is a run moved that a figure of another experiment is made from.
+        let (experiments, _) = read_folder(&records.join("experiments")).await?;
+        for item in experiments.iter().chain(&others) {
+            if text(item, "id") == id {
+                continue;
+            }
+            let read = [&item["inputs"], &item["declaredInputs"]]
+                .into_iter()
+                .flat_map(|inputs| crate::records::strings(inputs, "runs"));
+            if read
+                .into_iter()
+                .any(|read| runs.iter().any(|run| text(run, "id") == read))
+            {
+                referring.push(format!("{} (reads its runs)", text(item, "id")));
             }
         }
         if !referring.is_empty() {

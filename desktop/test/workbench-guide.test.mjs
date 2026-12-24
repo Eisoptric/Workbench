@@ -8,7 +8,7 @@ import { assistantRole, assistantRunMode, CHAT_MODES, chatModeOf } from "../src/
 import { isWaitingStep, runSteps } from "../src/domain/conversation.ts";
 import { isAtEnd } from "../src/domain/follow.ts";
 import { shownSources } from "../src/domain/slash.ts";
-import { assistantInstructions, GUIDE_PLACES, guideIn, guidePlace, HELP_REQUESTS, isWorkScreen, quitQuestion, SCREENS, statusText, TOUR_STEPS, windowTitle, workbenchState } from "../src/domain/workbench.ts";
+import { assistantInstructions, batchName, GUIDE_PLACES, guideIn, guidePlace, HELP_REQUESTS, isWorkScreen, jobName, missedText, noticeText, quitQuestion, SCREENS, statusText, TOUR_STEPS, windowTitle, workbenchState } from "../src/domain/workbench.ts";
 
 const presentation = fileURLToPath(new URL("../src/presentation", import.meta.url));
 const sources = readdirSync(presentation, { recursive: true }).filter((name) => String(name).endsWith(".tsx")).map((name) => readFileSync(path.join(presentation, String(name)), "utf8")).join("\n");
@@ -85,6 +85,7 @@ test("a chat's mode says what the assistant may do, and a chat nobody has set on
 test("a message says what went with it, leaving out the screen that goes with every message", () => {
   const block = (name) => `<workbench_context sources="${name}">x</workbench_context>`;
   assert.equal(shownSources(`hi${block("the screen you are on")}`), "");
+  assert.equal(shownSources(`hi${block("selected research question")}${block("the screen you are on")}`), "", "the message box names the question already");
   assert.equal(shownSources(`hi${block("a.py; b.py")}${block("the screen you are on")}${block("sample s1")}`), "a.py; b.py, sample s1");
 });
 
@@ -106,4 +107,34 @@ test("quitting asks first only while something still works, and names only what 
   const runs = quitQuestion({ chats: 0, runs: 3, commands: 0 });
   assert.match(runs, /Experiment runs on this computer: 3/);
   assert.match(runs, /can be resumed later/);
+  assert.match(quitQuestion({ chats: 0, runs: 1, commands: 0, waiting: 4 }), /goes on when the app opens again.*waiting in it: 4/);
+});
+
+test("what ended while the app was closed is told once in a few lines, and chats' turns are not part of it", () => {
+  const notice = (kind, status, title) => ({ id: title, at: "", kind, status, title });
+  assert.equal(missedText([]), "");
+  assert.equal(missedText([notice("turn_ended", "completed", "Task: x")]), "");
+  assert.equal(missedText([notice("run_ended", "interrupted", "Probe v1"), notice("turn_ended", "completed", "x")]), "While the app was closed or starting:\nAn experiment run did not complete: Probe v1");
+  const many = missedText(["a", "b", "c", "d", "e"].map((title) => notice("run_ended", "completed", title))).split("\n");
+  assert.deepEqual([many.length, many[1], many.at(-1)], [5, "An experiment run completed: c", "And 2 more, in Experiments."]);
+});
+
+test("a notice says what happened and to what, and does not call an unfinished queue done", () => {
+  const said = (kind, status) => noticeText({ id: "n", at: "", kind, status, title: "Probe v3" });
+  assert.deepEqual(said("run_ended", "completed"), { title: "An experiment run completed", body: "Probe v3" });
+  assert.equal(said("run_ended", "protocol_error").title, "An experiment run did not complete");
+  assert.equal(said("run_ended", "timed_out").title, "An experiment run was stopped at its time limit");
+  assert.equal(noticeText({ id: "n", at: "", kind: "turn_ended", status: "completed", title: "Task: x", goesOn: { runs: 1, batches: [] } }).title, "Waiting for the runs it started");
+  assert.equal(said("queue_ended", "completed").title, "The queue is done");
+  assert.equal(said("queue_ended", "incomplete").title, "The queue ended before all of it completed");
+  assert.equal(noticeText({ id: "n", at: "", kind: "queue_ended", status: "completed", title: "Probe v3, 4 seeds" }, (text, params) => (params ? `${text} ${JSON.stringify(params)}` : text)).body, '{version}, {count} seeds {"version":"Probe v3","count":"4"}');
+  assert.deepEqual(["Probe v3, 1 seeds", "3 versions", "Probe v3", "My own name, 4 seeds"].map((title) => batchName(title)), ["Probe v3, 1 seed", "3 versions", "Probe v3", "My own name, 4 seeds"]);
+  assert.deepEqual(["seed 11", "Probe v3"].map((label) => jobName(label)), ["Seed 11", "Probe v3"]);
+  assert.equal(said("turn_waiting", "waiting_approval").title, "A task needs your decision");
+  assert.equal(said("turn_ended", "failed").title, "A task failed");
+});
+
+test("a task whose last answer was cut off is not told as finished", () => {
+  const notice = { id: "n", at: "", kind: "turn_ended", status: "completed", title: "Task: x", cutShort: "length" };
+  assert.equal(noticeText(notice).title, "A task stopped before it was finished");
 });

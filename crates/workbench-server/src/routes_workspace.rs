@@ -12,10 +12,11 @@ use workbench_core::{CoreError, Kernel};
 use workbench_domain::js;
 use workbench_domain::skills::public_address::parse_public_address;
 use workbench_telemetry::{Kind, Span};
-use workbench_tools::public_host::{SystemLookup, fetch_public};
+use workbench_tools::public_host::SystemLookup;
 use workbench_tools::run_captured;
 use workbench_tools::sandbox::Platform;
 use workbench_tools::shell::{process_env, shell_invocation};
+use workbench_tools::web::fetch_noted;
 
 use crate::routes::{Answer, Body, Failure, Shared, body_of, given, ok};
 use crate::routes_admin::wanted;
@@ -310,7 +311,7 @@ async fn proxied_page(target: &str) -> Result<(String, String), String> {
     ];
     let mut hop = 0;
     let response = loop {
-        let response = fetch_public(&current, &headers, Arc::new(SystemLookup)).await?;
+        let response = fetch_noted(&current, &headers, Arc::new(SystemLookup)).await?;
         let location = response
             .status()
             .is_redirection()

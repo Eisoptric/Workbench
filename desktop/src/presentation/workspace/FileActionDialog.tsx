@@ -32,7 +32,7 @@ export function FileActionDialog(props: { action: FileAction; onSubmit: (path: s
     <DialogContent initialFocus={input}>
       <DialogHeader><DialogTitle>{rename ? t("Rename file") : t("New file")}</DialogTitle><DialogDescription>{t("Enter a path relative to the project. Existing files are never replaced.")}</DialogDescription></DialogHeader>
       <form className="grid gap-4" onSubmit={(event) => { event.preventDefault(); void submit(); }}>
-        <Field label={t("File path")}><Input ref={input} value={path} onChange={(event) => setPath(event.target.value)} spellCheck={false} autoComplete="off" disabled={busy} /></Field>
+        <Field label={t("File path")}><Input ref={input} className="font-mono text-xs" value={path} onChange={(event) => setPath(event.target.value)} spellCheck={false} autoComplete="off" disabled={busy} /></Field>
         {problem ? <Notice tone="bad">{problem}</Notice> : null}
         <DialogFooter><Button type="button" variant="outline" disabled={busy} onClick={props.onClose}>{t("Cancel")}</Button><Button type="submit" disabled={busy || !path.trim()}>{busy ? t("Saving…") : rename ? t("Rename") : t("Create file")}</Button></DialogFooter>
       </form>

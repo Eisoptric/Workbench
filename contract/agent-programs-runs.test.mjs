@@ -774,3 +774,43 @@ test("Stopping a Codex turn ends the program and closes its token", async () => 
     await workbench.stop();
   }
 });
+
+test("the explicitly selected Codex owns its login, ignores personal configuration and cannot be signed out by Workbench", async () => {
+  const owner = await startWithPrograms({ install: ["codex"] });
+  try {
+    const app = await startWithPrograms({ env: { WORKBENCH_CODEX_CLI: owner.placed.codex, OPENAI_API_KEY: "stray", CODEX_HOME: "ignored" } });
+    try {
+      await owner.scenario({ status: { stdout: "Logged in using ChatGPT\n" }, steps: [
+        { send: { type: "thread.started", thread_id: "external-session" } },
+        { send: { type: "item.completed", item: { id: "m", type: "agent_message", text: "ready" } } },
+        { send: { type: "turn.completed", usage: { input_tokens: 10, output_tokens: 2 } } },
+      ] });
+      assert.deepEqual(await app.api("GET", "/codex/status"), { external: true, configDir: "", loggedIn: true, authMethod: "chatgpt" });
+      assert.equal((await app.call("POST", "/codex/logout", {})).status, 409);
+      assert.equal((await app.call("POST", "/codex/sign-in", { mode: "device" })).status, 409);
+      const agent = await coder(app, "codex", { model: "default" });
+      const turn = await runToEnd(app, agent.id, { input: "check", mode: "ask" });
+      assert.equal(turn.output, "ready");
+      const program = (await owner.journal()).find((entry) => entry.args?.[0] === "exec");
+      for (const option of ["--ignore-user-config", "--no-subagents", "read-only", "sandbox_workspace_write.network_access=false"]) assert.ok(program.args.includes(option));
+      assert.equal(program.env.CODEX_HOME, undefined);
+      assert.equal(program.env.OPENAI_API_KEY, undefined);
+      const followup = await runToEnd(app, agent.id, { input: "next", mode: "ask", threadId: turn.threadId });
+      assert.equal(followup.status, "completed");
+      const resumed = (await owner.journal()).filter((entry) => entry.args?.[0] === "exec").at(-1);
+      assert.ok(resumed.args.join(" ").includes("resume external-session"));
+      assert.ok(resumed.args.includes("--ignore-user-config"));
+      assert.ok(!resumed.args.includes("--no-subagents"));
+      assert.ok(resumed.args.includes("read-only"));
+    } finally { await app.stop(); }
+  } finally { await owner.stop(); }
+});
+
+test("a relative Codex override cannot select a project executable or fall back to another profile", async () => {
+  const app = await startWithPrograms({ env: { WORKBENCH_CODEX_CLI: "./codex" } });
+  try {
+    const status = await app.api("GET", "/codex/status");
+    assert.equal(status.installed, false);
+    assert.equal(status.loggedIn, false);
+  } finally { await app.stop(); }
+});

@@ -1,0 +1,33 @@
+{
+ "questions/question_fb5a6f99edabb841.json": {
+  "title": "小模型學到的是規則，還是名字的位置？"
+ },
+ "hypotheses/hypothesis_527071540533b37d.json": {
+  "title": "只用一種名字順序訓練時，它學到的是正確名字的位置，而不是「只說過一次」。"
+ },
+ "hypotheses/hypothesis_d299014f379775ee.json": {
+  "title": "訓練得更久就能修正這個問題。"
+ },
+ "experiments/experiment_8a7a8e3add739086.json": {
+  "title": "只用一種順序訓練"
+ },
+ "experiments/experiment_a7dd0045e14f92bf.json": {
+  "title": "只問訓練過的那種順序"
+ },
+ "experiments/experiment_e97eac1f4ef1f4fb.json": {
+  "title": "兩種順序都訓練"
+ },
+ "experiments/experiment_d5993a141ce21872.json": {
+  "title": "圖 1：沒看過的那種順序"
+ },
+ "findings/finding_3a3eab4b7c9eeac7.json": {
+  "text": "只用一種順序訓練 800 步後，答錯的全部是重複第一個名字的句子。「只說過一次」和「出現在前面」這兩個權重一起變大，所以模型無從分辨哪一個才是規則。"
+ },
+ "findings/finding_5846a8607769c593.json": {
+  "text": "讓訓練句子有變化才修正了問題，多訓練幾步並沒有用。只問簡單順序的分數，不能拿來和其他分數比較。"
+ },
+ "studio/studio_600dd6dddd6d21f5.json": {
+  "title": "規則還是位置？這些執行說明了什麼",
+  "content": "# 規則還是位置？這些執行說明了什麼\n\n只有幾個數字的模型讀「When Mary and John went to the store, John gave a book to」，再從兩個名字中選一個。正確答案是只說過一次的那個。\n\n| 訓練資料 | 種子數 | 800 步後答對 |\n|---|---|---|\n| 一種順序 | 3 | 74% |\n| 兩種順序 | 3 | 100% |\n\n在沒看過的順序上，第一個模型答對 47.9%，第二個 100%（圖 1，run_9fa13f0a06325db6）。多訓練幾步沒有用：可以比較 run_99921d3d074dd570 第 50 步之後的結果和 run_9d00fa924ea3b6ef。\n\n執行：一種順序是 run_99921d3d074dd570, run_7bc5b2fd2c50b426, run_6099f1ab64d68066，兩種順序是 run_9d00fa924ea3b6ef, run_554fef315dafdceb, run_aee3281773d8192d。\n\n**限制。** 只有 32 題、三個種子，而且這個模型就是為了示範而做的。\n"
+ }
+}

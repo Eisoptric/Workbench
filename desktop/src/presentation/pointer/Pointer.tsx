@@ -72,7 +72,7 @@ export function Pointer() {
         <svg width="26" height="30" viewBox="0 0 26 30" className="-translate-x-[3px] -translate-y-[2px] drop-shadow-[0_2px_4px_rgba(0,0,0,0.35)]">
           <path d="M3 2 L3 24 L9 18.5 L13 27.5 L17 25.7 L13.2 17 L21 17 Z" fill={INK} stroke={IVORY} strokeWidth="1.8" strokeLinejoin="round" />
         </svg>
-        <span className="absolute top-6 left-5 flex items-center gap-1 rounded-full py-0.5 pr-2 pl-1.5 text-[11px] font-semibold whitespace-nowrap shadow-md" style={{ background: INK, color: IVORY, boxShadow: `0 0 0 1px ${IVORY_LINE}, 0 4px 10px rgba(0, 0, 0, 0.35)` }}>
+        <span className="absolute top-6 left-5 flex items-center gap-1 rounded-full py-0.5 pr-2 pl-1.5 text-2xs font-semibold whitespace-nowrap shadow-md" style={{ background: INK, color: IVORY, boxShadow: `0 0 0 1px ${IVORY_LINE}, 0 4px 10px rgba(0, 0, 0, 0.35)` }}>
           {/* the app's icon: at this size the mark's serifs close up, so the brand asks for the icon instead. */}
           <img src={workbenchMark} alt="" width={15} height={15} />
           {shown.kind === "type" ? t("Workbench · typing…") : "Workbench"}

@@ -1,4 +1,4 @@
-import { ASSISTANT_NAME, assistantChats, NEW_CHAT, RESEARCH_TOOLS, TASK_PREFIX } from "../domain/assistant.js";
+import { ASSISTANT_NAME, assistantChats, NEW_CHAT, RESEARCH_TOOLS, TASK_PREFIX, titleFromMessage } from "../domain/assistant.js";
 import { isBusy } from "../domain/conversation.js";
 import { t } from "../domain/i18n.js";
 import type { Agent, ChatMode, Conversation, Model, RunMode } from "../domain/model.js";
@@ -79,7 +79,7 @@ export class AssistantService {
 
   /** Hands work to an agent in its own worktree, so nothing reaches the project until it is merged. */
   async startTask(agent: Agent, projectId: string, prompt: string, mode: ChatMode = "delegate"): Promise<Conversation> {
-    const title = TASK_PREFIX + prompt.split("\n")[0].slice(0, 80);
+    const title = TASK_PREFIX + titleFromMessage(prompt);
     const thread = await this.catalog.createThread(agent.id, title, projectId);
     await this.catalog.setChatMode(thread.id, mode);
     await this.catalog.isolateThread(thread.id);

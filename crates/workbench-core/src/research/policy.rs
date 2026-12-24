@@ -12,6 +12,7 @@ use workbench_domain::research::{
 use workbench_domain::skills::patch::{FileChange, parse_patch};
 use workbench_domain::time::{iso_time, now_millis};
 
+use super::freeze::SEED_OF;
 use super::{RECORDS, is_link, pretty, read_folder, read_record, write_whole};
 use crate::records::text;
 use crate::{CoreError, Kernel, locked};
@@ -148,7 +149,9 @@ impl Kernel {
         Some((project, root, records))
     }
 
-    /// Paths locked for agents: those the policy names, and the data and scorers of each experiment's newest version.
+    /// Paths locked for agents: those the policy names, and the data and scorers of each experiment's newest version. One made
+    /// for a seed of an older version is not the newest: what the experiment measures on now stays locked. Nor is one that came
+    /// from elsewhere, in a bundle, which anybody can write.
     pub(super) async fn locked_paths(&self, records: &Path, policy: &Value) -> Vec<String> {
         let released = crate::records::strings(policy, "released");
         let mut paths = crate::records::strings(policy, "locked");
@@ -156,7 +159,10 @@ impl Kernel {
             return paths;
         };
         let mut newest: BTreeMap<&str, &Value> = BTreeMap::new();
-        for version in &versions {
+        let own = |version: &&Value| {
+            version[SEED_OF].is_null() && version["archived"] != true && version["imported"] != true
+        };
+        for version in versions.iter().filter(own) {
             let number = |item: &Value| item.get("number").and_then(Value::as_u64).unwrap_or(0);
             let experiment = text(version, "experimentId");
             if newest
@@ -195,6 +201,16 @@ impl Kernel {
             .flatten()
             .unwrap_or_else(no_policy);
         Ok(self.locked_paths(&records, &policy).await)
+    }
+
+    /// Whether a path of the project is locked for agents, by itself or with the folder it is in.
+    pub(super) async fn research_is_locked(
+        &self,
+        project: &str,
+        path: &str,
+    ) -> Result<bool, CoreError> {
+        let locked = self.research_locked_paths(project).await?;
+        Ok(policy_verdict(&locked, path, None) == PolicyVerdict::Locked)
     }
 
     /// Locks the user lifted are over once a new version is frozen: it locks what it uses.
@@ -455,6 +471,35 @@ impl Kernel {
         Some(signatures)
     }
 
+    /// Advance only the one file just written through research_write. Concurrent edits remain visible.
+    pub(super) async fn note_hypothesis_write(&self, run: &Value, record: &Value) {
+        let Some((_, _, records)) = self.run_scope(run).await else {
+            return;
+        };
+        let file = format!("{}.json", text(record, "id"));
+        let name = format!("{RECORDS}/hypotheses/{file}");
+        let path = records.join("hypotheses").join(file);
+        let Ok(expected) = pretty(record) else { return };
+        let Some(current) = self.protected_signatures(run).await else {
+            return;
+        };
+        let Some(signature) = current.get(&name) else {
+            return;
+        };
+        if is_link(&path).await || tokio::fs::read(path).await.ok().as_ref() != Some(&expected) {
+            return;
+        }
+        if let Some(baseline) = locked(&self.research.baselines).get_mut(text(run, "id")) {
+            baseline.insert(name.clone(), *signature);
+        }
+        self.note_research_event(
+            run,
+            json!({"kind":"assisted","path":name,"tool":"research_write","policyRevision":0,
+          "recordRevision":record["revision"],"changeSha256":sha256_hex(&expected)}),
+        )
+        .await;
+    }
+
     /// Starts following a run's protected files, unless they already are.
     pub(crate) async fn research_watch_run(&self, run: &Value) {
         let id = text(run, "id").to_owned();
@@ -482,7 +527,7 @@ impl Kernel {
         let Some(now) = self.protected_signatures(run).await else {
             return;
         };
-        let changed: Vec<String> = {
+        let (changed, differences) = {
             let mut baselines = locked(&self.research.baselines);
             let Some(before) = baselines.get(id) else {
                 baselines.insert(id.to_owned(), now);
@@ -494,18 +539,45 @@ impl Kernel {
                     before.get(*path).is_some_and(|held| held != *signature)
                 })
                 .map(|(path, _)| path.clone())
-                .collect();
+                .chain(before.keys().filter(|p| !now.contains_key(*p)).cloned())
+                .collect::<Vec<String>>();
+            let differences=changed.iter().map(|p|json!({"path":p,"before":before.get(p).copied().flatten().map(|(n,t)|format!("{n} B @ {t}")),"after":now.get(p).copied().flatten().map(|(n,t)|format!("{n} B @ {t}"))})).collect::<Vec<_>>();
             baselines.insert(id.to_owned(), now);
-            changed
+            (changed, differences)
         };
         if !changed.is_empty() {
             self.note_research_event(
                 run,
                 json!({
-                    "kind": "integrity_changed", "paths": changed, "afterTool": tool,
+                    "kind": "integrity_changed", "paths": changed, "afterTool": tool,"differences":differences,
                 }),
             )
             .await;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn seeds_of_an_older_version_leave_what_the_newest_measures_on_locked() {
+        let (kernel, data) = crate::testing::kernel().await;
+        let folder = data.path().join("versions");
+        std::fs::create_dir_all(&folder).expect("a folder");
+        let version = |id: &str, number: u64, path: &str| json!({ "id": id, "revision": 1, "schemaVersion": SCHEMA_VERSION, "experimentId": "experiment_a", "number": number, "inputs": [{ "role": "data", "path": path }] });
+        let mut seed = version("version_3", 3, "old.jsonl");
+        seed[SEED_OF] = json!("version_1");
+        for made in [
+            version("version_1", 1, "old.jsonl"),
+            version("version_2", 2, "eval.jsonl"),
+            seed,
+        ] {
+            let file = folder.join(format!("{}.json", text(&made, "id")));
+            std::fs::write(file, made.to_string()).expect("the version is written");
+        }
+        let locked = kernel.locked_paths(data.path(), &no_policy()).await;
+        assert_eq!(locked, ["eval.jsonl"]);
     }
 }

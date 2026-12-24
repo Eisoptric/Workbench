@@ -1,10 +1,12 @@
 //! The one door to every provider: for each request it picks which key to send (the model's own, else its provider's) and which
 //! module talks to the provider, and prices what the call used.
+use std::collections::HashSet;
 use std::future::Future;
 use std::io;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Instant;
 
+use regex::Regex;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use workbench_domain::llm::{CallToPrice, llm_provider, price_call, runs_on_plan};
@@ -132,15 +134,77 @@ fn provider_or_openai(provider: &str) -> &str {
     }
 }
 
+/// How long a reply every model can give. One that refuses a request for more is asked for this.
+const SHORT_REPLY: u64 = 4096;
+
+/// Whether a provider refused a request because it asked for a longer reply than the model gives, than there is room for after
+/// what it was sent, or than the account may ask for at once.
+fn asks_for_too_long_a_reply(error: &LlmError) -> bool {
+    static NAMED: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)max_?(completion_?|output_?)?tokens|(completion|output) tokens|max_new_tokens|maximum tokens|maximum context length").expect("a valid pattern")
+    });
+    static COUNTED: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)tokens|credits").expect("a valid pattern"));
+    match error.status {
+        Some(400 | 422) => NAMED.is_match(&error.message),
+        // The reply asked for counts toward what an account may use in a minute, and toward what it can pay.
+        Some(402 | 413 | 429) => COUNTED.is_match(&error.message),
+        _ => false,
+    }
+}
+
+/// Whether that refusal is about the model's replies alone, so that the next one meets it as well, however little it is sent.
+fn never_replies_as_long(error: &LlmError) -> bool {
+    static SENT: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)context|input|prompt|messages").expect("a valid pattern")
+    });
+    matches!(error.status, Some(400 | 422)) && !SENT.is_match(&error.message)
+}
+
 /// Sends calls to providers.
 pub struct Broker<V> {
     vault: Arc<V>,
     http: Http,
+    /// The models that have refused to give a long reply, by address and name, so that each is asked for one only once.
+    short: Mutex<HashSet<String>>,
 }
 
 impl<V: KeyVault> Broker<V> {
     pub fn new(vault: Arc<V>, http: Http) -> Self {
-        Self { vault, http }
+        Self {
+            vault,
+            http,
+            short: Mutex::default(),
+        }
+    }
+
+    /// One request, asked again for a shorter reply when the model does not give one as long.
+    async fn ask(
+        &self,
+        adapter: Adapter,
+        request: &mut ChatRequest,
+    ) -> Result<Completion, LlmError> {
+        let model = format!("{} {}", request.base_url, request.model);
+        let long = request.max_output.is_some_and(|most| most > SHORT_REPLY);
+        if long && self.short.lock().is_ok_and(|short| short.contains(&model)) {
+            request.max_output = Some(SHORT_REPLY);
+        } else if long {
+            match adapter.complete(&self.http, request).await {
+                Err(error) if asks_for_too_long_a_reply(&error) => {
+                    request.max_output = Some(SHORT_REPLY);
+                    let answer = adapter.complete(&self.http, request).await;
+                    if answer.is_ok()
+                        && never_replies_as_long(&error)
+                        && let Ok(mut short) = self.short.lock()
+                    {
+                        short.insert(model);
+                    }
+                    return answer;
+                }
+                other => return other,
+            }
+        }
+        adapter.complete(&self.http, request).await
     }
 
     pub fn http(&self) -> &Http {
@@ -350,14 +414,14 @@ impl<V: KeyVault> Broker<V> {
             .messages
             .iter()
             .any(|item| item.role == Role::Tool || !item.tool_calls.is_empty());
-        let mut completion = match adapter.complete(&self.http, &request).await {
+        let mut completion = match self.ask(adapter, &mut request).await {
             Err(error) if native && matches!(error.status, Some(400 | 422)) => {
                 eprintln!(
                     "[llm] chat {request_model} via {} refused native tool turns ({error}); sent them as text",
                     adapter.id()
                 );
                 request.messages = flatten_tool_turns(&input.messages, |_| false);
-                adapter.complete(&self.http, &request).await?
+                self.ask(adapter, &mut request).await?
             }
             other => other?,
         };

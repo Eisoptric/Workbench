@@ -17,6 +17,9 @@ Finish with what the person needs, and nothing that makes the work look more fin
 4. **Where everything is**: the report's path, run ids, where the weights are.
 5. **Suggested next step**, one, with its estimated cost.
 
+## Before you send it
+If your answer states results, check it: `research_read` with `what: "claims"`, and your draft as `text` with the run ids in it. Correct each figure that is `nowhere` or only `aside`, or say where it comes from. The person can run the same check on what you send.
+
 ## Offer a guide
 You can write a mark on its own line to box a place on screen, for example `[[workbench:show tasks-new]]`. Use the places you were told about.
 

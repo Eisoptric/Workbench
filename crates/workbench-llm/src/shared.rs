@@ -8,7 +8,7 @@ use serde_json::{Map, Value, json};
 use workbench_store::json;
 
 use crate::http::LlmError;
-use crate::{Arguments, ChatMessage, Completion, Replay, Role, TokenUsage, ToolCall};
+use crate::{Arguments, ChatMessage, Completion, CutShort, Replay, Role, TokenUsage, ToolCall};
 
 /// Asks the model to go on after tool results sent as text (the format before native tool turns).
 pub const CONTINUE_AFTER_TOOLS: &str = "Continue from the tool results above: use more tools if the task needs them, otherwise give your answer.";
@@ -115,6 +115,7 @@ pub(crate) fn choice(
         content: visible,
         thinking: join_thinking(thinking, &tagged),
         tool_calls,
+        cut_short: None,
         replay,
         usage: TokenUsage {
             cached: usage.cached.filter(|count| *count != 0),
@@ -122,6 +123,56 @@ pub(crate) fn choice(
             ..usage
         },
         usage_record: None,
+    }
+}
+
+/// A reply with why it was cut short, when it was. What was written before a provider declined is no answer, and none of its
+/// calls are to be run.
+pub(crate) fn cut_short(reply: Completion, reason: Option<CutShort>) -> Completion {
+    match &reason {
+        Some(CutShort::Declined(_)) => Completion {
+            content: String::new(),
+            tool_calls: Vec::new(),
+            replay: None,
+            cut_short: reason,
+            ..reply
+        },
+        _ => Completion {
+            cut_short: reason,
+            ..reply
+        },
+    }
+}
+
+/// Refuses an answer that holds an error where its choices belong, as some servers send with a status that says all is well.
+pub(crate) fn with_choices(completion: Value) -> Result<Value, LlmError> {
+    let error = &completion["error"];
+    if completion["choices"][0].is_object() || error.is_null() {
+        return Ok(completion);
+    }
+    let said = error["message"].as_str().or_else(|| error.as_str());
+    Err(LlmError::new(
+        None,
+        said.map_or_else(|| error.to_string(), str::to_owned),
+    ))
+}
+
+/// Why a Chat Completions reply ended early, by its choice: the format most servers speak.
+pub(crate) fn chat_cut_short(choice: &Value) -> Option<CutShort> {
+    let refusal = choice["message"]["refusal"]
+        .as_str()
+        .filter(|said| !said.trim().is_empty());
+    match choice["finish_reason"].as_str() {
+        _ if refusal.is_some() => Some(CutShort::Declined(refusal.map(str::to_owned))),
+        Some("length") => Some(CutShort::Length),
+        // The model's own limit, as Mistral says it.
+        Some("model_length") => Some(CutShort::Length),
+        Some("content_filter") => Some(CutShort::Declined(None)),
+        // DeepSeek when it is overloaded, and what stands between an app and other providers when one of those fails.
+        Some(why @ ("insufficient_system_resource" | "error")) => {
+            Some(CutShort::Interrupted(why.to_owned()))
+        }
+        _ => None,
     }
 }
 

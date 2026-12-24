@@ -5,6 +5,7 @@ pub mod diff;
 pub mod hooks;
 pub mod js;
 pub mod llm;
+pub mod notebook;
 pub mod permissions;
 pub mod policies;
 pub mod prompt;

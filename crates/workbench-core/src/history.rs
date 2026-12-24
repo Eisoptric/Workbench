@@ -10,7 +10,7 @@ use workbench_domain::js;
 use workbench_domain::prompt::{
     PromptInput, RunMode, build_system_prompt, explain_run_error, number_of,
 };
-use workbench_domain::skill_files::skills_prompt;
+use workbench_domain::skill_files::{SKILL_LIST_LIMIT, share_out, skills_prompt};
 use workbench_domain::time::{iso_time, now_millis};
 use workbench_llm::{
     CallContext, ChatMessage, ChatToolCall, Completion, CompletionInput, ImagePart, Replay, Role,
@@ -25,14 +25,40 @@ use crate::run_images::load_images;
 use crate::skill_files::list_skills;
 use crate::{CoreError, Kernel, log};
 
+/// How long a reply an agent is given room for unless it says otherwise, in tokens. A model that thinks before it answers does
+/// both in it.
+pub(crate) const REPLY_ROOM: u32 = 16_000;
+/// What agents were given before, and no screen ever set: one that has it was never asked. A longer report or program was cut.
+const EARLIER_ROOM: f64 = 4_000.0;
+
+/// The room for one reply of this agent.
+fn reply_room(agent: &Value) -> u64 {
+    let room = number_of(
+        agent.get("maxOutput"),
+        f64::from(REPLY_ROOM),
+        1.0,
+        128_000.0,
+    );
+    if room == EARLIER_ROOM {
+        u64::from(REPLY_ROOM)
+    } else {
+        room as u64
+    }
+}
+
 const CONTINUE_AFTER_TOOLS: &str = "Continue from the tool results above: use more tools if the task needs them, otherwise give your answer.";
 /// A call the turn never ran (it paused for approval or a wait first): providers need a result for every call.
 const NOT_RUN: &str = r#"{"status":"not_run","reason":"Not run: the turn paused before this call. Call it again if it is still needed."}"#;
 
-/// Screenshots, and computer-use actions that return the screen after acting.
+/// Screenshots, computer-use actions that return the screen after acting, and a notebook's cells that drew a picture.
 fn carries_image(action: &Value) -> bool {
     let tool = text(action, "toolId");
-    tool.contains("screenshot") || tool.starts_with("computer_")
+    tool.contains("screenshot")
+        || tool.starts_with("computer_")
+        || (matches!(tool, "research_notebook" | "research_read")
+            && action["result"]["image"]
+                .as_str()
+                .is_some_and(|image| image.starts_with("data:image/")))
 }
 
 /// The images in steps' results, the latest two.
@@ -271,6 +297,8 @@ impl Kernel {
                 turns[index + 1..]
                     .iter()
                     .filter(|item| finished(item))
+                    // A provider that declined a message would decline each later one that carries it along.
+                    .filter(|item| text(item, "cutShort") != "declined")
                     .rev()
                     .map(|item| (*item).clone())
                     .collect()
@@ -659,12 +687,17 @@ impl Kernel {
                 &self.enabled_plugin_folders(),
             )
             .await;
-            skills_prompt(
-                &listed
-                    .into_iter()
-                    .map(|skill| (skill.name, skill.description))
-                    .collect::<Vec<_>>(),
-            )
+            let mut listed: Vec<(String, String)> = listed
+                .into_iter()
+                .map(|skill| (skill.name, skill.description))
+                .collect();
+            // Each is listed as "- name: description".
+            let names: usize = listed.iter().map(|(name, _)| js::length(name) + 4).sum();
+            share_out(
+                listed.iter_mut().map(|(_, description)| description),
+                SKILL_LIST_LIMIT.saturating_sub(names),
+            );
+            skills_prompt(&listed)
         } else {
             String::new()
         };
@@ -746,9 +779,7 @@ impl Kernel {
                     messages,
                     tools,
                     temperature: Some(number_of(agent.get("temperature"), 0.2, 0.0, 2.0)),
-                    max_output: Some(
-                        number_of(agent.get("maxOutput"), 4000.0, 1.0, 128_000.0) as u64
-                    ),
+                    max_output: Some(reply_room(agent)),
                     low_thinking: false,
                 },
             )

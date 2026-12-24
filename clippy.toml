@@ -4,4 +4,8 @@ disallowed-methods = [
   { path = "reqwest::RequestBuilder::send", reason = "use workbench_telemetry::network::SendNoted::send_noted, so the request is on the record" },
   { path = "reqwest::Client::execute", reason = "use workbench_telemetry::network::SendNoted::send_noted, so the request is on the record" },
   { path = "reqwest::get", reason = "use workbench_telemetry::network::SendNoted::send_noted, so the request is on the record" },
+  # The SDK's own, which know nothing of the record.
+  { path = "workbench_sandbox::public_host::fetch_public", reason = "use workbench_tools::web::fetch_noted, so the request is on the record" },
+  { path = "workbench_sandbox::public_host::request_through", reason = "use workbench_telemetry::network::SendNoted::send_noted, so the request is on the record" },
+  { path = "workbench_programs::fetch_resumable", reason = "use crate::download::download in workbench-core, so the request is on the record" },
 ]

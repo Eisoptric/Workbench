@@ -14,7 +14,7 @@ use workbench_domain::js;
 use workbench_domain::new_id;
 use workbench_domain::permissions::Effect;
 use workbench_domain::policies::{
-    GuardrailMode, autonomy_of, is_read_only_call, is_sensitive_operation,
+    GuardrailMode, autonomy_of, is_read_only_call, is_sensitive_operation, spends_money,
 };
 use workbench_domain::prompt::{RunMode, read_only_refusal_for};
 use workbench_domain::time::iso_time;
@@ -651,8 +651,10 @@ impl SkillsBridge {
         let asks = match ruled.as_ref().map(|decision| decision.effect) {
             Some(Effect::Allow) => false,
             Some(Effect::Ask) => true,
+            // Renting a machine spends the person's money, so it asks in every mode.
             _ => {
-                self.approval == GuardrailMode::Review
+                spends_money(tool, &args)
+                    || self.approval == GuardrailMode::Review
                     || (self.approval == GuardrailMode::Default
                         && is_sensitive_operation(
                             tool,

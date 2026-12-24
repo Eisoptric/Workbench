@@ -1,9 +1,9 @@
 // A portable study includes its evidence, not credentials or execution authority. Imports validate before writing.
 import assert from "node:assert/strict";
-import { mkdir, readFile, readdir, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, readdir, stat, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { after, before, test } from "node:test";
-import { bench, sha } from "./files-support.mjs";
+import { bench, fileModes, sha, until } from "./files-support.mjs";
 
 let workbench;
 before(async () => { workbench = await bench(); });
@@ -35,6 +35,7 @@ test("a bundle round-trips raw samples, labels, logs, inside results and snapsho
   const exported = await workbench.api("POST", `${source.route}/bundles/export`, { path: "exports/study.workbench.json" });
   const bytes = await readFile(path.join(source.folder, exported.path));
   const bundle = JSON.parse(bytes);
+  assert.doesNotMatch(bundle.report.markdown,/errors: null|inspections: null| · null/);
   assert.equal(bundle.format, "workbench.research.bundle");
   assert.ok(bundle.files.some((file) => file.path === `runs/${source.run.id}/samples.jsonl`));
   assert.ok(bundle.files.some((file) => file.path === `labels/${source.run.id}.json`));
@@ -165,4 +166,127 @@ test("a run's evidence travels with the bundle: the imported run still has it", 
   assert.equal(after.recorded, true);
   assert.deepEqual(after.verdicts, before.verdicts);
   assert.deepEqual(after.reported.seed, { value: 7 });
+});
+
+test("an archived source can be rebuilt without overwrites or starting a process",async()=>{
+ const source=await project(),target=await project();
+ const script='import fs from "node:fs";fs.appendFileSync(process.env.WORKBENCH_RUN_SAMPLES,JSON.stringify({schemaVersion:1,sampleId:"a",input:"i",output:"o",scores:{s:1},error:null})+"\\n")';
+ await writeFile(path.join(source.folder,"program.mjs"),script);
+ await writeFile(path.join(source.folder,"requirements.lock"),"# Standard library");
+ const draft=await workbench.api("POST",source.route+"/experiments",{title:"offline",command:"node program.mjs",inputs:{code:["program.mjs"],environment:["requirements.lock"]}});
+ const v=await workbench.api("POST",source.route+"/experiments/"+draft.id+"/versions",{});
+ const basic=await workbench.api("POST",source.route+"/bundles/export",{});
+ assert.equal(basic.external[0].input.path,"requirements.lock");
+ const pack=await workbench.api("POST",source.route+"/bundles/export",{includeLocks:true});
+ assert.deepEqual(pack.external,[]);
+ await writeFile(path.join(target.folder,"pkg.json"),await readFile(path.join(source.folder,pack.path)));
+ await workbench.api("POST",target.route+"/bundles/import",{path:"pkg.json"});
+ await writeFile(path.join(target.folder,"program.mjs"),"preserved");
+ const url=target.route+"/bundles/rebuild",body={versionId:v.id};
+ const preview=await workbench.api("POST",url,body);
+ assert.equal(preview.files.length,2);assert.deepEqual(preview.missing,[]);
+ assert.equal((await workbench.call("POST",url,{...body,confirm:"stale"})).status,409);
+ const restored=await workbench.api("POST",url,{...body,confirm:preview.token});
+ assert.equal(await readFile(path.join(target.folder,"program.mjs"),"utf8"),"preserved");
+ assert.equal(await readFile(path.join(target.folder,restored.folder,"program.mjs"),"utf8"),script);
+ assert.equal((await workbench.api("GET",target.route+"/runs")).items.length,0);
+ const started=await workbench.api("POST",target.route+"/versions/"+restored.versionId+"/runs",{clientId:"confirmed"});
+ for(let i=0;i<120;i++){const r=await workbench.api("GET",target.route+"/runs/"+started.id);if(r.status==="completed"){
+  assert.equal(r.samples,1);
+  const evidence=await workbench.api("GET",target.route+"/runs/"+r.id+"/evidence");
+  assert.equal(evidence.verdicts.inputs,"verified");
+  assert.deepEqual(evidence.observed.snapshot.uncontrolled,[]);
+  return;
+ }await new Promise(resolve=>setTimeout(resolve,100))}
+ assert.fail("rebuilt command failed");
+});
+
+test("a script that could be started by its name still can after a rebuild", fileModes, async () => {
+  const source = await project(), target = await project();
+  const sample = JSON.stringify({ schemaVersion: 1, sampleId: "a", input: "i", output: "o", scores: { s: 1 }, error: null });
+  await writeFile(path.join(source.folder, "run.sh"), `#!/bin/sh\necho '${sample}' >> "$WORKBENCH_RUN_SAMPLES"\n`);
+  await chmod(path.join(source.folder, "run.sh"), 0o755);
+  await writeFile(path.join(source.folder, "notes.txt"), "read only by eye");
+  const draft = await workbench.api("POST", source.route + "/experiments", { title: "script", command: "./run.sh", inputs: { code: ["run.sh", "notes.txt"] } });
+  const version = await workbench.api("POST", source.route + "/experiments/" + draft.id + "/versions", {});
+  const pack = await workbench.api("POST", source.route + "/bundles/export", {});
+  await writeFile(path.join(target.folder, "pkg.json"), await readFile(path.join(source.folder, pack.path)));
+  await workbench.api("POST", target.route + "/bundles/import", { path: "pkg.json" });
+  const body = { versionId: version.id };
+  const preview = await workbench.api("POST", target.route + "/bundles/rebuild", body);
+  const restored = await workbench.api("POST", target.route + "/bundles/rebuild", { ...body, confirm: preview.token });
+  const mode = async (name) => (await stat(path.join(target.folder, restored.folder, name))).mode & 0o111;
+  assert.notEqual(await mode("run.sh"), 0);
+  assert.equal(await mode("notes.txt"), 0);
+  const started = await workbench.api("POST", target.route + "/versions/" + restored.versionId + "/runs", { clientId: "script" });
+  const run = await until("the rebuilt script to end", () => workbench.api("GET", target.route + "/runs/" + started.id), (now) => ["completed", "failed"].includes(now.status));
+  assert.equal(run.status, "completed", run.error);
+  assert.equal(run.samples, 1);
+});
+
+test("a recipient may supply a missing dataset only in the rebuild inbox and only with the frozen hash",async()=>{
+ const from=await project(),to=await project();
+ await writeFile(path.join(from.folder,"values.csv"),"a\n1\n");
+ const e=await workbench.api("POST",from.route+"/experiments",{title:"Study",command:"echo demo",inputs:{data:["values.csv"]}});
+ const v=await workbench.api("POST",from.route+"/experiments/"+e.id+"/versions",{});
+ const pkg=await workbench.api("POST",from.route+"/bundles/export",{});
+ await writeFile(path.join(to.folder,"pkg.json"),await readFile(path.join(from.folder,pkg.path)));
+ await workbench.api("POST",to.route+"/bundles/import",{path:"pkg.json"});
+ const preview=()=>workbench.api("POST",to.route+"/bundles/rebuild",{versionId:v.id});
+ await writeFile(path.join(to.folder,"values.csv"),"a\n1\n");
+ assert.deepEqual((await preview()).missing,["values.csv"]);
+ const inbox=path.join(to.folder,"incoming","sources");
+ await mkdir(inbox,{recursive:true});
+ await writeFile(path.join(inbox,"values.csv"),"a\n2\n");
+ assert.equal((await workbench.call("POST",to.route+"/bundles/rebuild",{versionId:v.id})).status,409);
+ await writeFile(path.join(inbox,"values.csv"),"a\n1\n");
+ const checked=await preview();
+ assert.deepEqual(checked.missing,[]);
+ const local=await workbench.api("POST",to.route+"/bundles/rebuild",{versionId:v.id,confirm:checked.token});
+ assert.equal(await readFile(path.join(to.folder,local.folder,"values.csv"),"utf8"),"a\n1\n");
+});
+
+test("what a run wrote travels with its bundle: small files whole, large ones and names other systems cannot have are told of", async () => {
+  const from = await project(), to = await project();
+  const script = `import fs from "node:fs"; import path from "node:path";
+const out = process.env.WORKBENCH_RUN_OUTPUT;
+fs.mkdirSync(path.join(out, "plots"));
+fs.writeFileSync(path.join(out, "numbers.json"), '{"mean":0.5}');
+fs.writeFileSync(path.join(out, "plots", "a.svg"), '<svg xmlns="http://www.w3.org/2000/svg"/>');
+fs.writeFileSync(path.join(out, "weights.bin"), Buffer.alloc(1024 * 1024 + 1));
+if (process.platform !== "win32") fs.writeFileSync(path.join(out, "a:b.txt"), "x");
+fs.appendFileSync(process.env.WORKBENCH_RUN_SAMPLES, JSON.stringify({ schemaVersion: 1, sampleId: "a", input: "i", output: "o", scores: { s: 1 }, error: null }) + "\\n");`;
+  await writeFile(path.join(from.folder, "write.mjs"), script);
+  const experiment = await workbench.api("POST", `${from.route}/experiments`, { title: "writes", command: "node write.mjs", inputs: { code: ["write.mjs"] } });
+  const version = await workbench.api("POST", `${from.route}/experiments/${experiment.id}/versions`, {});
+  const started = await workbench.api("POST", `${from.route}/versions/${version.id}/runs`, { clientId: "writes" });
+  const run = await until("the run to end", () => workbench.api("GET", `${from.route}/runs/${started.id}`), (item) => !["starting", "running"].includes(item.status));
+  assert.equal(run.status, "completed", JSON.stringify(run));
+
+  const exported = await workbench.api("POST", `${from.route}/bundles/export`, {});
+  const bytes = await readFile(path.join(from.folder, exported.path));
+  const bundle = JSON.parse(bytes);
+  const written = `runs/${run.id}/written/`;
+  assert.deepEqual(bundle.files.map((file) => file.path).filter((name) => name.startsWith(written)).toSorted(), [`${written}numbers.json`, `${written}plots/a.svg`]);
+  const left = bundle.external.find((item) => item.kind === "run_outputs");
+  assert.deepEqual([left.runId, left.files], [run.id, process.platform === "win32" ? 1 : 2]);
+
+  await writeFile(path.join(to.folder, "study.json"), bytes);
+  await workbench.api("POST", `${to.route}/bundles/import`, { path: "study.json" });
+  const listed = await workbench.api("GET", `${to.route}/runs/${run.id}/output`);
+  const here = Object.fromEntries(listed.files.map((file) => [file.path, file.here ?? true]));
+  assert.deepEqual([here["numbers.json"], here["plots/a.svg"], here["weights.bin"]], [true, true, false], JSON.stringify(listed));
+  const figure = await workbench.api("GET", `${to.route}/runs/${run.id}/output?path=numbers.json`);
+  assert.match(JSON.stringify(figure), /mean/);
+
+  // A bundle made by hand cannot use the folder to write anywhere else, or a name some system reads as a device.
+  for (const name of ["../run.json", "../../../policy.json", "CON", "a\\b", "plots/", "x".repeat(300)]) {
+    const other = await project();
+    const forged = structuredClone(bundle);
+    forged.files.find((file) => file.path === `${written}numbers.json`).path = `${written}${name}`;
+    await writeFile(path.join(other.folder, "forged.json"), JSON.stringify(forged));
+    const answer = await workbench.call("POST", `${other.route}/bundles/import`, { path: "forged.json" });
+    assert.equal(answer.status, 403, `${name}: ${JSON.stringify(answer)}`);
+    assert.equal((await workbench.api("GET", `${other.route}/runs`)).items.length, 0, name);
+  }
 });

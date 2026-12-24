@@ -64,6 +64,16 @@ test("Trainer log_history becomes metrics, without pretending training steps are
   assert.deepEqual((await workbench.api("GET", `${route}/runs/${imported.run.id}/samples`)).items, []);
 });
 
+test("a score that is true or false is imported as such, and compares sample by sample", async () => {
+  const { folder, route } = await setup("old.jsonl", '{"id":"a","prompt":"1","correct":true}\n{"id":"b","prompt":"2","correct":false}\n');
+  await writeFile(path.join(folder, "new.csv"), "id,prompt,correct\na,1,True\nb,2,TRUE\n");
+  const take = async (file) => (await workbench.api("POST", `${route}/imports`, { path: file, title: file, columns: { sampleId: "id", input: "prompt" }, scoreColumns: ["correct"] })).run.id;
+  const [left, right] = [await take("old.jsonl"), await take("new.csv")];
+  assert.deepEqual((await workbench.api("GET", `${route}/runs/${right}/samples`)).items.map((item) => item.sample.scores), [{ correct: true }, { correct: true }]);
+  const { summary } = await workbench.api("POST", `${route}/comparisons`, { left: { runId: left }, right: { runId: right }, scorer: "correct" });
+  assert.deepEqual([summary.paired, summary.improved, summary.meanDelta], [2, 1, 0.5]);
+});
+
 test("invalid, duplicate, changed and escaped inputs fail before writing records", async () => {
   const { folder, route } = await setup("bad.jsonl", '{"sampleId":"a"}\n{"sampleId":"a"}\n');
   assert.equal((await workbench.call("POST", `${route}/imports`, { path: "bad.jsonl" })).status, 422);

@@ -1,9 +1,9 @@
 import type { ComponentProps } from "react";
 import { classes } from "./classes.js";
 
-/** A group of things that belong together. */
+/** A group of things that belong together: one step from whatever it is on, with no line around it. */
 export function Card({ className, ...props }: ComponentProps<"section">) {
-  return <section data-slot="card" className={classes("flex flex-col gap-3 rounded-lg border border-border bg-card p-4 text-foreground", className)} {...props} />;
+  return <section data-slot="card" className={classes("flex flex-col gap-3 rounded-lg bg-card p-4 text-foreground *:data-[slot=button]:self-start", className)} {...props} />;
 }
 
 /** A card's heading. */

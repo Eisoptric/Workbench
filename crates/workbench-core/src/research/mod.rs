@@ -2,12 +2,17 @@
 //! `docs/research-contract.md` is the contract, and `contract/research-*.test.mjs` hold the runtime to it.
 mod agent;
 mod artifacts;
+mod audit;
 mod bundles;
 mod checks;
+mod claims;
 mod comparison;
+mod compute;
 mod data;
 mod environment;
 mod evidence;
+mod example;
+mod folders;
 mod freeze;
 mod imports;
 mod inside;
@@ -15,10 +20,14 @@ mod inspection_sessions;
 mod isolation;
 mod labels;
 mod language_servers;
+mod literature;
 mod manage;
 mod notebooks;
+mod packages;
 mod policy;
+mod queue;
 mod remote;
+mod repositories;
 mod resources;
 mod runs;
 mod skills;
@@ -35,10 +44,10 @@ pub(crate) use isolation::{hidden_from_commands, sandboxed_invocation};
 pub use labels::RunDigest;
 pub use remote::worker_entry;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicUsize};
 use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
@@ -58,9 +67,15 @@ pub struct ResearchState {
     /// One writer at a time per project's records.
     locks: Mutex<HashMap<PathBuf, Arc<AsyncMutex<()>>>>,
     /// Moves on whenever a record changes.
-    changes: watch::Sender<u64>,
+    changes: watch::Sender<HashMap<String, u64>>,
     /// The experiment runs this runtime has started and that have not ended.
     active: Mutex<HashMap<String, runs::ActiveRun>>,
+    /// The runs being started, whose process does not exist yet.
+    starting: Mutex<HashMap<String, runs::BeingStarted>>,
+    /// How many runs are to start that the queue has nothing to do with, and that are not on record yet.
+    preparing: AtomicUsize,
+    /// The chats whose last turn is being looked at, by a check or a hook, each with by how many.
+    looked_at: Mutex<HashMap<String, usize>>,
     /// What each agent run last saw of its protected files.
     baselines: Mutex<HashMap<String, policy::Signatures>>,
     /// Set once the runtime is stopping: its runs end as interrupted, whatever their exit says.
@@ -76,6 +91,10 @@ pub struct ResearchState {
     /// The remote runs this runtime follows, each with what wakes its follower when a stop is requested. The detached
     /// workers run on regardless.
     remote: Mutex<HashMap<String, Arc<tokio::sync::Notify>>>,
+    /// The runs waiting for their turn.
+    queue: queue::Queue,
+    /// Held while chats are told what they started has ended.
+    waking: AsyncMutex<()>,
     /// Held while the record of what this runtime launched remotely is read and rewritten.
     remote_ledger: tokio::sync::Mutex<()>,
     /// Whether each sealed samples file still matches its seal, by its size and modification time when checked.
@@ -88,8 +107,11 @@ impl Default for ResearchState {
     fn default() -> Self {
         Self {
             locks: Mutex::default(),
-            changes: watch::channel(0).0,
+            changes: watch::channel(HashMap::new()).0,
             active: Mutex::default(),
+            starting: Mutex::default(),
+            preparing: AtomicUsize::new(0),
+            looked_at: Mutex::default(),
             baselines: Mutex::default(),
             ending: AtomicBool::new(false),
             environment_jobs: Mutex::default(),
@@ -97,6 +119,8 @@ impl Default for ResearchState {
             notebooks: notebooks::Notebooks::default(),
             language_servers: language_servers::LanguageServers::default(),
             remote: Mutex::default(),
+            queue: queue::Queue::default(),
+            waking: AsyncMutex::default(),
             remote_ledger: tokio::sync::Mutex::new(()),
             seals: Mutex::default(),
             weights: Mutex::default(),
@@ -114,12 +138,96 @@ async fn is_link(path: &Path) -> bool {
         .is_ok_and(|info| info.file_type().is_symlink())
 }
 
-/// A file's new content, all of it or none: written beside it, then renamed over it.
+/// The records of a run that its program writes itself, or that are written for it.
+const BY_PROGRAM: [&str; 6] = [
+    "samples.jsonl",
+    "metrics.jsonl",
+    "artifacts.jsonl",
+    "report.jsonl",
+    "stdout.log",
+    "stderr.log",
+];
+
+/// Opens a file that a run's program can write, and never through a link: a program in its sandbox could put one where its
+/// log belongs, and have the app read out for it what it may not read itself. `path` is the file's in the run's folder,
+/// which the program cannot replace.
+fn open_record(path: &Path) -> std::io::Result<std::fs::File> {
+    let folder = path.parent().unwrap_or(path);
+    let name = path.file_name().unwrap_or_default();
+    workbench_tools::file::open_beneath(folder, Path::new(name))
+}
+
+/// Opens a file of a run's output folder in the same way, by its path from there. `run` is the run's folder.
+fn open_output(run: &Path, path: &str) -> std::io::Result<std::fs::File> {
+    workbench_tools::file::open_beneath(run, &Path::new(isolation::OUTPUT).join(path))
+}
+
+/// Takes away the links, pipes and folders that a program left where its records belong, now that it has ended, and names
+/// them. What a link leads to is not touched, and a folder is kept under another name.
+async fn without_links(directory: &Path) -> Vec<&'static str> {
+    let mut found = Vec::new();
+    for name in BY_PROGRAM {
+        let path = directory.join(name);
+        let Ok(info) = tokio::fs::symlink_metadata(&path).await else {
+            continue;
+        };
+        let away = if info.is_file() {
+            continue;
+        } else if info.is_dir() {
+            tokio::fs::rename(&path, directory.join(format!("{name}.folder"))).await
+        } else {
+            tokio::fs::remove_file(&path).await
+        };
+        if away.is_ok() {
+            found.push(name);
+        }
+    }
+    found
+}
+
+/// What a run whose program did that is told to have done.
+fn links_said(names: &[&str]) -> Option<String> {
+    (!names.is_empty()).then(|| {
+        format!(
+            "The program put a link, a pipe or a folder in place of {}. The app reads a run's records from plain files alone, so what was there is not part of the run.",
+            names.join(", ")
+        )
+    })
+}
+
+/// Adds a warning to a run's record, when there is one.
+fn add_warning(run: &mut Value, warning: Option<String>) {
+    let Some(warning) = warning else { return };
+    match run["warnings"].as_array_mut() {
+        Some(warnings) => warnings.push(json!(warning)),
+        None => run["warnings"] = json!([warning]),
+    }
+}
+
+/// The files that a run's program wrote to its output folder, by path from there. A link in place of the folder is not
+/// followed, for the same reason.
+fn output_files(run: &Path) -> Vec<String> {
+    let folder = run.join(isolation::OUTPUT);
+    if std::fs::symlink_metadata(&folder).is_ok_and(|info| info.is_dir()) {
+        snapshot::files_in(&folder)
+    } else {
+        Vec::new()
+    }
+}
+
+/// A file's new content, all of it or none: written beside it, then renamed over it. For a file in the folder of a run or a
+/// job, where a program in its sandbox may write, it is written beside that folder: the program could put a file of its own
+/// in place of the one that is about to get the record's name.
 pub(crate) async fn write_whole(path: &Path, bytes: &[u8]) -> Result<(), CoreError> {
     let folder = path
         .parent()
         .ok_or_else(|| CoreError::new(500, "A record has no folder"))?;
-    let temporary = folder.join(format!(".tmp-{}", random_hex(8)?));
+    let of_a_run = folder
+        .parent()
+        .filter(|parent| parent.ends_with("runs") || parent.ends_with("remote-jobs"));
+    let temporary = of_a_run
+        .unwrap_or(folder)
+        .join(format!(".tmp-{}", random_hex(8)?));
     let written = async {
         let mut file = tokio::fs::File::create(&temporary).await?;
         tokio::io::AsyncWriteExt::write_all(&mut file, bytes).await?;
@@ -200,9 +308,11 @@ fn cannot_use(id: &str, reason: &str) -> CoreError {
 }
 
 impl ResearchState {
-    /// How many experiment runs this runtime started are still going.
+    /// How many experiment runs of this runtime are going, or being started: copying the data can take minutes.
     pub(crate) fn running_runs(&self) -> usize {
-        locked(&self.active).len()
+        let mut runs: HashSet<String> = locked(&self.active).keys().cloned().collect();
+        runs.extend(locked(&self.starting).keys().cloned());
+        runs.len()
     }
 }
 
@@ -257,11 +367,18 @@ impl Kernel {
 
     /// Tells whoever is watching that a record changed.
     fn research_changed(&self) {
-        self.research.changes.send_modify(|count| *count += 1);
+        self.collection_changed("*");
     }
 
-    /// A count that moves on whenever a research record changes.
-    pub fn research_changes(&self) -> watch::Receiver<u64> {
+    /// Only known collection names are counted. No project paths or record contents are broadcast.
+    fn collection_changed(&self, collection: &str) {
+        self.research.changes.send_modify(|counts| {
+            *counts.entry(collection.to_owned()).or_default() += 1;
+        });
+    }
+
+    /// Per-collection counts preserve all invalidations across a burst of writes.
+    pub fn research_changes(&self) -> watch::Receiver<HashMap<String, u64>> {
         self.research.changes.subscribe()
     }
 
@@ -300,6 +417,13 @@ impl Kernel {
         collection: &str,
         input: &Value,
     ) -> Result<Value, CoreError> {
+        let reviewed;
+        let input = if collection == "findings" && input.get("analysisReview").is_some() {
+            reviewed = self.reviewed_analysis(project, input).await?;
+            &reviewed
+        } else {
+            input
+        };
         let prefix = known(collection)?;
         if !writable(collection) {
             return Err(CoreError::new(
@@ -317,7 +441,7 @@ impl Kernel {
         let folder = Self::collection_folder(&records, collection).await?;
         tokio::fs::create_dir_all(&folder).await?;
         write_whole(&folder.join(format!("{id}.json")), &pretty(&record)?).await?;
-        self.research_changed();
+        self.collection_changed(collection);
         Ok(record)
     }
 
@@ -361,10 +485,36 @@ impl Kernel {
                 ),
             ));
         }
+        if collection == "findings"
+            && (record.get("analysisReview").is_some() || changes.get("analysisReview").is_some())
+        {
+            return Err(CoreError::new(
+                409,
+                "Preserve the review. Append a new correction instead.",
+            ));
+        }
+        if collection == "experiments"
+            && let Some(spec) = changes.get("evaluation")
+        {
+            let old = &record["evaluation"]["analysis"];
+            let next = &spec["analysis"];
+            if old != next
+                && (!old.is_null() || !next.is_null())
+                && (text(next, "reason").trim().is_empty() || next["reason"] == old["reason"])
+            {
+                let (versions, _) = read_folder(&records.join("versions")).await?;
+                if versions.iter().any(|v| text(v, "experimentId") == id) {
+                    return Err(CoreError::new(
+                        409,
+                        "Give a new analysis.reason before changing a frozen design.",
+                    ));
+                }
+            }
+        }
         let next = changed_record(collection, &record, changes, &iso_time(now_millis()))
             .map_err(|message| CoreError::new(400, message))?;
         write_whole(&path, &pretty(&next)?).await?;
-        self.research_changed();
+        self.collection_changed(collection);
         Ok(next)
     }
 }

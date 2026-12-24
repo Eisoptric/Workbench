@@ -11,7 +11,8 @@ export type WorkspaceSnapshot = {
 };
 
 /** Agents and the connections the chat window needs. */
-export type WorktreeStatus = { threadId: string; path: string; branch: string; base: string; ahead: number; dirty: number; changedFiles: string[] };
+/** `goesOn` is what its chat started that is still going, and goes on with by itself: how many runs, and which queues. */
+export type WorktreeStatus = { goesOn?: { runs: number; batches: string[] }; threadId: string; path: string; branch: string; base: string; ahead: number; dirty: number; changedFiles: string[] };
 
 export class CatalogService {
   constructor(private readonly runtime: RuntimeClient) {}
@@ -128,6 +129,14 @@ export class CatalogService {
   }
 
   /** Sets how much a chat's agent may change. */
+  /** Lets reports of the runs and tasks a chat started wait for its next message, instead of starting a turn. */
+  setReportsWait(threadId: string, reportsWait: boolean): Promise<Conversation> {
+    return this.runtime.request<Conversation>(`/threads/${threadId}`, {
+      method: "PATCH",
+      body: JSON.stringify({ reportsWait }),
+    });
+  }
+
   setChatMode(threadId: string, chatMode: ChatMode): Promise<Conversation> {
     return this.runtime.request<Conversation>(`/threads/${threadId}`, {
       method: "PATCH",

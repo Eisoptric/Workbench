@@ -14,7 +14,8 @@ use super::{is_link, pretty, read_folder, write_whole};
 use crate::records::text;
 use crate::{CoreError, Kernel};
 
-const COLLECTIONS: [&str; 10] = [
+const COLLECTIONS: [&str; 11] = [
+    "studio",
     "questions",
     "hypotheses",
     "experiments",
@@ -41,6 +42,12 @@ const STREAMS: [&str; 10] = [
 const MAX_DATA: usize = 64 * 1024 * 1024;
 const MAX_BUNDLE: u64 = 96 * 1024 * 1024;
 const MAX_FILES: usize = 5000;
+/// How many files a bundle may name that it does not carry. A version names each of its data files, and each seed is a version.
+const MAX_LISTED: usize = 200_000;
+/// The largest file that a run wrote which a bundle carries, and how much of them all. They come after the records, and never
+/// keep those from being exported.
+const OUTPUT_ONE: u64 = 1024 * 1024;
+const OUTPUTS_ALL: usize = 24 * 1024 * 1024;
 const FORMAT: &str = "workbench.research.bundle";
 const NOTE: &str = "An evidence archive, not a guarantee of reproducibility. External weights, datasets, scorers and environments are listed, not downloaded or restored. Imported execution contexts are read-only archives; running research again requires a new local version or inspection session.";
 
@@ -53,6 +60,24 @@ struct Entry {
 /// A hash used as a file name cannot name a path.
 fn hash_name(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+/// Whether a name that a program gave to a file or a folder can be one on every system.
+fn portable(name: &str) -> bool {
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_uppercase();
+    let device = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || stem.len() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT"));
+    !name.is_empty()
+        && name.len() <= 200
+        && !name.ends_with(['.', ' '])
+        && !device
+        && !name
+            .chars()
+            .any(|letter| letter.is_control() || "<>:\"|?*\\/".contains(letter))
 }
 
 /// The only extractable namespaces are research records and their evidence, never configuration or control files.
@@ -78,6 +103,13 @@ fn permitted(path: &str) -> bool {
             .is_some_and(|id| is_id(id) && id.starts_with("run_")),
         ["objects" | "artifact_data", hash] => hash_name(hash),
         ["runs", id, file] => is_id(id) && id.starts_with("run_") && STREAMS.contains(file),
+        // What the run's program wrote: any names, but only under its own output folder.
+        ["runs", id, folder, rest @ ..] if *folder == super::isolation::OUTPUT => {
+            is_id(id)
+                && id.starts_with("run_")
+                && (1..=12).contains(&rest.len())
+                && rest.iter().all(|name| portable(name))
+        }
         ["runs" | "inspection_sessions", id, "inside", file] => {
             is_id(id)
                 && file.strip_suffix(".json").is_some_and(|stem| {
@@ -170,12 +202,14 @@ fn report(
         missing.len()
     );
     for (collection, title) in [
+        ("studio", "Research studio"),
         ("questions", "Questions"),
         ("hypotheses", "Hypotheses and recorded verdicts"),
         ("experiments", "Experiments"),
         ("runs", "Runs and recorded counts"),
         ("models", "Model references"),
         ("findings", "Recorded observations and conclusions"),
+        ("counterexamples", "Sample annotations"),
         ("counterexample_sets", "Saved regression cohorts"),
         ("inspection_sessions", "Exploratory sessions"),
         ("artifacts", "Analysis outputs"),
@@ -194,36 +228,54 @@ fn report(
                 .or_else(|| item.get("source"))
                 .and_then(Value::as_str)
                 .unwrap_or("Recorded item");
-            let details = if collection == "hypotheses" {
-                format!("Verdict: {}", text(&item, "verdict"))
-            } else if collection == "findings" {
-                format!(
+            let show = |key: &str| {
+                item.get(key)
+                    .filter(|v| !v.is_null())
+                    .map_or_else(|| "not recorded".to_owned(), |v| v.to_string())
+            };
+            let details = match collection {
+                "hypotheses" => format!(
+                    "{}: {}",
+                    if item["verdictBy"] == "assistant" {
+                        "Assistant suggestion"
+                    } else {
+                        "Verdict"
+                    },
+                    text(&item, "verdict")
+                ),
+                "findings" => format!(
                     "Kind: {}; runs: {}; inspections: {}",
                     text(&item, "kind"),
-                    item.get("runIds").unwrap_or(&Value::Null),
-                    item.get("inspectionIds").unwrap_or(&Value::Null)
-                )
-            } else if collection == "runs" {
-                format!(
-                    "Status: {}; samples: {}; version: {}; errors: {}; sample SHA-256: {}",
+                    show("runIds"),
+                    show("inspectionIds")
+                ),
+                "counterexamples" => format!(
+                    "Sample {} · {} · {} · {}",
+                    text(&item, "sampleId"),
+                    text(&item, "quality"),
+                    text(&item, "direction"),
+                    text(&item, "note")
+                ),
+                "runs" => format!(
+                    "Status: {}; samples: {}; version: {}; errors: {}; sample SHA-256: {}; analysis: {}",
                     text(&item, "status"),
-                    item.get("samples").unwrap_or(&Value::Null),
+                    show("samples"),
                     text(&item, "versionId"),
-                    item.get("errors").unwrap_or(&Value::Null),
-                    text(&item, "samplesSha256")
-                )
-            } else if collection == "counterexample_sets" {
-                format!(
-                    "Recorded comparison summary: {}",
-                    item.get("summary").unwrap_or(&Value::Null)
-                )
-            } else {
-                format!(
-                    "{}",
-                    item.get("weightsRevision")
-                        .or_else(|| item.get("sha256"))
-                        .unwrap_or(&Value::Null)
-                )
+                    show("infrastructureErrors"),
+                    text(&item, "samplesSha256"),
+                    item["analysisCheck"]["state"]
+                        .as_str()
+                        .unwrap_or("unchecked")
+                ),
+                "counterexample_sets" => {
+                    format!("Recorded comparison summary: {}", show("summary"))
+                }
+                _ => item
+                    .get("weightsRevision")
+                    .or_else(|| item.get("sha256"))
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
             };
             md.push_str(&format!(
                 "- {} — {}. {}\n",
@@ -264,6 +316,8 @@ fn report(
         md.push_str(&format!("\n## {title}\n\n"));
         html.push_str(&format!("<section><h2>{title}</h2><ul>"));
         for value in values {
+            let mut value = value.clone();
+            omit_missing(&mut value);
             let value = value.to_string();
             md.push_str(&format!("- {}\n", markdown(&value)));
             html.push_str(&format!("<li><code>{}</code></li>", escaped(&value)));
@@ -287,7 +341,7 @@ fn decode(bytes: &[u8]) -> Result<(Value, Vec<Entry>), CoreError> {
         }
         if !bundle[field]
             .as_array()
-            .is_some_and(|items| items.len() <= MAX_FILES)
+            .is_some_and(|items| items.len() <= MAX_LISTED)
         {
             return Err(CoreError::new(422, "Invalid external dependency manifest."));
         }
@@ -434,12 +488,13 @@ fn archive(entries: &mut [Entry]) -> Result<(), CoreError> {
 
 impl Kernel {
     /// Collects this project's research evidence only. Referenced weights/data/environments are never fetched.
-    async fn collect_bundle(&self, project: &str) -> Result<Value, CoreError> {
+    async fn collect_bundle(&self, project: &str, include_locks: bool) -> Result<Value, CoreError> {
         let root = self.records_folder(project).await?;
         let lock = self.records_lock(&root);
         let _reading = lock.lock().await;
         let mut records = BTreeMap::new();
         let mut paths = BTreeSet::new();
+        let mut locks = BTreeMap::new();
         let mut external = Vec::new();
         let mut missing = Vec::new();
         for collection in COLLECTIONS {
@@ -460,10 +515,53 @@ impl Kernel {
             external.push(json!({ "kind": "model_weights", "modelId": model["id"], "source": model["source"], "revision": model["weightsRevision"], "packaged": false }));
         }
         for version in records.get("versions").into_iter().flatten() {
-            if !version["git"].is_null() {
+            if !version["git"]["commit"].is_null() {
                 external.push(json!({ "kind": "source_repository", "versionId": version["id"], "git": version["git"], "packaged": false }));
             }
             for input in version["inputs"].as_array().into_iter().flatten() {
+                if version["changedFiles"].as_array().is_some_and(|files| {
+                    files
+                        .iter()
+                        .any(|f| f["saved"] == true && f["sha256"] == input["sha256"])
+                }) {
+                    continue;
+                }
+                let name = text(input, "path");
+                // A finished run it reads comes with its own records, and what it wrote is told with that run.
+                if input["role"] == super::freeze::RUN_INPUT {
+                    let run = name.split('/').nth(3).unwrap_or_default();
+                    if !root.join("runs").join(run).join("run.json").is_file()
+                        && !missing
+                            .iter()
+                            .any(|known: &Value| known["path"] == input["path"])
+                    {
+                        missing.push(json!({ "path": input["path"], "reason": "A run that a version reads is not in this project's records" }));
+                    }
+                    continue;
+                }
+                // Opt in to a narrow list of dependency manifests. Never package arbitrary environment files.
+                if include_locks
+                    && input["role"] == "environment"
+                    && matches!(
+                        name,
+                        "requirements.lock" | "requirements.txt" | "uv.lock" | "poetry.lock"
+                    )
+                {
+                    let path = self.research_source(project, None)?.join(name);
+                    if tokio::fs::symlink_metadata(&path)
+                        .await
+                        .is_ok_and(|m| m.is_file() && m.len() <= 1024 * 1024)
+                    {
+                        let bytes = bounded(&path, 1024 * 1024).await?;
+                        let hash = sha256_hex(&bytes);
+                        if input["sha256"] == hash {
+                            let key = format!("objects/{hash}");
+                            locks.insert(key.clone(), bytes);
+                            paths.insert(key);
+                            continue;
+                        }
+                    }
+                }
                 external.push(json!({ "kind": "declared_input", "versionId": version["id"], "input": input, "packaged": false }));
             }
             for file in version["changedFiles"].as_array().into_iter().flatten() {
@@ -545,6 +643,14 @@ impl Kernel {
         }
         for relative in paths {
             let path = destination(&root, &relative).await?;
+            if let Some(data) = locks.remove(&relative) {
+                total += data.len();
+                if total > MAX_DATA {
+                    return Err(CoreError::new(413, "Bundle too large."));
+                }
+                files.push(json!({"path":relative,"size":data.len(),"sha256":sha256_hex(&data),"encoding":"base64","data":STANDARD.encode(&data)}));
+                continue;
+            }
             if !tokio::fs::try_exists(&path).await? {
                 missing
                     .push(json!({ "path": relative, "reason": "Saved evidence is unavailable" }));
@@ -563,6 +669,47 @@ impl Kernel {
             }
             files.push(json!({ "path": relative, "size": bytes.len(), "sha256": hash, "encoding": "base64", "data": STANDARD.encode(&bytes) }));
         }
+        let mut room = OUTPUTS_ALL.min(MAX_DATA - total) as u64;
+        for run in &runs {
+            let id = text(run, "id");
+            let run = root.join("runs").join(id);
+            let folder = run.join(super::isolation::OUTPUT);
+            let listed = tokio::task::spawn_blocking(move || super::output_files(&run))
+                .await
+                .unwrap_or_default();
+            let here: Vec<Value> = listed.iter().map(|path| json!({ "path": path })).collect();
+            let (away, more) = super::source::not_here(&root.join("runs").join(id), &here).await;
+            // Those that stayed on the run's host, too.
+            let mut left = away.len();
+            for file in listed {
+                let relative = format!("runs/{id}/{}/{file}", super::isolation::OUTPUT);
+                let size = tokio::fs::metadata(folder.join(&file))
+                    .await
+                    .map_or(u64::MAX, |info| info.len());
+                if !permitted(&relative) || size > OUTPUT_ONE.min(room) || files.len() >= MAX_FILES
+                {
+                    left += 1;
+                    continue;
+                }
+                let bytes = bounded(&folder.join(&file), OUTPUT_ONE).await?;
+                room = room.saturating_sub(bytes.len() as u64);
+                files.push(json!({ "path": relative, "size": bytes.len(), "sha256": sha256_hex(&bytes), "encoding": "base64", "data": STANDARD.encode(&bytes) }));
+            }
+            if left > 0 || more {
+                let mut entry =
+                    json!({ "kind": "run_outputs", "runId": id, "files": left, "packaged": false });
+                if more {
+                    entry["more"] = json!(true);
+                }
+                external.push(entry);
+            }
+        }
+        if external.len().max(missing.len()) > MAX_LISTED {
+            return Err(CoreError::new(
+                413,
+                "The versions of this project name too many files for one bundle.",
+            ));
+        }
         let report = report(&records, &files, &external, &missing);
         Ok(
             json!({ "format": FORMAT, "schemaVersion": 1, "createdAt": iso_time(now_millis()), "files": files, "external": external, "unavailable": missing, "report": report, "note": NOTE }),
@@ -575,7 +722,9 @@ impl Kernel {
         project: &str,
         request: &Value,
     ) -> Result<Value, CoreError> {
-        let bundle = self.collect_bundle(project).await?;
+        let bundle = self
+            .collect_bundle(project, request["includeLocks"] == true)
+            .await?;
         if bundle["files"].as_array().is_none_or(Vec::is_empty) {
             return Err(CoreError::new(
                 422,
@@ -779,5 +928,236 @@ impl Kernel {
         Ok(
             json!({ "imported": planned.len(), "reused": reused, "activeRunsArchived": active, "sha256": hash, "note": NOTE }),
         )
+    }
+}
+
+/// Allow only regular source paths in a fresh, private child folder. Reject alternate streams and hidden configuration.
+fn safe_source(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() < 1024
+        && !name.contains(['\\', ':'])
+        && !name.chars().any(char::is_control)
+        && name.split('/').all(|part| {
+            !part.is_empty()
+                && !part.starts_with('.')
+                && !part.ends_with([' ', '.'])
+                && !matches!(
+                    part.split('.')
+                        .next()
+                        .unwrap_or_default()
+                        .to_ascii_uppercase()
+                        .as_str(),
+                    "CON" | "AUX" | "PRN" | "NUL" | "COM1" | "LPT1"
+                )
+        })
+}
+
+impl Kernel {
+    /// Show the archived inputs, then materialize only hash-matching objects after explicit confirmation.
+    pub async fn research_rebuild(&self, project: &str, body: &Value) -> Result<Value, CoreError> {
+        use tokio::io::AsyncWriteExt;
+        let invalid = || {
+            CoreError::new(
+                400,
+                "Select an archived local version with safe relative source paths.",
+            )
+        };
+        let v = self
+            .research_record(project, "versions", text(body, "versionId"))
+            .await?;
+        let cwd = text(&v, "cwd");
+        if v["archived"] != true
+            || text(&v, "command").trim().is_empty()
+            || !(cwd == "." || safe_source(cwd))
+        {
+            return Err(invalid());
+        }
+        let records = self.records_for_writing(project).await?;
+        let mut files = BTreeMap::new();
+        let mut missing = vec![];
+        let mut total = 0;
+        let mut roles: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for f in v["inputs"].as_array().into_iter().flatten().chain(
+            v["changedFiles"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|f| f["saved"] == true),
+        ) {
+            let name = text(f, "path");
+            let hash = text(f, "sha256");
+            if f["role"] == super::freeze::RUN_INPUT {
+                let what = "Finished runs it reads";
+                if !missing.iter().any(|known| known == what) {
+                    missing.push(what.to_owned());
+                }
+                continue;
+            }
+            if !safe_source(name) || !hash_name(hash) {
+                return Err(invalid());
+            }
+            let role = f["role"].as_str().unwrap_or("code");
+            if !matches!(role, "code" | "data" | "environment" | "scorer") {
+                return Err(invalid());
+            }
+            roles
+                .entry(role.into())
+                .or_default()
+                .insert(name.to_owned());
+            if let Some((previous, _)) = files.get(name) {
+                if previous != hash {
+                    return Err(invalid());
+                }
+                continue;
+            }
+            let mut path = destination(&records, &format!("objects/{hash}")).await?;
+            if !tokio::fs::symlink_metadata(&path)
+                .await
+                .is_ok_and(|m| m.is_file())
+            {
+                // A recipient may supply declared data and scorers under a dedicated inbox.
+                // Do not search arbitrary project files based on an imported record.
+                let mut supplied = self.research_source(project, None)?;
+                for part in ["incoming", "sources"].into_iter().chain(name.split('/')) {
+                    supplied.push(part);
+                    if is_link(&supplied).await {
+                        return Err(CoreError::new(
+                            403,
+                            "Supplementary sources cannot be symbolic links.",
+                        ));
+                    }
+                }
+                if !tokio::fs::symlink_metadata(&supplied)
+                    .await
+                    .is_ok_and(|m| m.is_file())
+                {
+                    missing.push(name.to_owned());
+                    continue;
+                }
+                path = supplied;
+            }
+            let data = bounded(&path, (MAX_DATA - total) as u64).await?;
+            total += data.len();
+            if sha256_hex(&data) != hash {
+                return Err(CoreError::new(
+                    409,
+                    "A rebuild input does not match its frozen hash.",
+                ));
+            }
+            files.insert(name.to_owned(), (hash.to_owned(), data));
+        }
+        if !v["git"]["commit"].is_null() {
+            missing.push("Original git checkout".into())
+        }
+        if v["models"].as_array().is_some_and(|m| !m.is_empty()) {
+            missing.push("External model bindings".into())
+        }
+        if v["envNames"].as_array().is_some_and(|m| !m.is_empty()) {
+            missing.push("External environment variables".into())
+        }
+        let token = sha256_hex(&pretty(&v)?);
+        let preview = json!({"versionId":v["id"],"command":v["command"],"files":files.iter().map(|(path,(hash,_))|json!({"path":path,"sha256":hash})).collect::<Vec<_>>(),"missing":missing,"token":token});
+        if body.get("confirm").is_none() {
+            return Ok(preview);
+        }
+        if body["confirm"] != token || files.is_empty() || !missing.is_empty() {
+            return Err(CoreError::new(
+                409,
+                "Preview changed or inputs unavailable. Review the dependencies first.",
+            ));
+        }
+        // The copies go by their content alone; the version says which of them a command may start by name.
+        let executable: BTreeSet<&str> = v["changedFiles"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|f| f[super::freeze::EXECUTABLE] == true)
+            .map(|f| text(f, "path"))
+            .collect();
+        let folder = workbench_domain::new_id("rebuild")?;
+        let root = self.research_source(project, None)?.join(&folder);
+        tokio::fs::create_dir(&root).await?;
+        for (name, (_, data)) in files {
+            let mut parent = root.clone();
+            for part in name.split('/').take(name.matches('/').count()) {
+                parent.push(part);
+                if !tokio::fs::try_exists(&parent).await? {
+                    tokio::fs::create_dir(&parent).await?;
+                }
+                if !tokio::fs::symlink_metadata(&parent).await?.is_dir() {
+                    return Err(invalid());
+                }
+            }
+            let mut file = tokio::fs::OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .open(root.join(&name))
+                .await?;
+            file.write_all(&data).await?;
+            file.flush().await?;
+            if executable.contains(name.as_str()) {
+                super::snapshot::can_be_run(&root.join(&name)).await?;
+            }
+        }
+        let inputs: BTreeMap<_, _> = roles
+            .into_iter()
+            .map(|(role, paths)| {
+                (
+                    role,
+                    paths
+                        .into_iter()
+                        .map(|n| format!("{folder}/{n}"))
+                        .collect::<Vec<_>>(),
+                )
+            })
+            .collect();
+        let draft=self.research_create(project,"experiments",&json!({
+            "title":format!("Rebuild · {}",text(&v,"id")),"command":v["command"],"inputs":inputs,
+            "cwd":if cwd=="."{folder.clone()}else{format!("{folder}/{cwd}")},"evaluation":v["evaluation"],
+            "questionId":v["questionId"],"hypothesisId":v["hypothesisId"],"kind":v["kind"].as_str().unwrap_or("evaluation"),
+            "seeds":v["seeds"],"sandbox":{"isolated":true,"network":false},"rebuiltFrom":v["id"]
+        })).await?;
+        let (version, _) = self
+            .research_freeze(project, text(&draft, "id"), None)
+            .await?;
+        Ok(json!({"folder":folder,"experimentId":draft["id"],"versionId":version["id"]}))
+    }
+}
+
+/// Static summaries omit absent metadata while the manifest retains its original representation.
+fn omit_missing(value: &mut Value) {
+    match value {
+        Value::Object(map) => {
+            map.retain(|_, v| !v.is_null());
+            for v in map.values_mut() {
+                omit_missing(v)
+            }
+        }
+        Value::Array(list) => {
+            for v in list {
+                omit_missing(v)
+            }
+        }
+        _ => (),
+    }
+}
+#[cfg(test)]
+mod rebuild_tests {
+    use super::*;
+    #[test]
+    fn restore_paths_are_relative_and_cannot_configure_tools() {
+        assert!(safe_source("src/study.py"));
+        for p in [
+            "../a",
+            "a/../a",
+            "/a",
+            "C:\\a",
+            "a:b",
+            ".git/config",
+            "x/.env",
+            "a//b",
+        ] {
+            assert!(!safe_source(p));
+        }
     }
 }

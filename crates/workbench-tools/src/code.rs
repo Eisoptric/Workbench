@@ -188,7 +188,7 @@ pub async fn run_code(
     let env = process_env();
     let root = workspace.root().to_string_lossy();
     let shell = shell_invocation(&command, "/bin/sh", platform, &env);
-    let plan = wrap_command(
+    let mut plan = wrap_command(
         shell,
         settings,
         &root,
@@ -198,7 +198,10 @@ pub async fn run_code(
         platform,
         &env,
     );
-    let plain_env = command_env(platform, &env);
+    // A command that trains or checks for a GPU finds it inside the sandbox too.
+    (plan.invocation, _) = crate::devices::with_graphics(plan.invocation);
+    let mut plain_env = command_env(platform, &env);
+    plain_env.extend(crate::devices::chosen(&env));
     let note = |result: &mut Map<String, Value>| {
         if let Some(reason) = &plan.reason {
             result.insert("sandbox".to_owned(), json!("unavailable"));

@@ -53,6 +53,19 @@ export const AUTONOMY_OPTIONS: { id: Autonomy; short: string; label: string; hin
   { id: "suggest_only", short: "Review", label: "Request Review", hint: "Every command requires approval" },
 ];
 
+/** A turn's answer without the paragraph the runtime ends it with when it was cut short, which the interface says itself. */
+export function answerOf(run: Pick<Run, "output" | "cutShort">): string {
+  if (!run.cutShort) return run.output;
+  const note = run.output.lastIndexOf("\n\n");
+  return note < 0 ? "" : run.output.slice(0, note);
+}
+
+/** An answer that came in two turns, as one: a list, a heading or a table goes on in a line of its own. */
+export function joinedAnswer(first: string, rest: string): string {
+  if (!first.trim() || !rest.trim()) return first.trim() || rest.trim();
+  return `${first.trimEnd()}${/^\s*(#+\s|[>|]|[*+-]\s|\d+[.)]\s)/.test(rest) ? "\n" : " "}${rest.trimStart()}`;
+}
+
 /** A sleeping run is still in progress: it resumes by itself, and the composer offers Stop meanwhile. */
 export function isBusy(run: Run | undefined): boolean {
   return run?.status === "running" || run?.status === "queued" || run?.status === "sleeping";
@@ -333,7 +346,7 @@ export function actionLine(action: RunAction): ActionLine {
       const more = applied.length > 1 ? ` +${applied.length - 1}` : "";
       return { verb: t("Edited"), target: first ? `${shortPath(first)}${more}` : t("files"), badge: fileBadge(first) };
     }
-    return { verb: t("Listed"), target: target || t("workspace") };
+    return { verb: t("Listed"), target: target && target !== "." ? target : t("workspace") };
   }
   if (action.toolId === "code") return { verb: args.background === true ? t("Started") : t("Ran"), target: str(args.command) || t("command"), mono: true };
   if (action.toolId === "code_output") return { verb: t("Read output of"), target: str(args.jobId) || t("background command"), mono: true };
@@ -414,4 +427,17 @@ function shortUrl(url: string): string {
   } catch {
     return url;
   }
+}
+
+/** Group only adjacent successful calls within a turn. Never hide a pending action or failure. */
+export function groupedSteps(steps:RunStep[]){
+  const groups:RunStep[][]=[];
+  for(const step of steps){
+    const group=groups.at(-1);
+    const last=group?.at(-1);
+    if(group && last?.kind==="action" && step.kind==="action" && step.action.toolId===last.action.toolId &&
+      step.action.toolId!=="delegate" && step.action.status===last.action.status && ["completed","succeeded","success","called","ok"].includes(step.action.status)) group.push(step);
+    else groups.push([step]);
+  }
+  return groups;
 }
