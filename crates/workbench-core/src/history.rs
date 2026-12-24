@@ -25,6 +25,27 @@ use crate::run_images::load_images;
 use crate::skill_files::list_skills;
 use crate::{CoreError, Kernel, log};
 
+/// How long a reply an agent is given room for unless it says otherwise, in tokens. A model that thinks before it answers does
+/// both in it.
+pub(crate) const REPLY_ROOM: u32 = 16_000;
+/// What agents were given before, and no screen ever set: one that has it was never asked. A longer report or program was cut.
+const EARLIER_ROOM: f64 = 4_000.0;
+
+/// The room for one reply of this agent.
+fn reply_room(agent: &Value) -> u64 {
+    let room = number_of(
+        agent.get("maxOutput"),
+        f64::from(REPLY_ROOM),
+        1.0,
+        128_000.0,
+    );
+    if room == EARLIER_ROOM {
+        u64::from(REPLY_ROOM)
+    } else {
+        room as u64
+    }
+}
+
 const CONTINUE_AFTER_TOOLS: &str = "Continue from the tool results above: use more tools if the task needs them, otherwise give your answer.";
 /// A call the turn never ran (it paused for approval or a wait first): providers need a result for every call.
 const NOT_RUN: &str = r#"{"status":"not_run","reason":"Not run: the turn paused before this call. Call it again if it is still needed."}"#;
@@ -276,6 +297,8 @@ impl Kernel {
                 turns[index + 1..]
                     .iter()
                     .filter(|item| finished(item))
+                    // A provider that declined a message would decline each later one that carries it along.
+                    .filter(|item| text(item, "cutShort") != "declined")
                     .rev()
                     .map(|item| (*item).clone())
                     .collect()
@@ -756,9 +779,7 @@ impl Kernel {
                     messages,
                     tools,
                     temperature: Some(number_of(agent.get("temperature"), 0.2, 0.0, 2.0)),
-                    max_output: Some(
-                        number_of(agent.get("maxOutput"), 4000.0, 1.0, 128_000.0) as u64
-                    ),
+                    max_output: Some(reply_room(agent)),
                     low_thinking: false,
                 },
             )

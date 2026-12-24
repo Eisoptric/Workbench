@@ -83,6 +83,73 @@ pub async fn inside_workspace(workspace: &Workspace, requested: &str) -> Result<
     }
 }
 
+/// Why a file is not opened that is one only by way of a link, or is no regular file.
+fn no_plain_file(path: &Path) -> std::io::Error {
+    std::io::Error::new(
+        ErrorKind::PermissionDenied,
+        format!(
+            "{} is a link, lies behind one or is no regular file, and is not read here.",
+            path.display()
+        ),
+    )
+}
+
+/// Opens a file under `folder` for reading, through no link in its place or on the way there from `folder`, whatever a
+/// program does to the folder meanwhile: each part is opened from the one before, never looked up again by its path.
+#[cfg(unix)]
+pub fn open_beneath(folder: &Path, path: &Path) -> std::io::Result<std::fs::File> {
+    use rustix::fs::{Mode, OFlags, open, openat};
+    use rustix::io::Errno;
+    use std::path::Component;
+    let folders = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
+    let mut at = open(folder, folders, Mode::empty())?;
+    let mut parts = path.components().peekable();
+    while let Some(part) = parts.next() {
+        let name = match part {
+            Component::Normal(name) => name,
+            Component::CurDir => continue,
+            _ => return Err(no_plain_file(path)),
+        };
+        // A pipe is opened without waiting for whoever writes to it, and then refused.
+        let flags = if parts.peek().is_some() {
+            folders | OFlags::NOFOLLOW
+        } else {
+            OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK
+        };
+        at = match openat(&at, name, flags, Mode::empty()) {
+            Ok(next) => next,
+            Err(Errno::LOOP | Errno::NOTDIR) => return Err(no_plain_file(path)),
+            Err(error) => return Err(error.into()),
+        };
+    }
+    let file = std::fs::File::from(at);
+    if file.metadata()?.is_file() {
+        Ok(file)
+    } else {
+        Err(no_plain_file(path))
+    }
+}
+
+/// The same on Windows, where a program needs a right of its own to make a link: every part is looked at first.
+#[cfg(not(unix))]
+pub fn open_beneath(folder: &Path, path: &Path) -> std::io::Result<std::fs::File> {
+    let mut at = folder.to_path_buf();
+    for part in path.components() {
+        match part {
+            std::path::Component::Normal(name) => at.push(name),
+            std::path::Component::CurDir => continue,
+            _ => return Err(no_plain_file(path)),
+        }
+        if std::fs::symlink_metadata(&at)?.file_type().is_symlink() {
+            return Err(no_plain_file(path));
+        }
+    }
+    if !std::fs::symlink_metadata(&at)?.is_file() {
+        return Err(no_plain_file(path));
+    }
+    std::fs::File::open(&at)
+}
+
 /// A file error with the path the agent knows.
 fn failure(error: &std::io::Error, path: &str) -> String {
     format!("{error}: {path}")

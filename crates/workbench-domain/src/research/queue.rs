@@ -154,6 +154,9 @@ pub struct Batch {
     pub quiet: bool,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub ended_at: Option<String>,
+    /// Whether its end is still to be told to those who wait for it.
+    #[serde(skip_serializing_if = "std::ops::Not::not", default)]
+    pub untold: bool,
     pub jobs: Vec<Job>,
 }
 
@@ -436,15 +439,23 @@ pub fn look_at(batch: &mut Batch, at: usize, run: &Value, worked: i64) -> Need {
     Need::Nothing
 }
 
-/// Ends a job that could not be started.
+/// Ends a job that could not be started, or was not to be any more.
 pub fn could_not_start(batch: &mut Batch, at: usize, reason: &str) {
+    let stopped = batch.stopped;
     let job = &mut batch.jobs[at];
-    job.status = JobStatus::Failed;
+    job.status = if stopped {
+        JobStatus::Skipped
+    } else {
+        JobStatus::Failed
+    };
     job.starting = false;
     job.slot = None;
-    job.reason = Some(reason.to_owned());
+    job.reason = Some(if stopped { STOPPED } else { reason }.to_owned());
     after(batch, at);
 }
+
+/// Said of a job that never ran because its batch was stopped.
+const STOPPED: &str = "The queue was stopped.";
 
 /// Stops a batch: the jobs still waiting are let go. Those whose run is going, or being started, end with their run.
 pub fn stop(batch: &mut Batch) {
@@ -452,7 +463,7 @@ pub fn stop(batch: &mut Batch) {
     for job in &mut batch.jobs {
         if job.status == JobStatus::Waiting {
             job.status = JobStatus::Skipped;
-            job.reason = Some("The queue was stopped.".to_owned());
+            job.reason = Some(STOPPED.to_owned());
         }
     }
 }
@@ -525,6 +536,7 @@ mod tests {
             stopped: false,
             quiet: false,
             ended_at: None,
+            untold: false,
             jobs: (0..jobs)
                 .map(|index| {
                     Job::waiting(

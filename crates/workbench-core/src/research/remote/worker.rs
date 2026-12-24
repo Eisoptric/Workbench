@@ -1,6 +1,12 @@
 //! Detached remote worker daemon that owns the remote process group and streams outputs over SSH JSON-RPC.
 use super::*;
 
+/// The longest request: a version names each of its files with a hash.
+const REQUEST_LIMIT: u64 = 64 * 1024 * 1024;
+/// The most files of an output folder in one answer.
+const OUTPUTS_AT_ONCE: usize = 500;
+
+/// What the app runs on a host: one exchange about a job, or the job itself.
 pub async fn worker_entry(mode: &str, directory: Option<&str>) -> Result<(), CoreError> {
     if cfg!(windows) {
         return Err(CoreError::new(
@@ -32,10 +38,21 @@ pub async fn worker_entry(mode: &str, directory: Option<&str>) -> Result<(), Cor
     let mut bytes = Vec::new();
     std::io::stdin()
         .lock()
-        .take(2 * 1024 * 1024)
+        .take(REQUEST_LIMIT)
         .read_until(b'\n', &mut bytes)?;
-    let request: Value = serde_json::from_slice(&bytes)
-        .map_err(|_| CoreError::new(400, "Invalid worker request."))?;
+    // Said on the connection: an error on its own would look like a host that does not answer, and be tried for ever.
+    let Ok(request) = serde_json::from_slice::<Value>(&bytes) else {
+        let (status, error) = if bytes.len() as u64 >= REQUEST_LIMIT {
+            (
+                413,
+                "The request is too long for the worker: the version has too many files. Put the data into fewer files, such as an archive.",
+            )
+        } else {
+            (400, "Invalid worker request.")
+        };
+        say(&json!({ "error": error, "status": status }));
+        return Ok(());
+    };
     let first = worker_rpc(&request).await;
     let answered = match &first {
         Ok(value) => say(value),
@@ -58,7 +75,6 @@ fn say(message: &Value) -> bool {
 /// has been given, or the other side goes. A `{"cancel":true}` line from them asks the job to stop.
 async fn worker_follow(request: &Value, first: Value) -> Result<(), CoreError> {
     let folder = job_folder(request).await?;
-    let state_file = safe_child(&folder, "state.json").await?;
     let mut cursors = request["cursors"].clone();
     advance_cursors(&mut cursors, &first);
     if finished(text(&first["state"], "status")) && first["more"] == false {
@@ -79,7 +95,15 @@ async fn worker_follow(request: &Value, first: Value) -> Result<(), CoreError> {
         }
         let _ = sender.send(None);
     });
-    let mut last_state = first["state"].clone();
+    // That it is alive, which it writes down all the time, is no news.
+    let steady = |state: &Value| {
+        let mut state = state.clone();
+        if let Some(state) = state.as_object_mut() {
+            state.remove("heartbeatMs");
+        }
+        state
+    };
+    let mut last_state = steady(&first["state"]);
     let mut last_said = tokio::time::Instant::now();
     loop {
         while let Ok(received) = lines.try_recv() {
@@ -95,20 +119,19 @@ async fn worker_follow(request: &Value, first: Value) -> Result<(), CoreError> {
                 }
             }
         }
-        let state: Value = serde_json::from_slice(&tokio::fs::read(&state_file).await?)
-            .map_err(|_| CoreError::new(422, "Remote state is damaged."))?;
+        let state = read_state(&folder).await?;
         let answer = outputs_answer(&folder, &state, &cursors).await?;
         let grew = answer["files"]
             .as_array()
             .into_iter()
             .flatten()
             .any(|chunk| !text(chunk, "data").is_empty() || chunk["reset"] == true);
-        if grew || state != last_state || last_said.elapsed() >= FOLLOW_SILENCE {
+        if grew || steady(&state) != last_state || last_said.elapsed() >= FOLLOW_SILENCE {
             if !say(&answer) {
                 return Ok(());
             }
             last_said = tokio::time::Instant::now();
-            last_state = state;
+            last_state = steady(&state);
             advance_cursors(&mut cursors, &answer);
             if finished(text(&answer["state"], "status")) && answer["more"] == false {
                 return Ok(());
@@ -142,11 +165,25 @@ pub(super) async fn safe_child(parent: &Path, name: &str) -> Result<PathBuf, Cor
     Ok(path)
 }
 
+/// How a job stands, as it was written down, with the files it wrote named. A job that its scheduler ended, or that a worker of
+/// an earlier version of the app looked after, was not there to name them itself.
+async fn read_state(folder: &Path) -> Result<Value, CoreError> {
+    let bytes = tokio::fs::read(safe_child(folder, "state.json").await?).await?;
+    let mut state: Value = serde_json::from_slice(&bytes)
+        .map_err(|_| CoreError::new(422, "Remote state is damaged."))?;
+    if finished(text(&state, "status")) && state.is_object() && state["written"].is_null() {
+        state["written"] = crate::research::evidence::written_files(folder).await;
+    }
+    Ok(state)
+}
+
 /// A single bounded worker exchange; repeated launch intents find the same job directory.
 async fn worker_rpc(request: &Value) -> Result<Value, CoreError> {
-    // A copy of the app of another version may expect another worker; it is told so rather than half understood.
+    // A copy of the app of another version may expect another worker; it is told so rather than half understood. To stop a
+    // job is the same in all of them, and whoever asks may have no other way left.
     let asking = text(request, "workbenchVersion");
-    if !asking.is_empty() && asking != crate::research::workers::VERSION {
+    let stopping = text(request, "action") == "stop";
+    if !stopping && !asking.is_empty() && asking != crate::research::workers::VERSION {
         return Err(CoreError::new(
             409,
             format!(
@@ -163,6 +200,19 @@ async fn worker_rpc(request: &Value) -> Result<Value, CoreError> {
     }
     let id = text(request, "id");
     let folder = job_folder(request).await?;
+    if stopping {
+        let state = read_state(&folder).await.map_err(|_| no_such_job())?;
+        if !finished(text(&state, "status")) {
+            write_whole(&safe_child(&folder, "cancel.request").await?, b"cancel\n").await?;
+        }
+        return Ok(json!({ "status": state["status"] }));
+    }
+    if text(request, "action") == "outputs" {
+        let from = request["from"].as_u64().unwrap_or(0) as usize;
+        return tokio::task::spawn_blocking(move || outputs_from(&folder, from))
+            .await
+            .map_err(|error| CoreError::new(500, error.to_string()))?;
+    }
     if text(request, "action") == "artifact" {
         let requested = text(request, "path");
         if [
@@ -200,7 +250,13 @@ async fn worker_rpc(request: &Value) -> Result<Value, CoreError> {
                 "Worker control files are not analysis artifacts.",
             ));
         }
-        let mut file = std::fs::File::open(&path)?;
+        // Opened once, from the job's folder on, so that nothing can be put in its place after it was looked at.
+        let inside = tokio::fs::canonicalize(&folder).await?;
+        let named = path
+            .strip_prefix(&inside)
+            .or_else(|_| path.strip_prefix(&folder))
+            .map_err(|_| CoreError::new(403, "This path is outside the job's folder."))?;
+        let mut file = workbench_tools::file::open_beneath(&folder, named)?;
         let size = file.metadata()?.len();
         if size > 16 * 1024 * 1024 {
             return Err(CoreError::new(
@@ -214,10 +270,12 @@ async fn worker_rpc(request: &Value) -> Result<Value, CoreError> {
         }
         file.seek(SeekFrom::Start(cursor))?;
         let mut bytes = Vec::new();
-        file.take(CHUNK).read_to_end(&mut bytes)?;
+        (&mut file).take(CHUNK).read_to_end(&mut bytes)?;
         let end = cursor + bytes.len() as u64;
         let hash = if cursor == 0 || end == size {
-            Some(crate::research::freeze::hash_file(&path).await?.0)
+            file.seek(SeekFrom::Start(0))?;
+            let whole = tokio::fs::File::from_std(file);
+            Some(crate::research::freeze::hash_of(whole).await?.0)
         } else {
             None
         };
@@ -228,10 +286,7 @@ async fn worker_rpc(request: &Value) -> Result<Value, CoreError> {
     let state_file = safe_child(&folder, "state.json").await?;
     if !tokio::fs::try_exists(&state_file).await? {
         if request.get("start").is_none_or(Value::is_null) {
-            return Err(CoreError::new(
-                410,
-                "This job is not on the remote host: its folder is gone, or it was never started. The app does not start it again; start a new run.",
-            ));
+            return Err(no_such_job());
         }
         let claim = safe_child(&folder, "launch.claim").await?;
         tokio::fs::OpenOptions::new()
@@ -294,9 +349,42 @@ async fn worker_rpc(request: &Value) -> Result<Value, CoreError> {
     if request["cancel"] == true {
         write_whole(&safe_child(&folder, "cancel.request").await?, b"cancel\n").await?;
     }
-    let state: Value = serde_json::from_slice(&tokio::fs::read(&state_file).await?)
-        .map_err(|_| CoreError::new(422, "Remote state is damaged."))?;
+    let state = read_state(&folder).await?;
     outputs_answer(&folder, &state, &request["cursors"]).await
+}
+
+/// Said of a job that this host does not have.
+fn no_such_job() -> CoreError {
+    CoreError::new(
+        410,
+        "This job is not on the remote host: its folder is gone, or it was never started. The app does not start it again; start a new run.",
+    )
+}
+
+/// The small files of a job's output folder, from the one at this place in their order, as many as one answer carries, and
+/// where the next answer goes on.
+fn outputs_from(folder: &Path, from: usize) -> Result<Value, CoreError> {
+    let mut files = Vec::new();
+    let mut size = 0;
+    let listed = crate::research::output_files(folder);
+    for (at, path) in listed.iter().enumerate().skip(from) {
+        let mut bytes = Vec::new();
+        let read = crate::research::open_output(folder, path)
+            .and_then(|file| file.take(BROUGHT_ONE + 1).read_to_end(&mut bytes));
+        if read.is_err() || bytes.len() as u64 > BROUGHT_ONE {
+            continue;
+        }
+        size += bytes.len() as u64;
+        if size > CHUNK && !files.is_empty() {
+            return Ok(json!({ "files": files, "next": at }));
+        }
+        files.push(json!({ "path": path, "data": STANDARD.encode(&bytes) }));
+        // Many empty files still make a long answer.
+        if files.len() >= OUTPUTS_AT_ONCE {
+            return Ok(json!({ "files": files, "next": at + 1 }));
+        }
+    }
+    Ok(json!({ "files": files, "next": null }))
 }
 
 /// The job's folder on this host, `<workdir>/.workbench/remote-jobs/<id>`, made if it is not there.
@@ -321,11 +409,14 @@ async fn job_folder(request: &Value) -> Result<PathBuf, CoreError> {
 async fn outputs_answer(folder: &Path, state: &Value, cursors: &Value) -> Result<Value, CoreError> {
     let mut files = Vec::new();
     let mut more = false;
+    let mut room = CHUNK;
     for name in OUTPUTS {
-        let path = safe_child(folder, name).await?;
-        let (size, mut file) = match std::fs::File::open(&path) {
+        let path = folder.join(name);
+        let (size, mut file) = match crate::research::open_record(&path) {
             Ok(file) => (file.metadata()?.len(), Some(file)),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => (0, None),
+            // A link that the program put there. It is taken away when the job ends; until then there is nothing to give.
+            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => (0, None),
             Err(error) => return Err(error.into()),
         };
         let limit = output_limit(name);
@@ -344,8 +435,9 @@ async fn outputs_answer(folder: &Path, state: &Value, cursors: &Value) -> Result
         let mut bytes = Vec::new();
         if let Some(file) = file.as_mut() {
             file.seek(SeekFrom::Start(start))?;
-            file.take(CHUNK).read_to_end(&mut bytes)?;
+            file.take(room).read_to_end(&mut bytes)?;
         }
+        room -= bytes.len() as u64;
         let end = start + bytes.len() as u64;
         more |= end < size;
         files.push(json!({ "name": name, "offset": start, "end": end, "reset": reset, "data": STANDARD.encode(&bytes) }));
@@ -353,13 +445,21 @@ async fn outputs_answer(folder: &Path, state: &Value, cursors: &Value) -> Result
     let mut hashes = json!({});
     if finished(text(state, "status")) && !more {
         for name in OUTPUTS {
-            let path = safe_child(folder, name).await?;
-            hashes[name] = match crate::research::freeze::hash_file(&path).await {
-                Ok((hash, _)) => json!(hash),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                    json!(sha256_hex(b""))
+            let path = folder.join(name);
+            // What was not given, above, is as good as nothing.
+            hashes[name] = if super::super::is_link(&path).await {
+                json!(sha256_hex(b""))
+            } else {
+                match crate::research::runs::hash_record(&path).await {
+                    Ok((hash, _)) => json!(hash),
+                    Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+                        json!(sha256_hex(b""))
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                        json!(sha256_hex(b""))
+                    }
+                    Err(error) => return Err(error.into()),
                 }
-                Err(error) => return Err(error.into()),
             };
         }
     }
@@ -511,7 +611,7 @@ async fn execute_worker(folder: &Path) -> Result<(), CoreError> {
         tokio::fs::create_dir_all(&tree).await?;
         match crate::research::snapshot::fill(
             None,
-            &workdir,
+            crate::research::folders::Folders::only(&workdir),
             &spec["expected"],
             &snapshot_folder,
             &tree,
@@ -556,7 +656,7 @@ async fn execute_worker(folder: &Path) -> Result<(), CoreError> {
         "Remote source was rebuilt on the host from its working tree and git, and every file in the version was checked against the version's hash before the command ran; what the version does not name is listed as uncontrolled."
     };
     let source = json!({ "workdir": start["workdir"], "gitCommit": git.filter(|result| result.status.success()).map(|result| String::from_utf8_lossy(&result.stdout).trim().to_owned()), "note": note });
-    // A job with a snapshot runs in the sandbox its version asks for, as a local run does; one sent by a from
+    // A job with a snapshot runs in the sandbox its version asks for, as a local run does; one sent by an app from
     // before snapshots runs in the working folder, as it did then.
     let (mut command, sandbox) = if observed.is_null() {
         let mut command = Command::new("/bin/sh");
@@ -691,6 +791,10 @@ async fn execute_worker(folder: &Path) -> Result<(), CoreError> {
     guard.finished();
     stop_sampling.store(true, Ordering::SeqCst);
     let _ = sampler.await;
+    let links = crate::research::without_links(folder).await;
+    if !links.is_empty() {
+        state["links"] = json!(links);
+    }
     if !observed.is_null() {
         state["afterRun"] = crate::research::snapshot::close(
             &snapshot_folder,
@@ -701,6 +805,7 @@ async fn execute_worker(folder: &Path) -> Result<(), CoreError> {
         )
         .await;
     }
+    state["written"] = crate::research::evidence::written_files(folder).await;
     state["status"] = json!(status);
     state["exitCode"] = json!(code);
     state["endedAt"] = json!(iso_time(now_millis()));

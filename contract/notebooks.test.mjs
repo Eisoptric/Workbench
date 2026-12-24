@@ -161,6 +161,7 @@ async function follow(place, kernel, from = 0) {
   const response = await fetch(`${workbench.runtime.origin}${place.notebook}/events?path=${encodeURIComponent(NOTEBOOK)}&kernel=${kernel}&after=${from}`, { headers: { authorization: `Bearer ${token}` }, signal: controller.signal });
   assert.equal(response.status, 200);
   const seen = [];
+  let pushed = false;
   const done = (async () => {
     let buffer = "";
     const decoder = new TextDecoder();
@@ -172,6 +173,7 @@ async function follow(place, kernel, from = 0) {
           const data = /^data: (.*)$/m.exec(buffer.slice(0, index))?.[1];
           buffer = buffer.slice(index + 2);
           if (data) seen.push(JSON.parse(data));
+          pushed = !data;
         }
       }
     } catch {
@@ -182,6 +184,8 @@ async function follow(place, kernel, from = 0) {
     seen,
     done,
     stop: () => controller.abort(),
+    /** Whether something came after the last event. */
+    pushed: () => pushed,
     until: (what, check) => until(what, async () => seen.find(check)),
   };
 }
@@ -208,6 +212,18 @@ test("a cell runs in the notebook's kernel, its output streams, and the notebook
   assert.match(await readFile(path.join(place.folder, "helper-first-line"), "utf8"), /^"""Holds one Jupyter kernel/);
   const now = await until("it to rest", () => status(place), (view) => view.state === "idle");
   assert.equal(now.python, "/env/bin/python");
+  events.stop();
+  await workbench.api("POST", `${place.notebook}/stop`, { path: NOTEBOOK });
+});
+
+test("the last event of a burst is pushed on by an empty comment, long before the next keep-alive", async () => {
+  const place = await project();
+  const started = await workbench.api("POST", `${place.notebook}/start`, { path: NOTEBOOK });
+  const events = await follow(place, started.kernel);
+  await run(place, ["one", "print('hi')"]);
+  await events.until("it to rest", (event) => event.type === "state" && event.state === "idle" && events.seen.some((other) => other.type === "finished"));
+  // WebKit may keep the end of a burst until more arrives. Keep-alives come every 20 seconds.
+  await until("the comment", async () => events.pushed(), Boolean, 5);
   events.stop();
   await workbench.api("POST", `${place.notebook}/stop`, { path: NOTEBOOK });
 });
@@ -656,6 +672,23 @@ test("a turn that runs cells has the notebook among its changes, and can be take
   const both = await place.turn([["files", { action: "write", path: NOTEBOOK, content: rewritten }], ["research_notebook", { action: "run", path: NOTEBOOK }]]);
   const changed = (await workbench.api("GET", `/runs/${both.id}/changes`)).files;
   assert.deepEqual(changed.map((file) => [file.path, file.modifiedSince]), [[NOTEBOOK, false]]);
+});
+
+test("what the person saved while a cell of an ended turn runs on is not taken for that turn's", async () => {
+  const place = await assisted([codeCell("one", "x")]);
+  const file = (cells) => JSON.stringify({ cells, metadata: {}, nbformat: 4, nbformat_minor: 5 });
+  const slow = codeCell("slow", "hang");
+  const turn = await place.turn([["files", { action: "write", path: NOTEBOOK, content: file([slow]) }], ["research_notebook", { action: "run", path: NOTEBOOK, seconds: 1 }]]);
+  assert.equal(turn.actions[1].result.ended, false);
+  const source = await workbench.api("GET", `${place.route}/source?path=${encodeURIComponent(NOTEBOOK)}`);
+  await workbench.api("PUT", `${place.route}/source`, { path: NOTEBOOK, content: file([slow, codeCell("mine", "two hours of work")]), expectedRevision: source.revision });
+  await workbench.api("POST", `${place.notebook}/interrupt`, { path: NOTEBOOK });
+  const cells = await until("the output to be saved", () => written(place), (list) => list[0].outputs.length > 0);
+  assert.deepEqual(cells.map((cell) => cell.id), ["slow", "mine"]);
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  const [changed] = (await workbench.api("GET", `/runs/${turn.id}/changes`)).files;
+  assert.equal(changed.modifiedSince, true, "to take the turn back would lose the person's cell, and that is said");
+  assert.doesNotMatch(changed.diff, /two hours of work/);
 });
 
 test("the assistant is told when what a cell gave is of other code than the file has", async () => {

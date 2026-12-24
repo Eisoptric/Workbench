@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use tokio::process::Command;
 use workbench_domain::new_id;
 use workbench_domain::research::{
-    MAX_SAMPLE_LINE, SCHEMA_VERSION, is_id, run_is_active, sample_identity,
+    MAX_SAMPLE_LINE, SCHEMA_VERSION, is_id, is_paper_build, run_is_active, sample_identity,
 };
 use workbench_domain::time::{iso_time, now_millis};
 use workbench_tools::{force, in_own_group, terminate};
@@ -28,6 +28,8 @@ use crate::{CoreError, Kernel, locked};
 const GRACE: Duration = Duration::from_secs(3);
 /// How long after the end of a run could not be saved it is tried again.
 const SAVE_AGAIN: Duration = Duration::from_secs(2);
+/// How often a project that could not be read when the app started is looked for.
+const LOOK_FOR_FOLDER: Duration = Duration::from_secs(10);
 /// How many bad lines a run records.
 const PROBLEMS_KEPT: usize = 20;
 /// The process's id and start time, written by the app as soon as it starts, so a runtime that dies later still knows
@@ -59,6 +61,8 @@ pub(super) struct ActiveRun {
     pid: u32,
     thread: Option<String>,
     pub(super) project: String,
+    /// Whether its process has ended, and only its record is still to be saved.
+    pub(super) over: bool,
 }
 
 /// What a samples file holds once its process has ended.
@@ -78,7 +82,7 @@ pub(super) fn scan_samples(path: &Path) -> std::io::Result<Scan> {
         problems: Vec::new(),
         partial_line: false,
     };
-    let file = match std::fs::File::open(path) {
+    let file = match super::open_record(path) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(scan),
         Err(error) => return Err(error),
@@ -140,6 +144,29 @@ fn status_after(exit: Option<i32>, scan: &Scan) -> &'static str {
         Some(0) if scan.problems.is_empty() && scan.samples > 0 => "completed",
         Some(0) => "protocol_error",
         _ => "failed",
+    }
+}
+
+/// Said of a run whose training metrics cannot be read.
+pub(super) const BAD_METRICS: &str = "The training metrics stream is malformed or incomplete.";
+
+/// How a run ended whose process did without an error, here or on a host: by what kind it is, its samples, how many training
+/// metrics it gave and whether they can be read, and whether it wrote any file.
+pub(super) fn status_of_done(
+    kind: &str,
+    scan: &Scan,
+    metrics: (u64, bool),
+    wrote: bool,
+) -> &'static str {
+    if !metrics.1 {
+        "protocol_error"
+    } else if scan.problems.is_empty()
+        // An analysis has done its work when it wrote something down; it need not score anything.
+        && (kind == "analysis" && wrote || kind == "training" && metrics.0 > 0)
+    {
+        "completed"
+    } else {
+        status_after(Some(0), scan)
     }
 }
 
@@ -225,9 +252,9 @@ async fn test_hold(moment: &str) {
 
 impl ResearchState {
     fn holds_thread(&self, thread: &str) -> bool {
-        locked(&self.active)
-            .values()
-            .any(|run| run.thread.as_deref() == Some(thread))
+        let of = |held: &Option<String>| held.as_deref() == Some(thread);
+        locked(&self.active).values().any(|run| of(&run.thread))
+            || locked(&self.starting).values().any(|run| of(&run.thread))
     }
 }
 
@@ -339,16 +366,16 @@ impl Kernel {
         let kernel = Arc::clone(self);
         let [project, version, client] = [project, version_id, client_id].map(str::to_owned);
         let thread = thread.map(str::to_owned);
+        let preparing = asked.batch.is_none().then(|| Preparing::of(self));
         tokio::spawn(async move {
+            let with = StartWith {
+                thread: thread.as_deref(),
+                resume,
+                asked,
+                preparing,
+            };
             let begun = kernel
-                .begin_research_run(
-                    &project,
-                    &version,
-                    &client,
-                    thread.as_deref(),
-                    resume,
-                    asked,
-                )
+                .begin_research_run(&project, &version, &client, with)
                 .await;
             // While the app closes, the next start of it settles what this one leaves.
             if let Err(error) = &begun
@@ -390,10 +417,14 @@ impl Kernel {
         project: &str,
         version_id: &str,
         client_id: &str,
-        thread: Option<&str>,
-        resume: Option<Resume>,
-        asked: Asked,
+        with: StartWith<'_>,
     ) -> Result<(Value, bool), CoreError> {
+        let StartWith {
+            thread,
+            resume,
+            asked,
+            preparing,
+        } = with;
         if client_id.is_empty() {
             return Err(CoreError::new(
                 400,
@@ -414,6 +445,7 @@ impl Kernel {
         let source = self.research_source(project, thread)?;
         let records = self.records_for_writing(project).await?;
         if let Some(existing) = run_with_client(&records, client_id).await? {
+            self.heard_of(&asked, project, &existing).await;
             return Ok((existing, false));
         }
         // A version runs as it was frozen, whatever the project has become since: its files come from git and the copies
@@ -431,8 +463,11 @@ impl Kernel {
         let lock = self.records_lock(&records);
         let writing = lock.lock().await;
         if let Some(existing) = run_with_client(&records, client_id).await? {
+            self.heard_of(&asked, project, &existing).await;
             return Ok((existing, false));
         }
+        // Looking through its data may have taken long.
+        self.still_wanted(project, &asked).await?;
         let id = new_id("run")?;
         let now = iso_time(now_millis());
         let directory = records.join("runs").join(&id);
@@ -457,15 +492,21 @@ impl Kernel {
         if !as_frozen {
             run["projectChanged"] = json!(true);
         }
+        if is_paper_build(&version) {
+            run["build"] = json!("paper");
+        }
         asked.record(&mut run);
         if let (Some(resume), Some(carried)) = (&resume, &carried) {
             run["resumes"] = json!(resume.from);
             run["carried"] = carried.clone();
         }
         // From the moment the run can be seen, a stop of it is noted.
-        let _starting = Starting::of(self, &id);
+        let _starting = Starting::of(self, &id, project, thread);
+        drop(preparing);
         write_whole(&directory.join("run.json"), &pretty(&run)?).await?;
         drop(writing);
+        // Now, and not when it has started: the turn that asks for it may be stopped before that, and the run goes on.
+        self.heard_of(&asked, project, &run).await;
         self.collection_changed("runs");
 
         // The run reads its own copy of the version, checked file by file, never the folder being edited.
@@ -599,6 +640,7 @@ impl Kernel {
                 pid,
                 thread: thread.map(str::to_owned),
                 project: project.to_owned(),
+                over: false,
             },
         );
         self.sample_resources(pid, directory.clone());
@@ -612,8 +654,11 @@ impl Kernel {
                 run["startedAt"] = json!(iso_time(now_millis()));
             })
             .await?;
-        // A stop asked for in the moment its process came to be found none to end.
-        if self.asked_to_stop(&id) {
+        // A stop asked for in the moment its process came to be found none to end, and so did the removal of its project.
+        let removed = self
+            .workdir(project)
+            .is_err_and(|error| error.status == 404);
+        if self.asked_to_stop(&id) || removed {
             self.end_soon(&id, pid);
         }
 
@@ -696,6 +741,10 @@ impl Kernel {
                 .env("WORKBENCH_RUN_SEED", first)
                 .env("WORKBENCH_RUN_SEEDS", seeds.join(","));
         }
+        let read = crate::records::strings(&version["declaredInputs"], "runs");
+        if !read.is_empty() {
+            command.env("WORKBENCH_INPUT_RUNS", read.join(","));
+        }
         // The one GPU it takes, among several jobs of the queue that go at once.
         if let Some(device) = device {
             command.env("CUDA_VISIBLE_DEVICES", device);
@@ -716,8 +765,8 @@ impl Kernel {
         }
         let records = self.records_folder(project).await?;
         // One whose process does not exist yet is stopped by whoever is starting it, before the process does.
-        if let Some(asked) = locked(&self.research.starting).get_mut(id) {
-            *asked = true;
+        if let Some(being) = locked(&self.research.starting).get_mut(id) {
+            being.stop = true;
         }
         let pid = locked(&self.research.active).get(id).map(|run| run.pid);
         if pid.is_none() && !self.asked_to_stop(id) {
@@ -750,6 +799,11 @@ impl Kernel {
                 self.end_soon(&id, pid);
             }
         }
+        // One whose process does not exist yet is not to have one.
+        for being in locked(&self.research.starting).values_mut() {
+            being.stop |= being.project == project;
+        }
+        self.stop_launches_of(project).await;
     }
 
     /// Ends a run's process, whether or not its project can still be read.
@@ -764,7 +818,42 @@ impl Kernel {
 
     /// Whether a stop was asked for while the run was being started.
     fn asked_to_stop(&self, id: &str) -> bool {
-        locked(&self.research.starting).get(id) == Some(&true)
+        let starting = locked(&self.research.starting);
+        starting.get(id).is_some_and(|being| being.stop)
+    }
+
+    /// Refuses a start whose project was removed from the app, or whose batch was stopped or forgotten, while it was being
+    /// prepared.
+    pub(super) async fn still_wanted(&self, project: &str, asked: &Asked) -> Result<(), CoreError> {
+        self.workdir(project)?;
+        if let Some(batch) = &asked.batch
+            && !self.queue_wants(batch).await
+        {
+            return Err(CoreError::new(409, "The queue was stopped."));
+        }
+        Ok(())
+    }
+
+    /// Has the chat that asked for a run hear how it ends.
+    pub(super) async fn heard_of(&self, asked: &Asked, project: &str, run: &Value) {
+        if let Some(chat) = &asked.heard_by
+            && run_is_active(text(run, "status"))
+        {
+            self.watch_run(chat, project, text(run, "id")).await;
+        }
+    }
+
+    /// Whether a run is gone for good: its project was removed from the app, or its record from among the others. A folder
+    /// that is not there at all may come back with its disk, and the app's access to it may be given again.
+    pub(super) async fn run_is_gone(&self, project: &str, id: &str) -> bool {
+        match self.records_folder(project).await {
+            Ok(records) => {
+                let runs = records.join("runs");
+                let there = tokio::fs::try_exists(runs.join(id)).await.unwrap_or(true);
+                !there && tokio::fs::read_dir(&runs).await.is_ok()
+            }
+            Err(error) => error.status == 404,
+        }
     }
 
     /// Asks a run's process to end, and ends it by force if it has not after a moment.
@@ -1051,6 +1140,7 @@ impl Kernel {
         {
             workbench_tools::appcontainer::forget(container);
         }
+        let links = super::without_links(&directory).await;
         let closed = self
             .close_snapshot(&id, &directory, &observed, &source, true)
             .await;
@@ -1062,7 +1152,12 @@ impl Kernel {
                 .ok()
                 .and_then(Result::ok)
                 .unwrap_or((0, false));
-        let training = version["kind"] == "training";
+        let wrote = {
+            let written = evidence::written_files(&directory).await;
+            written["files"]
+                .as_array()
+                .is_some_and(|files| !files.is_empty())
+        };
         let sealed = seal(&directory).await;
         let checked = match &sealed {
             Ok((_, fields)) => {
@@ -1081,20 +1176,13 @@ impl Kernel {
                 Ok((scan, fields)) => {
                     run["status"] = json!(if stopped {
                         "stopped"
-                    } else if exit == Some(0) && !metrics.1 {
-                        "protocol_error"
-                    } else if exit == Some(0)
-                        && training
-                        && scan.problems.is_empty()
-                        && metrics.0 > 0
-                    {
-                        "completed"
+                    } else if exit == Some(0) {
+                        status_of_done(text(&version, "kind"), scan, metrics, wrote)
                     } else {
                         status_after(exit, scan)
                     });
                     if !metrics.1 {
-                        run["error"] =
-                            json!("The training metrics stream is malformed or incomplete.");
+                        run["error"] = json!(BAD_METRICS);
                     }
                     merge(run, fields);
                 }
@@ -1107,6 +1195,7 @@ impl Kernel {
             run["endedAt"] = json!(ended_at);
             run["inputsChanged"] = json!(changed);
             checked.record(run);
+            super::add_warning(run, super::links_said(&links));
         };
         let mut told = false;
         let saved = loop {
@@ -1114,11 +1203,17 @@ impl Kernel {
                 .settle_ended(&records, &id, Some(&closed), settled)
                 .await;
             let Err(error) = &saved else { break saved };
-            // A disk that is full now may have room again soon. Until then the run is on record as going, and whoever waits
-            // for its end would wait for ever.
-            if self.research.ending.load(Ordering::SeqCst) || !records.is_dir() {
+            // A disk that is full now may have room again soon, and one that is not connected may be back. Until then the run is
+            // on record as going, and whoever waits for its end would wait for ever.
+            if self.research.ending.load(Ordering::SeqCst) || self.run_is_gone(&project, &id).await
+            {
                 break saved;
             }
+            // Its process no longer needs the computer, whatever becomes of its record.
+            if let Some(run) = locked(&self.research.active).get_mut(&id) {
+                run.over = true;
+            }
+            self.research.queue.look();
             if !told {
                 let said =
                     format!("The end of run {id} could not be saved, and is tried again: {error}");
@@ -1148,6 +1243,10 @@ impl Kernel {
         for (id, _, project) in active {
             if let Ok(records) = self.records_folder(&project).await {
                 self.interrupt(&records, &id, "ended").await;
+                // The window is gone, or about to be. It is told when the app opens again.
+                let _ = self
+                    .settle_run(&records, &id, |run| run["tellLater"] = json!(true))
+                    .await;
             }
         }
     }
@@ -1162,7 +1261,8 @@ impl Kernel {
         self.keep_queue();
     }
 
-    /// Settles the runs that were going when the last runtime ended.
+    /// Settles the runs that were going when the last runtime ended. Those of a project that cannot be read yet, as when its
+    /// disk is not connected, are settled once it can.
     async fn recover_runs(self: &Arc<Self>) {
         let projects: Vec<String> = self.store.read(|state| {
             state
@@ -1171,45 +1271,108 @@ impl Kernel {
                 .map(|project| text(project, "id").to_owned())
                 .collect()
         });
+        let mut away = Vec::new();
         for project in projects {
-            let Ok(records) = self.records_folder(&project).await else {
-                continue;
-            };
-            let Ok((runs, _)) = read_runs(&records).await else {
-                continue;
-            };
-            for run in runs.iter().filter(|run| run_is_active(text(run, "status"))) {
-                let id = text(run, "id");
-                if run.get("remote").is_some() {
-                    self.follow_remote(project.clone(), id.to_owned());
-                    continue;
-                }
-                let directory = records.join("runs").join(id);
-                let process = match recorded_identity(&directory).await {
-                    None => "none",
-                    Some((pid, started)) => match process_start_time(pid).await {
-                        Some(now) if now == started => {
-                            // A sandboxed program is in the group of the sandbox that started it.
-                            end_group(workbench_tools::group_of(pid).unwrap_or(pid)).await;
-                            "ended"
-                        }
-                        Some(_) => "gone",
-                        None if group_exists(pid) => {
-                            // The leader is gone but something of its group lives; it is the same group only if it
-                            // has not been reused, which cannot be told apart here.
-                            "unconfirmed"
-                        }
-                        None => "gone",
-                    },
-                };
-                self.interrupt(&records, id, process).await;
+            if !self.recover_project(&project).await {
+                away.push(project);
             }
         }
+        self.follow_launches().await;
+        if away.is_empty() {
+            return;
+        }
+        let kernel = Arc::clone(self);
+        tokio::spawn(async move {
+            while !away.is_empty() {
+                tokio::time::sleep(LOOK_FOR_FOLDER).await;
+                if kernel.research.ending.load(Ordering::SeqCst) {
+                    return;
+                }
+                for project in std::mem::take(&mut away) {
+                    if !kernel.recover_project(&project).await {
+                        away.push(project);
+                    }
+                }
+            }
+        });
+    }
+
+    /// Settles one project's runs. Gives whether that is done: not when the project is not there to be read.
+    async fn recover_project(self: &Arc<Self>, project: &str) -> bool {
+        let folder = match self.workdir(project) {
+            Ok(folder) => folder,
+            Err(error) => return error.status == 404,
+        };
+        if !tokio::fs::try_exists(&folder).await.unwrap_or(false) {
+            return false;
+        }
+        let Ok(records) = self.records_folder(project).await else {
+            return true;
+        };
+        let Ok((runs, _)) = read_runs(&records).await else {
+            return false;
+        };
+        for run in runs.iter().filter(|run| run["tellLater"] == true) {
+            let id = text(run, "id");
+            let told = self
+                .settle_run(&records, id, |run| crate::records::remove(run, "tellLater"))
+                .await;
+            if let Ok(run) = told {
+                self.run_news(project, &run).await;
+            }
+        }
+        let ours = |id: &str| {
+            locked(&self.research.active).contains_key(id)
+                || locked(&self.research.starting).contains_key(id)
+        };
+        for run in runs.iter().filter(|run| run_is_active(text(run, "status"))) {
+            let id = text(run, "id");
+            // Started since, by this runtime.
+            if ours(id) {
+                continue;
+            }
+            if run.get("remote").is_some() {
+                self.follow_remote(project.to_owned(), id.to_owned());
+                continue;
+            }
+            let directory = records.join("runs").join(id);
+            let process = match recorded_identity(&directory).await {
+                None => "none",
+                Some((pid, started)) => match process_start_time(pid).await {
+                    Some(now) if now == started => {
+                        // A sandboxed program is in the group of the sandbox that started it.
+                        end_group(workbench_tools::group_of(pid).unwrap_or(pid)).await;
+                        "ended"
+                    }
+                    Some(_) => "gone",
+                    None if group_exists(pid) => {
+                        // The leader is gone but something of its group lives; it is the same group only if it
+                        // has not been reused, which cannot be told apart here.
+                        "unconfirmed"
+                    }
+                    None => "gone",
+                },
+            };
+            // One whose files bring the app to grief must not keep it from opening, nor the others from being settled.
+            let kernel = Arc::clone(self);
+            let (theirs, name) = (records.clone(), id.to_owned());
+            let settled =
+                tokio::spawn(async move { kernel.interrupt(&theirs, &name, process).await });
+            if let Err(error) = settled.await {
+                eprintln!("Could not settle research run {id}: {error}");
+            }
+            // The app was gone when it ended, and nobody has heard of it.
+            if let Ok(run) = self.research_run(project, id).await {
+                self.run_news(project, &run).await;
+            }
+        }
+        true
     }
 
     /// Seals a run as interrupted, or as stopped when that is what it was being, saying what became of its process.
     async fn interrupt(&self, records: &Path, id: &str, process: &str) {
         let directory = records.join("runs").join(id);
+        let links = super::without_links(&directory).await;
         let sealed = seal(&directory).await;
         // A snapshot left by the interrupted run is checked and removed; its evidence is kept.
         let observed = super::read_record(&directory.join(evidence::EVIDENCE))
@@ -1248,12 +1411,47 @@ impl Kernel {
                 if let Ok((_, fields)) = &sealed {
                     merge(run, fields);
                 }
+                super::add_warning(run, super::links_said(&links));
             })
             .await;
         if let Err(error) = saved {
             eprintln!("Could not save research run {id} as interrupted: {error}");
         }
         locked(&self.research.active).remove(id);
+    }
+}
+
+/// What is known of a run while it is being started: where it belongs, and whether it was asked to stop.
+#[derive(Debug)]
+pub(super) struct BeingStarted {
+    project: String,
+    thread: Option<String>,
+    stop: bool,
+}
+
+/// What a start comes with beside its version: the chat whose folder it starts from, the run it takes over from, who asks for
+/// it, and the place that the queue leaves it until it is on record.
+struct StartWith<'a> {
+    thread: Option<&'a str>,
+    resume: Option<Resume>,
+    asked: Asked,
+    preparing: Option<Preparing>,
+}
+
+/// A run that is to start and is not on record yet, while its data is looked through. The queue leaves it its place.
+struct Preparing(Arc<Kernel>);
+
+impl Preparing {
+    fn of(kernel: &Arc<Kernel>) -> Self {
+        kernel.research.preparing.fetch_add(1, Ordering::SeqCst);
+        Self(Arc::clone(kernel))
+    }
+}
+
+impl Drop for Preparing {
+    fn drop(&mut self) {
+        self.0.research.preparing.fetch_sub(1, Ordering::SeqCst);
+        self.0.research.queue.look();
     }
 }
 
@@ -1264,8 +1462,13 @@ struct Starting {
 }
 
 impl Starting {
-    fn of(kernel: &Arc<Kernel>, id: &str) -> Self {
-        locked(&kernel.research.starting).insert(id.to_owned(), false);
+    fn of(kernel: &Arc<Kernel>, id: &str, project: &str, thread: Option<&str>) -> Self {
+        let being = BeingStarted {
+            project: project.to_owned(),
+            thread: thread.map(str::to_owned),
+            stop: false,
+        };
+        locked(&kernel.research.starting).insert(id.to_owned(), being);
         Self {
             kernel: Arc::clone(kernel),
             id: id.to_owned(),
@@ -1287,20 +1490,22 @@ struct Handed<'a> {
     device: Option<&'a str>,
 }
 
-/// Who asked for a run, when it was not the person from a screen, the batch of the queue it belongs to, and the GPU it is
-/// to take.
+/// Who asked for a run, when it was not the person from a screen, the batch of the queue it belongs to, the GPU it is to
+/// take, and the chat that hears how it ends.
 #[derive(Clone, Debug, Default)]
 pub(super) struct Asked {
     pub by: Option<String>,
     pub batch: Option<String>,
     pub device: Option<String>,
+    pub heard_by: Option<String>,
 }
 
 impl Asked {
-    /// The same for a run the assistant starts.
-    pub fn by_assistant() -> Self {
+    /// The same for a run the assistant starts from this chat.
+    pub fn by_assistant(chat: Option<&str>) -> Self {
         Self {
             by: Some(workbench_domain::research::BY_ASSISTANT.to_owned()),
+            heard_by: chat.map(str::to_owned),
             ..Self::default()
         }
     }
@@ -1337,14 +1542,23 @@ fn within(path: &Path, folders: &[PathBuf]) -> Option<PathBuf> {
         .then_some(path)
 }
 
+/// All of a record that a run's program wrote, when it is there and no link.
+async fn read_by_program(path: &Path) -> Option<Vec<u8>> {
+    let mut bytes = Vec::new();
+    let mut file = tokio::fs::File::from_std(super::open_record(path).ok()?);
+    tokio::io::AsyncReadExt::read_to_end(&mut file, &mut bytes)
+        .await
+        .ok()?;
+    Some(bytes)
+}
+
 /// The last checkpoint a run listed in its artifacts manifest that is still there, with the step it says it was saved at.
 async fn newest_checkpoint(
     directory: &Path,
     allowed: &[PathBuf],
 ) -> Option<(PathBuf, Option<u64>)> {
-    let manifest = tokio::fs::read_to_string(directory.join("artifacts.jsonl"))
-        .await
-        .ok()?;
+    let manifest = read_by_program(&directory.join("artifacts.jsonl")).await?;
+    let manifest = String::from_utf8(manifest).ok()?;
     manifest.lines().rev().find_map(|line| {
         let entry: Value = serde_json::from_str(line).ok()?;
         if entry["kind"] != "checkpoint" {
@@ -1376,7 +1590,7 @@ async fn carry(resume: &Resume, version: &Value, directory: &Path) -> Result<Val
             line.get("sampleId").is_some()
         }
     };
-    let text = tokio::fs::read(resume.directory.join(name))
+    let text = read_by_program(&resume.directory.join(name))
         .await
         .unwrap_or_default();
     let mut kept = Vec::new();
@@ -1430,10 +1644,10 @@ fn seeds_of(version: &Value) -> Vec<String> {
 }
 
 /// What a run records about its samples file when it ends; the hash and size fix what counts as its samples.
-async fn seal(directory: &Path) -> std::io::Result<(Scan, Value)> {
+pub(super) async fn seal(directory: &Path) -> std::io::Result<(Scan, Value)> {
     let path = directory.join("samples.jsonl");
     // An empty file is no samples, as a missing one is: a sandboxed run's file is made empty before it starts.
-    let (sha256, size) = match hash_file(&path).await {
+    let (sha256, size) = match hash_record(&path).await {
         Ok((_, 0)) => (String::new(), 0),
         Ok(found) => found,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => (String::new(), 0),
@@ -1454,8 +1668,22 @@ async fn seal(directory: &Path) -> std::io::Result<(Scan, Value)> {
     Ok((scan, fields))
 }
 
+/// The hash and size of a record that a run's program wrote, which is read as every other: never through a link, and never
+/// waiting for whoever is at the other end of a pipe.
+pub(super) async fn hash_record(path: &Path) -> std::io::Result<(String, u64)> {
+    let file = super::open_record(path)?;
+    super::freeze::hash_of(tokio::fs::File::from_std(file)).await
+}
+
+/// Seals what is here of a run that ends without its host's word.
+pub(super) async fn seal_here(directory: &Path, run: &mut Value) {
+    if let Ok((_, fields)) = seal(directory).await {
+        merge(run, &fields);
+    }
+}
+
 /// Copies an object's fields onto a record.
-fn merge(run: &mut Value, fields: &Value) {
+pub(super) fn merge(run: &mut Value, fields: &Value) {
     if let (Some(run), Some(fields)) = (run.as_object_mut(), fields.as_object()) {
         run.extend(
             fields

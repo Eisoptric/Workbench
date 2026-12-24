@@ -16,7 +16,9 @@ pub const MOST_FIGURES: usize = 300;
 const CONTEXT_BEFORE: usize = 40;
 const CONTEXT_AFTER: usize = 40;
 /// The most numbers taken from one file or log.
-const MOST_NUMBERS: usize = 5_000;
+pub const MOST_NUMBERS: usize = 5_000;
+/// A longer list of numbers in a file is read after what stands beside it: the weights of a layer, before a result.
+const LONG_LIST: usize = 64;
 /// Stands where a character of a line was blanked out: white space, but no space that anyone wrote.
 const BLANK: char = '\u{c}';
 
@@ -52,19 +54,19 @@ static MARKS: LazyLock<Regex> = LazyLock::new(|| {
     pattern(
         r"(?x)
         (?P<space>[\u{a0}\u{2000}-\u{200a}\u{202f}\u{205f}\u{3000}] | &(?:nbsp|ensp|emsp|thinsp);)
-        | (?P<nothing>[\u{200b}\u{feff}] | \*+ | `+ | \\[()\[\],;:!]
+        | (?P<nothing>[\u{200b}\u{feff}] | \*+ | `+ | _\{ | \\[()\[\],;:!]
             | \\(?:mathbf|boldsymbol|mathrm|mathit|textbf|textit|text|emph|underline|bm|bf)\b\s*\{? | [{}])
-        | (?P<about><?[-=]{1,3}> | &[rR]arr; | &(?:plusmn|pm);
+        | (?P<about><?[-=]{1,3}> | [～〜∼] | &[rR]arr; | &(?:plusmn|pm);
             | \\(?:pm|mp|sim|approx|to|rightarrow|Rightarrow|longrightarrow|leadsto)\b)
         | (?P<below>&(?:lt|le);) | (?P<above>&(?:gt|ge);)
-        | (?P<percent>\\%) | (?P<times>\\times\b)",
+        | (?P<percent>\\%) | (?P<times>\\(?:times|cdot)\b | &times;)",
     )
 });
 /// The marks of a quoted line.
 static QUOTED: LazyLock<Regex> = LazyLock::new(|| pattern(r"^\s*(?:>\s?)+"));
 /// A number set as mathematics: `$0.99$`. A price has no second sign, or a space before it.
 static MATHS: LazyLock<Regex> = LazyLock::new(|| {
-    pattern(r"\$([\d.,+\-−=~±<>%×/()\[\]\x0c](?:[\d.,\s+\-−=~±<>%×/()\[\]–—]*[\d.,%)\]\x0c])?)\$")
+    pattern(r"\$([\d.,+\-−=~±<>%×/()\[\]\x0c](?:[\d.,\s+\-−=~±<>%×/()\[\]–—^]*[\d.,%)\]\x0c])?)\$")
 });
 
 /// A word before a number that makes it the version of a program or a licence.
@@ -73,7 +75,7 @@ static VERSION: LazyLock<Regex> = LazyLock::new(|| {
         r"(?ix)(?:^|[^\p{Latin}])
         (?:versions?|ver\.?|v|python|pytorch|torch|tensorflow|jax|keras|cuda|cudnn|rocm|transformers|numpy|scipy|pandas|vllm|triton
         |node(?:\.js)?|rust|java|julia|go|gcc|clang|glibc|cmake|docker|slurm|ubuntu|debian|linux|macos|windows|ios|android
-        |apache|a?l?gpl|mit|bsd|by(?:-(?:sa|nc|nd))*|http|tls|ssl|unicode|版本)\s*[(\[]*$",
+        |apache|a?l?gpl|mit|bsd|cc[\s-]by(?:-(?:sa|nc|nd))*|http|tls|ssl|unicode|版本)\s*[(\[]*$",
     )
 });
 /// A word before a number that makes it a name's: a section, a table, or a model. A share is none of these.
@@ -87,13 +89,14 @@ static NAMED: LazyLock<Regex> = LazyLock::new(|| {
 });
 /// A word after a number that makes it a section's.
 static NAMED_AFTER: LazyLock<Regex> = LazyLock::new(|| pattern(r"^\s*(?:小?[節节]|章|版)"));
-/// A word before a number that makes it a setting: it is worth a mention only when the records have it.
+/// A word before a number that makes it a setting: it is worth a mention only when the records have it. 前 is "the first so
+/// many" only where no other character stands before it: in 微調前 it says when.
 static SETTING: LazyLock<Regex> = LazyLock::new(|| {
     pattern(
-        r"(?ix)(?:^|[^\p{Latin}])
+        r"(?ix)(?:(?:^|[^\p{Latin}])
         (?:temperature|temp|top[\ _-]?[pk]|lr|learning[\ _-]rates?|weight[\ _-]decay|dropout|alpha|beta|gamma|epsilon|sigma|lambda
         |momentum|seeds?|thresholds?|batch(?:[\ _-]size)?|warm-?up|ratio|quantiles?|top|chance(?:\ level)?|random
-        |α|β|γ|ε|σ|λ|溫度|學習率|門檻|閾值|種子|前|隨機|温度|学习率|阈值|种子|随机)
+        |α|β|γ|ε|σ|λ|溫度|學習率|門檻|閾值|種子|隨機|温度|学习率|阈值|种子|随机)|(?:^|[^\p{Han}])前)
         \s*(?:of|is|was|at|to|=|:|：|＝|為|是|設為|为|设为)?\s*[(\[]*$",
     )
 });
@@ -136,6 +139,13 @@ static COUNTED: LazyLock<Regex> = LazyLock::new(|| {
 /// The words for a count that come before it.
 static COUNT_OF: LazyLock<Regex> =
     LazyLock::new(|| pattern(r"(?i)(?:^|[^\p{Latin}])n\s*[=＝]\s*$"));
+/// The rest of "1.2 × 10⁻³", "1.2 x 10^-3" and "1.2 \times 10^{-3}", as it is read.
+static POWER: LazyLock<Regex> = LazyLock::new(|| {
+    pattern(
+        r"(?x)^\s*(?:[×x·]\s*)?10\s*
+        (?:\^[\s(]*(?P<plain>[+\-−]?\d{1,3}) | (?P<raised>[⁺⁻]?[⁰¹²³⁴⁵⁶⁷⁸⁹]{1,3}))",
+    )
+});
 /// The rest of "93 of 120" and "93/120".
 static OUT_OF: LazyLock<Regex> = LazyLock::new(|| {
     pattern(r"(?i)^(?:\s*/\s*|\s+(?:out\s+)?of\s+(?:the\s+)?)(\d{1,3}(?:,\d{3})+|\d+)(?:$|[^\d./])")
@@ -247,7 +257,10 @@ fn padded(with: &str, bytes: usize) -> String {
 /// and with every arrow and every kind of space as one that is known here.
 fn readable(line: &str) -> String {
     let line = QUOTED.replace(line, |found: &Captures| padded("", found[0].len()));
-    let line = TAG.replace_all(&line, |found: &Captures| padded(" ", found[0].len()));
+    let line = TAG.replace_all(&line, |found: &Captures| {
+        let raised = found[0].to_ascii_lowercase().starts_with("<sup");
+        padded(if raised { "^" } else { " " }, found[0].len())
+    });
     let line = MARKS.replace_all(&line, |found: &Captures| {
         let read_as = [
             ("space", " "),
@@ -342,6 +355,36 @@ fn read(number: &str) -> Option<(f64, f64)> {
     value.is_finite().then(|| (value, 0.5 * 10_f64.powi(last)))
 }
 
+/// The power of ten that a number is multiplied by, when one follows it, and how long that is.
+fn power_of_ten(after: &str) -> Option<(f64, usize)> {
+    let found = POWER.captures(after)?;
+    let digits: String = found
+        .name("plain")
+        .or_else(|| found.name("raised"))?
+        .as_str()
+        .chars()
+        .map(|character| match character {
+            '⁻' | '−' => '-',
+            '⁺' => '+',
+            '¹' => '1',
+            '²' => '2',
+            '³' => '3',
+            '⁰' => '0',
+            '⁴'..='⁹' => char::from(b'4' + (character as u32 - '⁴' as u32) as u8),
+            other => other,
+        })
+        .collect();
+    let power: i32 = digits.parse().ok()?;
+    Some((10_f64.powi(power), found[0].len()))
+}
+
+/// Whether an amount of time, size or money follows. "0.65 w/o tuning" is no power.
+fn is_amount(after: &str) -> bool {
+    UNIT.find(after).is_some_and(|unit| {
+        !(unit.as_str().trim().eq_ignore_ascii_case("w") && after[unit.end()..].starts_with('/'))
+    })
+}
+
 /// A line of a text, as it is written and as it is read.
 struct Line<'a> {
     written: &'a str,
@@ -352,10 +395,22 @@ impl Line<'_> {
     /// What the number at `start` to `end` is, when it is a figure, with where its text ends. `unit` is the one that a
     /// number beside it has for both.
     fn figure_at(&self, start: usize, end: usize, unit: Option<Kind>) -> Option<(Figure, usize)> {
-        let (before, after) = (&self.read[..start], &self.read[end..]);
+        let before = &self.read[..start];
         let number = &self.read[start..end];
         let (value, slack) = read(number)?;
         let whole = !number.contains(['.', 'e', 'E']);
+        let (value, slack, whole, end) = match power_of_ten(&self.read[end..]) {
+            Some((by, length)) => {
+                let mut end = end + length;
+                // With the bracket or brace that closes it.
+                if self.written[end..].starts_with(['}', ')']) {
+                    end += 1;
+                }
+                (value * by, slack * by, false, end)
+            }
+            None => (value, slack, whole, end),
+        };
+        let after = &self.read[end..];
 
         let mut left = before.chars().rev();
         let (last, second) = (left.next(), left.next());
@@ -415,7 +470,10 @@ impl Line<'_> {
                 }
                 _ => 0,
             };
-            let written = self.written[start - sign..end].replace(['*', '`', '\\', '$'], "");
+            let written = self.written[start - sign..end]
+                .replace("\\times", "×")
+                .replace("\\cdot", "·")
+                .replace(['*', '`', '\\', '$'], "");
             Some((
                 Figure {
                     text: written.split_whitespace().collect::<Vec<_>>().join(" "),
@@ -466,7 +524,7 @@ impl Line<'_> {
                 made(Kind::Times, past, 0.0, false)
             };
         }
-        if latin(after.chars().next()) || UNIT.is_match(after) {
+        if latin(after.chars().next()) || is_amount(after) {
             return None;
         }
 
@@ -528,7 +586,13 @@ fn units_shared(line: &str) -> HashMap<usize, Kind> {
 /// Left out are other whole numbers, code, names with digits in them, identifiers, dates, versions, sections, bounds,
 /// confidence levels, and amounts of time, size or money.
 pub fn figures(text: &str) -> Vec<Figure> {
+    stated(text).0
+}
+
+/// The same, with the decimals and percentages that were left out, as they are written: one may be a figure after all.
+pub fn stated(text: &str) -> (Vec<Figure>, Vec<String>) {
     let mut found: Vec<Figure> = Vec::new();
+    let mut passed: Vec<String> = Vec::new();
     let mut known: HashMap<(Kind, String), usize> = HashMap::new();
     for written in prose(text) {
         let read = readable(written);
@@ -548,6 +612,18 @@ pub fn figures(text: &str) -> Vec<Figure> {
             }
             let Some((figure, past)) = line.figure_at(start, end, units.get(&start).copied())
             else {
+                let percent = read[end..].trim_start().starts_with(['%', '％']);
+                let part_of_a_word = read[..start]
+                    .chars()
+                    .next_back()
+                    .is_some_and(|last| last.is_alphanumeric() || matches!(last, '_' | '.' | '-'));
+                if (percent || number.as_str().contains('.')) && !part_of_a_word {
+                    let sign = if percent { "%" } else { "" };
+                    let text = format!("{}{sign}", number.as_str());
+                    if !passed.contains(&text) {
+                        passed.push(text);
+                    }
+                }
                 continue;
             };
             if at == 0 && numbered && figure.kind == Kind::Decimal {
@@ -582,11 +658,11 @@ pub fn figures(text: &str) -> Vec<Figure> {
             }
         }
     }
-    found
+    (found, passed)
 }
 
 /// What a number of the records is. The first ones say most, so among several that match a figure theirs is told.
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum Is {
     /// The mean of a score over a run's samples.
     Mean,
@@ -760,35 +836,109 @@ fn is_it(figure: &Figure, fact: &Fact, wide: &HashSet<&str>) -> bool {
 const NEIGHBORS: i64 = 50;
 const FOUND_BY_CHANCE: f64 = 0.2;
 
-/// Whether a file has so many numbers around a figure that one that was made up would likely be among them too: the
-/// weights of a layer, or a score for every sample.
-fn among_many(figure: &Figure, fact: &Fact, facts: &[Fact]) -> bool {
-    let scale = if matches!(figure.kind, Kind::Percent | Kind::Points) {
+/// What the numbers of a file are multiplied by to compare them with a figure.
+fn scale_of(figure: &Figure) -> f64 {
+    if matches!(figure.kind, Kind::Percent | Kind::Points) {
         100.0
     } else {
         1.0
-    };
-    let step = figure.slack * 2.0;
-    let around: HashSet<i64> = facts
-        .iter()
-        .filter(|other| (other.is, &other.run, &other.name) == (fact.is, &fact.run, &fact.name))
-        .map(|other| (((other.value * scale).abs() - figure.value) / step).round())
-        .filter(|cell| cell.abs() <= NEIGHBORS as f64)
-        .map(|cell| cell as i64)
-        .collect();
-    // There is nothing below zero.
-    let below = ((figure.value / step).floor() as i64).min(NEIGHBORS);
-    around.len() as f64 > FOUND_BY_CHANCE * (below + 1 + NEIGHBORS) as f64
+    }
 }
 
-/// Whether finding a figure as this number says little: a result among the settings, a number that was only printed, or
-/// one of very many in a file.
-fn says_little(figure: &Figure, fact: &Fact, facts: &[Fact]) -> bool {
-    match fact.is {
-        Is::Setting => figure.result,
-        Is::Log => true,
-        Is::Output => among_many(figure, fact, facts),
-        _ => false,
+/// The numbers of one file of a run, or of its log, by their size without a sign, each with its place among all.
+struct Numbers<'a>(Vec<(usize, &'a Fact)>);
+
+impl<'a> Numbers<'a> {
+    /// Those whose size is between two others.
+    fn between(&self, low: f64, high: f64) -> &[(usize, &'a Fact)] {
+        let from = self.0.partition_point(|(_, fact)| fact.value.abs() < low);
+        let to = self.0.partition_point(|(_, fact)| fact.value.abs() <= high);
+        &self.0[from..to.max(from)]
+    }
+
+    /// The first of them that a figure is.
+    fn first(&self, figure: &Figure, wide: &HashSet<&str>) -> Option<(usize, &'a Fact)> {
+        let (scale, room) = (scale_of(figure), figure.slack * 1.1);
+        let near = self.between((figure.value - room) / scale, (figure.value + room) / scale);
+        near.iter()
+            .filter(|(_, fact)| is_it(figure, fact, wide))
+            .min_by_key(|(at, _)| *at)
+            .copied()
+    }
+
+    /// Whether there are so many around a figure that one that was made up would likely be among them too: the weights of a
+    /// layer, or a score for every sample.
+    fn are_many_around(&self, figure: &Figure) -> bool {
+        let (scale, step) = (scale_of(figure), figure.slack * 2.0);
+        // There is nothing below zero.
+        let below = ((figure.value / step).floor() as i64).min(NEIGHBORS);
+        let enough = FOUND_BY_CHANCE * (below + 1 + NEIGHBORS) as f64;
+        let reach = (NEIGHBORS as f64 + 1.0) * step;
+        let near = self.between(
+            (figure.value - reach) / scale,
+            (figure.value + reach) / scale,
+        );
+        let mut around = HashSet::new();
+        near.iter().any(|(_, fact)| {
+            let cell = ((fact.value * scale).abs() - figure.value) / step;
+            let cell = cell.round();
+            cell.abs() <= NEIGHBORS as f64 && {
+                around.insert(cell as i64);
+                around.len() as f64 > enough
+            }
+        })
+    }
+}
+
+/// The numbers of the records, laid out so that those near a figure are found without looking at each: there may be very
+/// many in the files that runs wrote.
+struct Shelf<'a> {
+    few: Vec<(usize, &'a Fact)>,
+    files: Vec<Numbers<'a>>,
+}
+
+impl<'a> Shelf<'a> {
+    fn of(facts: &'a [Fact]) -> Self {
+        let mut few = Vec::new();
+        let mut files: Vec<Numbers<'a>> = Vec::new();
+        let mut places: HashMap<(Is, &str, &str), usize> = HashMap::new();
+        for (at, fact) in facts.iter().enumerate() {
+            if !matches!(fact.is, Is::Output | Is::Log) {
+                few.push((at, fact));
+                continue;
+            }
+            let place = *places
+                .entry((fact.is, fact.run.as_str(), fact.name.as_str()))
+                .or_insert_with(|| {
+                    files.push(Numbers(Vec::new()));
+                    files.len() - 1
+                });
+            files[place].0.push((at, fact));
+        }
+        for file in &mut files {
+            file.0
+                .sort_by(|(_, left), (_, right)| left.value.abs().total_cmp(&right.value.abs()));
+        }
+        Self { few, files }
+    }
+
+    /// The number that a figure is which says most, among those that say much, or among those that say `little`: a result
+    /// among the settings, a number that was only printed, or one of very many in a file.
+    fn best(&self, figure: &Figure, wide: &HashSet<&str>, little: bool) -> Option<&'a Fact> {
+        let says_little = |fact: &Fact| fact.is == Is::Setting && figure.result;
+        let few = self
+            .few
+            .iter()
+            .copied()
+            .filter(|(_, fact)| says_little(fact) == little && is_it(figure, fact, wide));
+        let files = self.files.iter().filter_map(|file| {
+            let (at, fact) = file.first(figure, wide)?;
+            let says_little = fact.is == Is::Log || file.are_many_around(figure);
+            (says_little == little).then_some((at, fact))
+        });
+        few.chain(files)
+            .min_by_key(|(at, fact)| (fact.is, *at))
+            .map(|(_, fact)| fact)
     }
 }
 
@@ -808,30 +958,25 @@ pub enum Found<'a> {
 /// Looks for each figure among the numbers of the runs a text is about, and then among those of other runs.
 pub fn look_for<'a>(figures: &[Figure], here: &'a [Fact], elsewhere: &'a [Fact]) -> Vec<Found<'a>> {
     let wide = not_shares(here.iter().chain(elsewhere));
+    let (here, elsewhere) = (Shelf::of(here), Shelf::of(elsewhere));
     figures
         .iter()
         .map(|figure| {
-            let best = |facts: &'a [Fact], little: bool| {
-                let mut matching: Vec<&Fact> = facts
-                    .iter()
-                    .filter(|fact| is_it(figure, fact, &wide))
-                    .collect();
-                matching.sort_by_key(|fact| fact.is);
-                matching
-                    .into_iter()
-                    .find(|fact| says_little(figure, fact, facts) == little)
-            };
-            best(here, false)
+            here.best(figure, &wide, false)
                 .map(Found::Here)
-                .or_else(|| best(elsewhere, false).map(Found::Elsewhere))
-                .or_else(|| best(here, true).map(Found::Aside))
-                .unwrap_or_else(|| Found::Nowhere(nearest(figure, here, &wide)))
+                .or_else(|| elsewhere.best(figure, &wide, false).map(Found::Elsewhere))
+                .or_else(|| here.best(figure, &wide, true).map(Found::Aside))
+                .unwrap_or_else(|| Found::Nowhere(nearest(figure, &here.few, &wide)))
         })
         .collect()
 }
 
 /// The result closest to a figure that is not one: a digit mistyped, cut off instead of rounded, or from before a rerun.
-fn nearest<'a>(figure: &Figure, facts: &'a [Fact], wide: &HashSet<&str>) -> Option<&'a Fact> {
+fn nearest<'a>(
+    figure: &Figure,
+    facts: &[(usize, &'a Fact)],
+    wide: &HashSet<&str>,
+) -> Option<&'a Fact> {
     let (scale, shares) = match figure.kind {
         Kind::Decimal => (1.0, false),
         Kind::Percent | Kind::Points => (100.0, true),
@@ -840,6 +985,7 @@ fn nearest<'a>(figure: &Figure, facts: &'a [Fact], wide: &HashSet<&str>) -> Opti
     let room = (figure.slack * 10.0).max(figure.value * 0.02);
     facts
         .iter()
+        .map(|(_, fact)| *fact)
         .filter(|fact| fact.of_a_score() || fact.is == Is::Metric)
         .filter(|fact| !shares || !wide.contains(fact.name.as_str()))
         .map(|fact| (fact, ((fact.value * scale).abs() - figure.value).abs()))
@@ -994,14 +1140,21 @@ pub fn paired_facts(
         .collect()
 }
 
-/// Every number in a JSON value, by where it stands: `ci.0`, `models.gpt2.accuracy`.
+/// Every number in a JSON value, by where it stands: `ci.0`, `models.gpt2.accuracy`. The first so many, those of long lists
+/// after the others.
 pub fn numbers_in(value: &Value) -> Vec<(String, f64)> {
     let mut found = Vec::new();
     let mut waiting = vec![(String::new(), value)];
-    while let Some((at, value)) = waiting.pop() {
-        if found.len() >= MOST_NUMBERS {
-            break;
+    let mut long = Vec::new();
+    while found.len() < MOST_NUMBERS {
+        if waiting.is_empty() {
+            // One long list after another, each from its beginning.
+            long.reverse();
+            waiting.append(&mut long);
         }
+        let Some((at, value)) = waiting.pop() else {
+            break;
+        };
         let inside = |key: &str| {
             if at.is_empty() {
                 key.to_owned()
@@ -1014,8 +1167,14 @@ pub fn numbers_in(value: &Value) -> Vec<(String, f64)> {
                 waiting.extend(fields.iter().rev().map(|(key, value)| (inside(key), value)));
             }
             Value::Array(items) => {
-                let items = items.iter().enumerate().rev();
-                waiting.extend(items.map(|(index, item)| (inside(&index.to_string()), item)));
+                let room = MOST_NUMBERS - found.len();
+                let items = items.iter().enumerate().take(room);
+                let items = items.map(|(index, item)| (inside(&index.to_string()), item));
+                if items.len() > LONG_LIST {
+                    long.extend(items);
+                } else {
+                    waiting.extend(items.rev());
+                }
             }
             Value::Number(_) => found.extend(score_number(value).map(|number| (at, number))),
             _ => {}
@@ -1115,6 +1274,111 @@ mod tests {
             ]
             .map(|(kind, text)| (kind, text.to_owned()))
         );
+    }
+
+    #[test]
+    fn figures_in_the_ways_papers_write_them_are_read() {
+        for (text, expected) in [
+            ("$0.65_{\\pm 0.02}$", vec!["0.65", "0.02"]),
+            ("$0.65^{+0.02}_{-0.03}$", vec!["0.65", "+0.02", "-0.03"]),
+            ("a loss of 1.2 × 10⁻³", vec!["1.2 × 10⁻³"]),
+            ("$1.2 \\times 10^{-3}$", vec!["1.2 × 10^{-3}"]),
+            (
+                "1.2 x 10^-3 and 1.2×10<sup>-3</sup>",
+                vec!["1.2 x 10^-3", "1.2×10<sup>-3"],
+            ),
+            ("lr 3 × 10⁻⁴", vec!["[3 × 10⁻⁴]"]),
+            ("0.65 w/o tuning", vec!["0.65"]),
+            ("從 61～69%", vec!["61", "69%"]),
+            ("a tensor of 1.5 × 3", vec![]),
+            ("1.2 × 10⁶ tokens and 0.7 W", vec![]),
+        ] {
+            assert_eq!(told(text), expected, "{text}");
+        }
+        let [figure] = &figures("1.2 × 10⁻³")[..] else {
+            panic!("one figure");
+        };
+        assert!((figure.value - 0.0012).abs() < 1e-12 && (figure.slack - 0.00005).abs() < 1e-12);
+    }
+
+    #[test]
+    fn what_was_passed_over_is_told() {
+        let (found, passed) = stated(
+            "Fine-tuning improves accuracy by 0.31, p < 0.05, with Python 3.12 at 95% CI, on 2026-01-02 in v1.2.3.",
+        );
+        assert_eq!(
+            found
+                .iter()
+                .map(|figure| figure.text.as_str())
+                .collect::<Vec<_>>(),
+            ["0.31"]
+        );
+        assert_eq!(passed, ["0.05", "3.12", "95%"]);
+    }
+
+    #[test]
+    fn a_result_beside_a_long_list_is_read_and_the_list_after_it() {
+        let weights: Vec<f64> = (0..20_000).map(f64::from).collect();
+        let found = numbers_in(&json!({ "weights": weights, "auc": 0.93, "few": [1, 2] }));
+        assert_eq!(found.len(), MOST_NUMBERS);
+        assert_eq!(
+            found[..3]
+                .iter()
+                .map(|(at, _)| at.as_str())
+                .collect::<Vec<_>>(),
+            ["auc", "few.0", "few.1"]
+        );
+        assert_eq!(found[3], ("weights.0".to_owned(), 0.0));
+        assert!(
+            numbers_in(&json!([[1, 2], [3]]))
+                .iter()
+                .map(|(at, _)| at.as_str())
+                .eq(["0.0", "0.1", "1.0"])
+        );
+    }
+
+    #[test]
+    fn many_numbers_are_looked_through_in_no_time() {
+        let facts: Vec<Fact> = (0..60)
+            .flat_map(|file| {
+                (0..5_000).map(move |at| {
+                    let value = f64::from((at * 7919 + file * 31) % 100_003) / 100_003.0;
+                    Fact::new(Is::Output, "run_a", &format!("layer{file}.json"), value)
+                })
+            })
+            .chain([Fact::new(Is::Output, "run_a", "result.json", 0.4712)])
+            .collect();
+        let text: String = (0..50)
+            .map(|at| format!("It is 0.{:02}. ", 10 + at))
+            .collect();
+        let stated = figures(&format!("{text} The AUC is 0.4712."));
+        let begun = std::time::Instant::now();
+        let found = look_for(&stated, &facts, &[]);
+        assert!(begun.elapsed().as_secs() < 20, "{:?}", begun.elapsed());
+        let aside = found
+            .iter()
+            .filter(|found| matches!(found, Found::Aside(_)));
+        assert_eq!(aside.count(), 49, "0.47 is the result, rounded");
+        assert!(matches!(found[50], Found::Here(fact) if fact.name == "result.json"));
+    }
+
+    #[test]
+    fn a_difference_after_by_and_a_figure_after_before_are_looked_at() {
+        for (text, before) in [
+            ("accuracy improves by ", true),
+            ("beats the baseline by ", true),
+            ("released under CC BY ", false),
+        ] {
+            assert_eq!(!VERSION.is_match(text), before, "{text}");
+        }
+        for (text, looked_at) in [
+            ("微調前 ", true),
+            ("微調之前是 ", true),
+            ("前 ", false),
+            ("取前 ", true),
+        ] {
+            assert_eq!(!SETTING.is_match(text), looked_at, "{text}");
+        }
     }
 
     #[test]

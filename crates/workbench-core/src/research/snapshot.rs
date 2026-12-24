@@ -1,7 +1,7 @@
 //! A run's own copy of what its version froze, made before the run starts and checked file by file, so editing the
 //! project while it runs changes nothing it reads. What could not be fixed is listed as uncontrolled rather than
 //! passed off as part of the version.
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
@@ -9,6 +9,7 @@ use tokio::task::JoinSet;
 use workbench_domain::research::sha256_hex;
 use workbench_domain::time::{iso_time, now_millis};
 
+use super::folders::Folders;
 use super::freeze::{EXECUTABLE, hash_file};
 use super::repositories::{self, left_behind, own_worktrees};
 use crate::records::text;
@@ -342,9 +343,13 @@ impl Kernel {
         let tree = folder.join("tree");
         let _ = tokio::fs::remove_dir_all(&folder).await;
         tokio::fs::create_dir_all(&tree).await?;
+        let project = self.copied_from(source);
         let made = fill(
             Some(&records.join("objects")),
-            source,
+            Folders {
+                own: source,
+                project: project.as_deref(),
+            },
             version,
             &folder,
             &tree,
@@ -402,7 +407,7 @@ impl Kernel {
 }
 
 /// Whether a path from a record stays inside the folder it is joined to: relative, with no `..` and no root.
-fn plain_path(path: &str) -> bool {
+pub(super) fn plain_path(path: &str) -> bool {
     !path.is_empty()
         && Path::new(path).components().all(|part| {
             matches!(
@@ -475,10 +480,20 @@ fn unread(message: &str) -> CoreError {
 /// it, links, other repositories inside the project, and declared inputs that are not in its commit. Everything else is
 /// rebuilt from git and the saved copies.
 pub(super) async fn changed_since(
-    source: &Path,
+    folders: Folders<'_>,
     version: &Value,
 ) -> Result<Vec<String>, CoreError> {
+    let source = folders.own;
     let list = |field: &str| version[field].as_array().cloned().unwrap_or_default();
+    // What is gone reads otherwise than what is there and was changed.
+    let said = async |path: &str| {
+        let there = tokio::fs::symlink_metadata(folders.with(path).await.join(path)).await;
+        if there.is_ok() {
+            path.to_owned()
+        } else {
+            format!("{path} (not there)")
+        }
+    };
     let mut changed = Vec::new();
     let mut placed = HashSet::new();
     for file in list("changedFiles") {
@@ -486,18 +501,19 @@ pub(super) async fn changed_since(
         let same = match text(&file, "state") {
             "deleted" => true,
             "repository" => {
-                changed.extend(repositories::differences(source, &file).await.1);
+                let base = folders.with(&path).await;
+                changed.extend(repositories::differences(base, &file).await.1);
                 true
             }
-            "link" => tokio::fs::read_link(source.join(&path))
+            "link" => tokio::fs::read_link(folders.with(&path).await.join(&path))
                 .await
                 .is_ok_and(|to| {
                     sha256_hex(to.to_string_lossy().as_bytes()) == text(&file, "sha256")
                 }),
-            _ => file["saved"] == true || still_is(source, &path, &file).await,
+            _ => file["saved"] == true || still_is(folders, &path, &file).await,
         };
         if !same {
-            changed.push(path.clone());
+            changed.push(said(&path).await);
         }
         placed.insert(path);
     }
@@ -510,7 +526,8 @@ pub(super) async fn changed_since(
     for other in committed.iter().filter(|item| item.mode == REPOSITORY) {
         if placed.insert(other.path.clone())
             && let (Some(_), differs) =
-                repositories::differences(source, &as_committed(other)).await
+                repositories::differences(folders.with(&other.path).await, &as_committed(other))
+                    .await
         {
             changed.extend(differs);
         }
@@ -521,8 +538,8 @@ pub(super) async fn changed_since(
         if left_behind(&path) || !placed.insert(path.clone()) || committed.contains(path.as_str()) {
             continue;
         }
-        if !still_is(source, &path, &input).await && !holds_by_name(source, version, &path).await {
-            changed.push(path);
+        if !still_is(folders, &path, &input).await && !holds_by_name(source, version, &path).await {
+            changed.push(said(&path).await);
         }
     }
     Ok(changed)
@@ -590,10 +607,12 @@ fn weights_in(files: &[Value], path: &str) -> Option<String> {
 }
 
 /// Whether a file still has the hash a version recorded for it.
-async fn still_is(source: &Path, path: &str, recorded: &Value) -> bool {
-    hash_file(&source.join(path))
+async fn still_is(folders: Folders<'_>, path: &str, recorded: &Value) -> bool {
+    let hash = text(recorded, "sha256");
+    let folder = folders.holding(path, hash).await;
+    hash_file(&folder.join(path))
         .await
-        .is_ok_and(|(sha256, _)| sha256 == text(recorded, "sha256"))
+        .is_ok_and(|(sha256, _)| sha256 == hash)
 }
 
 /// The first part of a path in a project: the file or folder at its top that holds it.
@@ -694,6 +713,35 @@ pub(super) async fn is_empty(folder: &Path) -> bool {
         Ok(mut reading) => !matches!(reading.next_entry().await, Ok(Some(_))),
         Err(_) => true,
     }
+}
+
+/// Puts what is at `to` at this path of the tree, among what a chat's copy `own` has in the same folder: a link to that folder
+/// becomes a folder with a link to each thing in it.
+async fn link_among(own: &Path, tree: &Path, path: &str, to: &Path) -> std::io::Result<()> {
+    let (mut from, mut at) = (own.to_path_buf(), tree.to_path_buf());
+    let parts: Vec<&str> = path.split('/').collect();
+    for part in &parts[..parts.len() - 1] {
+        from.push(part);
+        at.push(part);
+        match tokio::fs::symlink_metadata(&at).await {
+            // The project's folder is linked whole after this, with the model in it.
+            Err(_) => return Ok(()),
+            Ok(info) if info.is_symlink() => {
+                tokio::fs::remove_file(&at).await?;
+                tokio::fs::create_dir(&at).await?;
+                let mut reading = tokio::fs::read_dir(&from).await?;
+                while let Some(item) = reading.next_entry().await? {
+                    make_link(&item.path(), &at.join(item.file_name())).await?;
+                }
+            }
+            Ok(_) => {}
+        }
+    }
+    at.push(parts[parts.len() - 1]);
+    if tokio::fs::symlink_metadata(&at).await.is_err() {
+        make_link(to, &at).await?;
+    }
+    Ok(())
 }
 
 /// Links a folder into the tree, or, where the tree has some of it already, everything of it that is missing there.
@@ -822,17 +870,18 @@ async fn ignored_then(source: &Path, tree: &Path, names: &HashSet<String>) -> Ha
 }
 
 /// Builds a snapshot in `tree` from what `expected` names (a version, or the part of one sent to a remote host): the
-/// commit from `source`'s git, uncommitted files from `saved` copies when there are any or else from `source`, and
-/// the declared inputs from `source`. Every file is checked against its recorded hash; any difference is an error
+/// commit from the git of `folders`, uncommitted files from `saved` copies when there are any or else from there, and
+/// the declared inputs from there. Every file is checked against its recorded hash; any difference is an error
 /// that names the files, and `hint` says what to do about it.
 pub(super) async fn fill(
     saved: Option<&Path>,
-    source: &Path,
+    folders: Folders<'_>,
     expected: &Value,
     folder: &Path,
     tree: &Path,
     hint: &str,
 ) -> Result<Value, CoreError> {
+    let source = folders.own;
     let version = expected;
     {
         let mut inputs: Vec<Value> = Vec::new();
@@ -921,7 +970,7 @@ pub(super) async fn fill(
                     beside.push(item.clone());
                 }
                 "link" => {
-                    let link = tokio::fs::read_link(source.join(path)).await;
+                    let link = tokio::fs::read_link(folders.with(path).await.join(path)).await;
                     let matches = link.as_ref().is_ok_and(|to| {
                         item.get("sha256").and_then(Value::as_str)
                             == Some(sha256_hex(to.to_string_lossy().as_bytes()).as_str())
@@ -943,7 +992,7 @@ pub(super) async fn fill(
                     let from = if let Some(objects) = copy {
                         objects.join(expected)
                     } else {
-                        source.join(path)
+                        folders.holding(path, expected).await.join(path)
                     };
                     make_room(tree, &target).await?;
                     if tokio::fs::metadata(&from).await.is_err() {
@@ -978,11 +1027,17 @@ pub(super) async fn fill(
 
         let linking = version["rebuiltFrom"].is_null();
         if linking {
-            lead_out_as_there(source, tree).await?;
+            lead_out_as_there(folders.place(), tree).await?;
         }
         let root = tokio::fs::canonicalize(tree).await?;
 
-        // Every declared input, which may be ignored by git and so not in the commit.
+        // Every declared input, which may be ignored by git and so not in the commit. There may be very many: each is found
+        // by its path, where it stands in the list.
+        let mut at_path: HashMap<String, usize> = inputs
+            .iter()
+            .enumerate()
+            .map(|(at, known)| (text(known, "path").to_owned(), at))
+            .collect();
         for item in version
             .get("inputs")
             .and_then(Value::as_array)
@@ -997,11 +1052,11 @@ pub(super) async fn fill(
             }
             let target = tree.join(path);
             // An uncommitted file already placed keeps how it got there.
-            let placed = inputs
-                .iter()
-                .find(|known| text(known, "path") == path)
-                .map(|known| text(known, "how").to_owned());
-            let from = source.join(path);
+            let placed = at_path
+                .get(path)
+                .map(|at| text(&inputs[*at], "how").to_owned());
+            let base = folders.holding(path, expected).await;
+            let from = base.join(path);
             let there = tokio::fs::metadata(&from).await.is_ok();
             let mut how = if let Some(placed) = placed.as_deref() {
                 match placed {
@@ -1019,7 +1074,7 @@ pub(super) async fn fill(
                 let at = match make_room(tree, &target).await {
                     Ok(()) => target.clone(),
                     // Behind a link that stays in the project, the file goes where the link leads.
-                    Err(refused) => behind(source, &from, tree).await.ok_or(refused)?,
+                    Err(refused) => behind(base, &from, tree).await.ok_or(refused)?,
                 };
                 make_room(tree, &at).await?;
                 place(&from, &at).await?
@@ -1048,15 +1103,25 @@ pub(super) async fn fill(
                     }
                 ));
             }
-            inputs.retain(|known| text(known, "path") != path);
-            inputs.push(entry(path, role, &sha256, size, how));
+            if let Some(before) = at_path.insert(path.to_owned(), inputs.len()) {
+                inputs[before] = Value::Null;
+            }
+            let mut given = entry(path, role, &sha256, size, how);
+            if base != source {
+                // Where a linked one is looked at again when the run has ended.
+                given["from"] = json!(base);
+            }
+            inputs.push(given);
         }
+
+        inputs.retain(|known| !known.is_null());
 
         // The other repositories are read where they are, so each has to be as the version was frozen beside it.
         let mut found = Vec::new();
         for recorded in beside.iter().filter(|_| linking) {
             let path = text(recorded, "path").to_owned();
-            let (now, differs) = repositories::differences(source, recorded).await;
+            let base = folders.with(&path).await;
+            let (now, differs) = repositories::differences(base, recorded).await;
             match now {
                 // Here it was asked for before; see `changed_since`.
                 None if saved.is_some() || differs.is_empty() => {
@@ -1097,7 +1162,7 @@ pub(super) async fn fill(
         // A portable rebuild has all declared inputs. Do not link the sender's results or other recipient files.
         if linking {
             for (path, now) in found {
-                let from = source.join(&path);
+                let from = folders.with(&path).await.join(&path);
                 let empty = now.is_none() && is_empty(&from).await;
                 uncontrolled.push(match &now {
                     Some(now) => json!({
@@ -1142,6 +1207,33 @@ pub(super) async fn fill(
                 } else {
                     "file"
                 };
+                uncontrolled.push(json!({ "path": name, "kind": kind }));
+            }
+            // A model that the project has beside others of the chat's own: that folder was linked whole, and has it not.
+            if let Some(project) = folders.project {
+                for model in version["models"].as_array().into_iter().flatten() {
+                    let path = text(model, "source").trim_start_matches("./");
+                    let path = path.trim_end_matches('/');
+                    if !plain_path(path) || !path.contains('/') {
+                        continue;
+                    }
+                    if folders.with(path).await == project {
+                        link_among(source, tree, path, &project.join(path)).await?;
+                    }
+                }
+            }
+            // What git ignores in the project a chat's copy does not have, and a run started from there needs as much.
+            for name in folders.ignored_at_top().await {
+                let target = tree.join(&name);
+                if tokio::fs::symlink_metadata(&target).await.is_ok() {
+                    continue;
+                }
+                let from = folders.place().join(&name);
+                let Ok(info) = tokio::fs::metadata(&from).await else {
+                    continue;
+                };
+                make_link(&from, &target).await?;
+                let kind = if info.is_dir() { "folder" } else { "file" };
                 uncontrolled.push(json!({ "path": name, "kind": kind }));
             }
         }
@@ -1262,7 +1354,8 @@ pub(super) async fn close(
                 continue;
             }
             let path = text(input, "path");
-            let now = hash_file(&source.join(path))
+            let base = input["from"].as_str().map_or(source, Path::new);
+            let now = hash_file(&base.join(path))
                 .await
                 .map(|(sha256, _)| sha256)
                 .unwrap_or_default();
@@ -1300,19 +1393,30 @@ pub(super) async fn close(
                 .unwrap_or_default()
         };
         let mut written = Vec::new();
+        let given: HashSet<&str> = given.iter().map(|file| text(file, "path")).collect();
         for path in present {
-            if given.iter().any(|file| text(file, "path") == path) {
+            if given.contains(path.as_str()) {
                 continue;
             }
-            let to = written_to.join(&path);
+            let (from, to) = (tree.join(&path), written_to.join(&path));
             if let Some(parent) = to.parent() {
                 let _ = tokio::fs::create_dir_all(parent).await;
             }
-            if tokio::fs::rename(tree.join(&path), &to).await.is_ok() {
+            // The project may be on another disk than the app's data, where a file cannot just be given another name.
+            if tokio::fs::rename(&from, &to).await.is_ok()
+                || tokio::fs::copy(&from, &to).await.is_ok()
+            {
                 written.push(path);
             }
         }
         let _ = tokio::fs::remove_dir_all(folder).await;
-        json!({ "at": iso_time(now_millis()), "checked": true, "changed": changed, "written": written })
+        // A program may unpack a whole data set there, and a record that names it all is too long to be sent.
+        let more = written.len().saturating_sub(super::evidence::WRITTEN_NAMED);
+        written.truncate(super::evidence::WRITTEN_NAMED);
+        let mut after = json!({ "at": iso_time(now_millis()), "checked": true, "changed": changed, "written": written });
+        if more > 0 {
+            after["writtenMore"] = json!(more);
+        }
+        after
     }
 }

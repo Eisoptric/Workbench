@@ -88,19 +88,25 @@ fn unreported() -> Value {
 pub(super) async fn read_report(directory: &Path) -> Value {
     use tokio::io::AsyncReadExt;
     let mut reported = unreported();
-    let Ok(file) = tokio::fs::File::open(directory.join(REPORT)).await else {
+    let Ok(file) = super::open_record(&directory.join(REPORT)) else {
         return reported;
     };
-    let mut content = String::new();
-    let mut reader = file.take(REPORT_LIMIT + 1);
-    if reader.read_to_string(&mut content).await.is_err() {
+    let mut bytes = Vec::new();
+    let mut reader = tokio::fs::File::from_std(file).take(REPORT_LIMIT + 1);
+    let read = reader.read_to_end(&mut bytes).await.is_ok();
+    let longer = bytes.len() as u64 > REPORT_LIMIT;
+    if longer {
+        // The cut may be in the middle of a letter.
+        let whole = bytes.iter().rposition(|byte| *byte == b'\n');
+        bytes.truncate(whole.map_or(0, |end| end + 1));
+    }
+    let Some(content) = String::from_utf8(bytes).ok().filter(|_| read) else {
         reported["problems"] = json!(["The report is not UTF-8 text."]);
         return reported;
-    }
+    };
     let mut problems = Vec::new();
-    if content.len() as u64 > REPORT_LIMIT {
+    if longer {
         problems.push("The report is longer than 1 MiB; only its start was read.".to_owned());
-        content.truncate(REPORT_LIMIT as usize);
     }
     let mut models = Vec::new();
     let mut lines = 0;
@@ -176,6 +182,38 @@ fn outputs_verdict(status: &str, run: &Value) -> &'static str {
     }
 }
 
+/// How many of the files a run wrote its evidence names.
+pub(super) const WRITTEN_NAMED: usize = 500;
+
+/// The files in a run's output folder when it ended, each with its size, and how many more there were. When not all can be
+/// named, those are that a host keeps for being large, and then the first ones.
+pub(super) async fn written_files(directory: &Path) -> Value {
+    let directory = directory.to_path_buf();
+    let listed = tokio::task::spawn_blocking(move || {
+        let folder = directory.join(super::isolation::OUTPUT);
+        let sized = |path: String| {
+            let size = std::fs::symlink_metadata(folder.join(&path)).map_or(0, |info| info.len());
+            (path, size)
+        };
+        let mut files: Vec<(String, u64)> = super::output_files(&directory)
+            .into_iter()
+            .map(sized)
+            .collect();
+        let more = files.len().saturating_sub(WRITTEN_NAMED);
+        if more > 0 {
+            files.sort_by_key(|(_, size)| *size <= super::remote::BROUGHT_ONE);
+            files.truncate(WRITTEN_NAMED);
+            files.sort();
+        }
+        let named: Vec<Value> = files
+            .into_iter()
+            .map(|(path, size)| json!({ "path": path, "size": size }))
+            .collect();
+        json!({ "files": named, "more": more })
+    });
+    listed.await.unwrap_or(Value::Null)
+}
+
 /// Completes the evidence when the run has ended, however it ended.
 pub(super) async fn finish(directory: &Path, run: &Value, closed: Option<&Value>) {
     let file = directory.join(EVIDENCE);
@@ -193,6 +231,7 @@ pub(super) async fn finish(directory: &Path, run: &Value, closed: Option<&Value>
         "samplesSha256": run.get("samplesSha256").cloned().unwrap_or(Value::Null),
         "samplesSize": run.get("samplesSize").cloned().unwrap_or(Value::Null),
         "samples": run.get("samples").cloned().unwrap_or(Value::Null),
+        "written": written_files(directory).await,
     });
     let inputs = inputs_verdict(&evidence["observed"]["snapshot"], closed);
     evidence["verdicts"] = json!({
@@ -271,6 +310,7 @@ pub(super) async fn remote_finished(directory: &Path, version: &Value, state: &V
             "samplesSha256": run.get("samplesSha256").cloned().unwrap_or(Value::Null),
             "samplesSize": run.get("samplesSize").cloned().unwrap_or(Value::Null),
             "samples": run.get("samples").cloned().unwrap_or(Value::Null),
+            "written": state.get("written").cloned().unwrap_or(Value::Null),
         },
         "verdicts": {
             "execution": if refused { "not started" } else { status },

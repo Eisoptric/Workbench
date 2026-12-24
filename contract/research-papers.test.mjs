@@ -96,7 +96,7 @@ test("the assistant finds papers with their abstracts and links, in an answer it
 
 test("references are checked where each is registered, and one nobody has is said not to exist", async () => {
   const setup = await bed();
-  const { items } = await setup.papers({ action: "check", references: ["10.1234/real", "https://doi.org/10.48550/arXiv.2211.00593", "10.5281/zenodo.1", "A real paper", "Interpretability in the Wild", "10.1234/made-up", "A paper I remember", "arXiv:9999.99999"] });
+  const { items } = await setup.papers({ action: "check", references: ["（10.1234/real）。", "https://doi.org/10.48550/arXiv.2211.00593", "10.5281/zenodo.1", "A real paper", "Interpretability in the Wild", "10.1234/made-up", "A paper I remember", "arXiv:9999.99999"] });
   assert.deepEqual(items.map((item) => [item.exists, item.paper?.title]), [
     [true, "A Real Paper"],
     [true, "Interpretability in the Wild"],
@@ -130,7 +130,8 @@ test("the library's search answers the same for every source, and finds a prepri
   const search = (query, more) => workbench.api("POST", `/projects/${setup.project.id}/research/literature/search`, { query, ...more });
   const [first] = (await search("circuits", { source: "arxiv" })).items;
   assert.deepEqual([first.title, first.authors, first.year, first.venue], ["Interpretability in the Wild", "K. Wang", "2022", "arXiv 2211.00593"]);
-  assert.equal((await search("10.48550/arXiv.2211.00593", { exact: true })).items[0].title, "Interpretability in the Wild");
+  const [preprint] = (await search("10.48550/arXiv.2211.00593", { exact: true })).items;
+  assert.deepEqual([preprint.title, preprint.doi], ["Interpretability in the Wild", "10.48550/arXiv.2211.00593"], "the DOI that was looked up, which the library compares with its own");
   assert.equal((await search("10.5281/zenodo.1", { exact: true })).items[0].venue, "Zenodo");
   assert.deepEqual((await search("10.1234/nothing", { exact: true })).items, []);
 });

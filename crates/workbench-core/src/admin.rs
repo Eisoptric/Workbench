@@ -150,7 +150,7 @@ impl Kernel {
             std::env::var("WORKBENCH_RUNTIME_HOST").unwrap_or_else(|_| "127.0.0.1".to_owned());
         let port = std::env::var("WORKBENCH_RUNTIME_PORT").unwrap_or_else(|_| "4700".to_owned());
         json!({
-            "version": "0.1.0",
+            "version": env!("CARGO_PKG_VERSION"),
             "listen": format!("http://{host}:{port}"),
             "name": name,
             "environment": environment,

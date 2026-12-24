@@ -6,11 +6,12 @@ use serde_json::{Map, Value, json};
 
 use crate::http::{Http, LlmError};
 use crate::shared::{
-    OptionalField, choice, count, endpoint, join_thinking, parse_arguments, system_text,
-    with_optional_fields, without_inline_images,
+    OptionalField, chat_cut_short, choice, count, cut_short, endpoint, join_thinking,
+    parse_arguments, system_text, with_choices, with_optional_fields, without_inline_images,
 };
 use crate::{
-    ChatMessage, ChatRequest, ChatToolCall, Completion, Effort, Role, TokenUsage, ToolCall, ToolDef,
+    ChatMessage, ChatRequest, ChatToolCall, Completion, CutShort, Effort, Role, TokenUsage,
+    ToolCall, ToolDef,
 };
 
 /// OpenAI reasoning models (o-series, GPT-5 family): they take a reasoning effort and reject sampling settings.
@@ -196,9 +197,10 @@ pub async fn complete_chat(http: &Http, request: &ChatRequest) -> Result<Complet
         },
     )
     .await?;
+    let completion = with_choices(completion)?;
     let message = &completion["choices"][0]["message"];
     let usage = &completion["usage"];
-    Ok(choice(
+    let reply = choice(
         message["content"].as_str().unwrap_or_default(),
         tool_calls_of(message),
         &chat_thinking(message),
@@ -209,7 +211,8 @@ pub async fn complete_chat(http: &Http, request: &ChatRequest) -> Result<Complet
             cache_write: None,
         },
         None,
-    ))
+    );
+    Ok(cut_short(reply, chat_cut_short(&completion["choices"][0])))
 }
 
 /// A Responses input: the assistant's text and function_call items, then each call's function_call_output (a tool's screenshots
@@ -337,6 +340,12 @@ pub async fn complete_responses(
     let mut thoughts = Vec::new();
     let mut texts = String::new();
     let mut calls = Vec::new();
+    let mut refused: Option<&Value> = None;
+    let mut ended = match response["incomplete_details"]["reason"].as_str() {
+        Some("max_output_tokens") => Some(CutShort::Length),
+        Some("content_filter") => Some(CutShort::Declined(None)),
+        _ => None,
+    };
     let items: &[Value] = response["output"].as_array().map_or(&[], Vec::as_slice);
     for item in items {
         match item["type"].as_str() {
@@ -354,6 +363,7 @@ pub async fn complete_responses(
                         .filter(|part| part["type"] == "output_text")
                         .filter_map(|part| part["text"].as_str()),
                 );
+                refused = refused.or_else(|| parts.iter().find(|part| part["type"] == "refusal"));
             }
             Some("function_call") => calls.push(ToolCall {
                 id: item["call_id"].as_str().map(str::to_owned),
@@ -364,8 +374,13 @@ pub async fn complete_responses(
             _ => {}
         }
     }
+    // A refusal beside an answer or a call is a part of the reply; alone, it is all there is.
+    if let Some(said) = refused.filter(|_| texts.trim().is_empty() && calls.is_empty()) {
+        let said = said["refusal"].as_str().map(str::to_owned);
+        ended = Some(CutShort::Declined(said));
+    }
     let usage = &response["usage"];
-    Ok(choice(
+    let reply = choice(
         &texts,
         calls,
         &thoughts.join("\n\n"),
@@ -376,7 +391,8 @@ pub async fn complete_responses(
             cache_write: None,
         },
         None,
-    ))
+    );
+    Ok(cut_short(reply, ended))
 }
 
 fn chat_thinking(message: &Value) -> String {

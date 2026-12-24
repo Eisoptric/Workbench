@@ -19,7 +19,7 @@ const IMPORT_ROWS: usize = 100_000;
 
 /// Validates a completed metrics stream, separately from evaluation samples and without keeping its events in memory.
 pub(super) fn metric_output(path: &std::path::Path) -> std::io::Result<(u64, bool)> {
-    let file = match std::fs::File::open(path) {
+    let file = match super::open_record(path) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok((0, true)),
         Err(error) => return Err(error),
@@ -427,7 +427,7 @@ impl Kernel {
             .join(run)
             .join("metrics.jsonl");
         tokio::task::spawn_blocking(move || {
-            let file = match std::fs::File::open(path) {
+            let file = match super::open_record(&path) {
                 Ok(file) => file,
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                     return Ok(json!({ "items": [], "next": null, "end": cursor }));

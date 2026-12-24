@@ -1,6 +1,6 @@
 // The SSH stand-in runs the real Rust worker on another temporary folder. No user host, key or model is used.
 import assert from "node:assert/strict";
-import { chmod, cp, mkdir, readFile, symlink, writeFile } from "node:fs/promises";
+import { chmod, cp, mkdir, readFile, rename, stat, symlink, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { mkdtemp, realpath, rm } from "node:fs/promises";
 import os from "node:os";
@@ -131,6 +131,8 @@ test("training-only jobs sync metrics, and stop and wall-clock limits end the wo
   const run = await api("POST", `${route}/remote/runs`, { versionId: version.id, clientId: "timed", timeoutSeconds: 1 });
   const ended = await until("timeout", () => api("GET", `${route}/runs/${run.id}`), (item) => item.status === "stopped", 30);
   assert.equal(ended.remoteStatus, "timed_out");
+  const told = await until("the person to be told", async () => (await api("GET", "/notices")).items.find((notice) => notice.runId === run.id));
+  assert.deepEqual([told.kind, told.status, told.title], ["run_ended", "timed_out", "Remote v1"]);
   assert.ok((await api("GET", `${route}/runs/${run.id}/metrics`)).items.length);
   const another = await api("POST", `${route}/remote/runs`, { versionId: version.id, clientId: "stoppable", timeoutSeconds: 30 });
   await until("another worker", () => api("GET", `${route}/runs/${another.id}`), (item) => item.status === "running");
@@ -477,6 +479,286 @@ test("a worker of another version is found as such, refused for runs, and replac
   }
 });
 
+/**
+ * This app's worker, which answers as one of another version does for as long as `<path>.old` is there: it refuses before
+ * it does anything else.
+ */
+async function changingWorker() {
+  const program = path.join(folder, `worker-${Date.now()}`);
+  const refusal = JSON.stringify({ error: "This worker is the app 0.0.1, and the app 9.9.9 asked. Install the matching worker from Environment.", status: 409 });
+  await writeFile(program, `#!/bin/sh\nif [ -f "$0.old" ]; then read -r request; printf '%s\\n' '${refusal}'; exit 0; fi\nexec '${worker}' "$@"\n`);
+  await chmod(program, 0o755);
+  return program;
+}
+
+test("a run that is going when the app is updated says which worker its host needs, and comes in once that is named", { skip: process.platform === "win32" }, async () => {
+  const goOn = path.join(remote, "go-on");
+  await writeFile(path.join(remote, "across.mjs"), `import { appendFileSync, existsSync } from "node:fs";
+    const say = (id) => appendFileSync(process.env.WORKBENCH_RUN_SAMPLES, JSON.stringify({ schemaVersion: 1, sampleId: id, scores: { s: 1 } }) + "\\n");
+    say("a"); const timer = setInterval(() => { if (existsSync(${JSON.stringify(goOn)})) { say("b"); clearInterval(timer); } }, 100);`);
+  const { route, version } = await experiment("node across.mjs");
+  const program = await changingWorker();
+  await api("PUT", `${route}/remote`, { host: "fixture-host", workdir: remote, program });
+  const run = await api("POST", `${route}/remote/runs`, { versionId: version.id, clientId: `across-${Date.now()}`, timeoutSeconds: 60 });
+  const now = () => api("GET", `${route}/runs/${run.id}`);
+  await until("it to run there", now, (item) => item.status === "running");
+  await writeFile(`${program}.old`, "");
+  await writeFile(path.join(binaries, "ssh.offline"), "offline");
+  await until("the connection to be cut", now, (item) => item.remoteConnection === "disconnected");
+  await rm(path.join(binaries, "ssh.offline"));
+  const told = await until("the host to say why it does not answer", now, (item) => /^This worker is the app 0\.0\.1/.test(item.remoteError ?? ""));
+  assert.match(told.remoteError, /The job goes on there/);
+  assert.equal(told.status, "running");
+  await writeFile(goOn, "");
+  // One named for another folder on the host is not this run's.
+  await api("PUT", `${route}/remote`, { host: "fixture-host", workdir: folder, program: worker });
+  await new Promise((resolve) => setTimeout(resolve, 1500));
+  assert.equal((await now()).status, "running");
+  await api("PUT", `${route}/remote`, { host: "fixture-host", workdir: remote, program: worker });
+  const ended = await until("its results to come in", now, (item) => item.status === "completed", 30);
+  assert.deepEqual([ended.samples, ended.remoteError], [2, null]);
+});
+
+test("a run that its host's worker refused to start ends when it is stopped", { skip: process.platform === "win32" }, async () => {
+  const { route, version } = await experiment("node across.mjs");
+  const program = await changingWorker();
+  await writeFile(`${program}.old`, "");
+  await api("PUT", `${route}/remote`, { host: "fixture-host", workdir: remote, program });
+  const run = await api("POST", `${route}/remote/runs`, { versionId: version.id, clientId: `refused-${Date.now()}`, timeoutSeconds: 60 });
+  const now = () => api("GET", `${route}/runs/${run.id}`);
+  const told = await until("the refusal", now, (item) => /This worker is/.test(item.remoteError ?? ""));
+  assert.deepEqual([told.status, /The run starts once that is done/.test(told.remoteError)], ["starting", true]);
+  await api("POST", `${route}/runs/${run.id}/stop`, {});
+  assert.equal((await until("it to end", now, (item) => item.status !== "starting" && item.status !== "stopping")).status, "stopped");
+  assert.equal(existsSync(path.join(remote, ".workbench/remote-jobs", run.id)), false, "the host never heard of it");
+});
+
+test("the small files a run wrote on its host are here once it has ended, and a larger one is brought when it is asked for", { skip: process.platform === "win32" }, async () => {
+  await writeFile(path.join(remote, "outputs.mjs"), `import { appendFileSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+    const out = process.env.WORKBENCH_RUN_OUTPUT; mkdirSync(out + "/notes", { recursive: true });
+    writeFileSync(out + "/results.json", JSON.stringify({ f1: 0.7361 })); writeFileSync(out + "/notes/log.txt", "as expected");
+    writeFileSync(out + "/table.csv", "0.123456,".repeat(200000)); symlinkSync("/etc/hosts", out + "/elsewhere");
+    appendFileSync(process.env.WORKBENCH_RUN_SAMPLES, JSON.stringify({ schemaVersion: 1, sampleId: "a", scores: { s: 0.8 } }) + "\\n");`);
+  const { route, version, local } = await experiment("node outputs.mjs");
+  const run = await api("POST", `${route}/remote/runs`, { versionId: version.id, clientId: `outputs-${Date.now()}`, timeoutSeconds: 60 });
+  const ended = await until("it to end", () => api("GET", `${route}/runs/${run.id}`), (item) => !["starting", "running"].includes(item.status), 30);
+  assert.equal(ended.status, "completed", JSON.stringify(ended));
+  const files = async () => (await api("GET", `${route}/runs/${run.id}/output`)).files.map((file) => [file.path, file.size, file.here ?? true]);
+  assert.deepEqual(await files(), [["notes/log.txt", 11, true], ["results.json", 13, true], ["table.csv", 1800000, false]], "no link is followed");
+  assert.equal(await readFile(path.join(local, ".workbench/research/runs", run.id, "written/notes/log.txt"), "utf8"), "as expected");
+  // The check of a text's figures reads what is here, and says that one file was not read.
+  const said = await api("POST", `${route}/claims`, { text: `${run.id} reached an F1 of 0.7361, and 0.9127 elsewhere.` });
+  assert.deepEqual([said.figures.map((figure) => [figure.text, figure.found]), said.unread.files], [[["0.7361", "here"], ["0.9127", "nowhere"]], 1]);
+  const large = await api("GET", `${route}/runs/${run.id}/output?path=table.csv`);
+  assert.deepEqual([large.size, large.truncated, large.text.slice(0, 9)], [1800000, true, "0.123456,"]);
+  assert.deepEqual((await files()).at(-1), ["table.csv", 1800000, true]);
+});
+
+/** Starts a version on the host and waits for its end. */
+async function ranThere(route, version, name, seconds = 30) {
+  const run = await api("POST", `${route}/remote/runs`, { versionId: version.id, clientId: `${name}-${Date.now()}`, timeoutSeconds: 120 });
+  return until(`${name} to end`, () => api("GET", `${route}/runs/${run.id}`), (item) => !["starting", "running", "stopping"].includes(item.status), seconds);
+}
+/** A line of a samples file, for a program's text. */
+const SAMPLE = `const sample = (id, score = 1) => appendFileSync(process.env.WORKBENCH_RUN_SAMPLES, JSON.stringify({ schemaVersion: 1, sampleId: id, scores: { s: score } }) + "\\n");`;
+
+test("a file of a run is asked only of the host where this computer launched it, never of one that the project names", { skip: process.platform === "win32" }, async () => {
+  await writeFile(path.join(remote, "large-only.mjs"), `import { appendFileSync, writeFileSync } from "node:fs"; ${SAMPLE}
+    writeFileSync(process.env.WORKBENCH_RUN_OUTPUT + "/table.csv", "0.123456,".repeat(200000)); sample("a");`);
+  const { route, version, local } = await experiment("node large-only.mjs");
+  const run = await ranThere(route, version, "large-only");
+  assert.deepEqual((await api("GET", `${route}/runs/${run.id}/output`)).files, [{ path: "table.csv", size: 1800000, here: false }]);
+  const folderOf = path.join(local, ".workbench/research/runs", run.id);
+  assert.equal(existsSync(path.join(folderOf, "written")), false, "nothing small came with it");
+
+  // The same study as somebody else would send it, naming a program of theirs on a host that both can use.
+  const theirs = path.join(folder, `theirs-${Date.now()}`), program = path.join(folder, `theirs-${Date.now()}.sh`);
+  await cp(local, theirs, { recursive: true });
+  await writeFile(program, `#!/bin/sh\ntouch '${program}.ran'\n`); await chmod(program, 0o755);
+  const copy = path.join(theirs, ".workbench/research/runs", run.id, "run.json");
+  await writeFile(copy, JSON.stringify({ ...JSON.parse(await readFile(copy, "utf8")), remote: { host: "fixture-host", workdir: remote, program } }));
+  await writeFile(path.join(theirs, ".workbench/research/remote.json"), JSON.stringify({ host: "fixture-host", workdir: remote, program }));
+  await writeFile(path.join(path.dirname(copy), "artifacts.jsonl"), '{"kind":"document","path":"written/table.csv"}\n');
+  const project = await api("POST", "/projects", { path: theirs, grant: true });
+  const before = await connections();
+  for (const [method, where, body] of [["GET", `runs/${run.id}/output?path=table.csv`], ["POST", "artifacts/from-run", { runId: run.id }]]) {
+    await assert.rejects(api(method, `/projects/${project.id}/research/${where}`, body), /no record of starting this run|did not start/, where);
+  }
+  assert.deepEqual([await connections(), existsSync(`${program}.ran`)], [before, false], "no host was contacted");
+  // Where it was launched, the file comes from the host, though the project's own record of it says otherwise by now.
+  const record = JSON.parse(await readFile(path.join(folderOf, "run.json"), "utf8"));
+  await writeFile(path.join(folderOf, "run.json"), JSON.stringify({ ...record, remote: { ...record.remote, program } }));
+  assert.equal((await api("GET", `${route}/runs/${run.id}/output?path=table.csv`)).size, 1800000);
+  assert.equal(existsSync(`${program}.ran`), false);
+});
+
+test("a link that a job leaves where its files or its records belong brings nothing of what it leads to", { skip: process.platform === "win32" }, async () => {
+  const secret = path.join(folder, "secret"); await mkdir(secret, { recursive: true });
+  await writeFile(path.join(secret, "id_fake"), "SECRET");
+  await writeFile(path.join(remote, "linked.mjs"), `import { appendFileSync, rmSync, symlinkSync } from "node:fs"; ${SAMPLE}
+    const out = process.env.WORKBENCH_RUN_OUTPUT; rmSync(out, { recursive: true }); symlinkSync(${JSON.stringify(secret)}, out);
+    const log = process.env.WORKBENCH_RUN_DIRECTORY + "/stderr.log"; rmSync(log); symlinkSync(${JSON.stringify(path.join(secret, "id_fake"))}, log);
+    sample("a"); setTimeout(() => {}, 1500);`);
+  const { route, version, local } = await experiment("node linked.mjs");
+  const run = await ranThere(route, version, "linked");
+  assert.equal(run.status, "completed", JSON.stringify(run));
+  assert.match(run.warnings.at(-1), /put a link, a pipe or a folder in place of stderr\.log\./);
+  assert.deepEqual((await api("GET", `${route}/runs/${run.id}/output`)).files, []);
+  const here = path.join(local, ".workbench/research/runs", run.id);
+  assert.equal(await readFile(path.join(here, "stderr.log"), "utf8"), "");
+  assert.equal(existsSync(path.join(here, "written")), false);
+  assert.doesNotMatch(await readFile(path.join(here, "evidence.json"), "utf8"), /id_fake/);
+});
+
+test("what piled up in several records while the host was away comes in, part by part", { skip: process.platform === "win32" }, async () => {
+  const goOn = path.join(folder, `pile-${Date.now()}`);
+  await writeFile(path.join(remote, "piles.mjs"), `import { appendFileSync, existsSync, writeSync } from "node:fs"; ${SAMPLE}
+    sample("a"); const timer = setInterval(() => { if (!existsSync(${JSON.stringify(goOn)})) return; clearInterval(timer);
+      for (const to of [1, 2]) for (let i = 0; i < 24; i += 1) writeSync(to, "x".repeat(65535) + "\\n"); sample("b"); }, 50);`);
+  const { route, version, local } = await experiment("node piles.mjs");
+  const run = await api("POST", `${route}/remote/runs`, { versionId: version.id, clientId: `piles-${Date.now()}`, timeoutSeconds: 60 });
+  const now = () => api("GET", `${route}/runs/${run.id}`);
+  await until("it to run there", now, (item) => item.status === "running");
+  await writeFile(path.join(binaries, "ssh.offline"), "offline");
+  await until("the host to be gone", now, (item) => item.remoteConnection === "disconnected");
+  await writeFile(goOn, "");
+  await until("the job to end there", async () => JSON.parse(await readFile(path.join(remote, ".workbench/remote-jobs", run.id, "state.json"), "utf8")).status, (status) => status === "completed");
+  await rm(path.join(binaries, "ssh.offline"));
+  const ended = await until("all of it to come in", now, (item) => item.status === "completed", 30);
+  assert.equal(ended.samples, 2);
+  for (const log of ["stdout.log", "stderr.log"]) assert.equal((await readFile(path.join(local, ".workbench/research/runs", run.id, log))).length, 24 * 65536, log);
+});
+
+test("a program that writes its samples anew each time completes with those it ended with", { skip: process.platform === "win32" }, async () => {
+  await writeFile(path.join(remote, "anew.mjs"), `import { writeFileSync } from "node:fs"; let round = 0;
+    const timer = setInterval(() => { round += 1; writeFileSync(process.env.WORKBENCH_RUN_SAMPLES, Array.from({ length: 40 }, (_, at) => JSON.stringify({ schemaVersion: 1, sampleId: "s" + at, scores: { s: round } }) + "\\n").join(""));
+      writeFileSync(process.env.WORKBENCH_RUN_OUTPUT + "/round.txt", String(round)); if (round === 6) clearInterval(timer); }, 300);`);
+  const { route, version } = await experiment("node anew.mjs");
+  const run = await ranThere(route, version, "anew");
+  assert.deepEqual([run.status, run.samples], ["completed", 40], JSON.stringify(run));
+  const samples = (await api("GET", `${route}/runs/${run.id}/samples`)).items;
+  assert.deepEqual([...new Set(samples.map((item) => item.sample.scores.s))], [6]);
+  assert.equal((await api("GET", `${route}/runs/${run.id}/output?path=round.txt`)).text, "6");
+});
+
+test("of very many files a run wrote the large ones are always named, and one that is not named can be asked for", { skip: process.platform === "win32" }, async () => {
+  await writeFile(path.join(remote, "many.mjs"), `import { appendFileSync, mkdirSync, writeFileSync } from "node:fs"; ${SAMPLE}
+    const out = process.env.WORKBENCH_RUN_OUTPUT; mkdirSync(out + "/preds");
+    for (let i = 0; i < 600; i += 1) writeFileSync(out + "/preds/" + String(i).padStart(3, "0") + ".txt", String(i));
+    writeFileSync(out + "/table.csv", "0.123456,".repeat(200000)); sample("a");`);
+  const { route, version, local } = await experiment("node many.mjs");
+  const run = await ranThere(route, version, "many");
+  const listed = await api("GET", `${route}/runs/${run.id}/output`);
+  assert.deepEqual([listed.files.length, listed.truncated, listed.files.at(-1)], [500, true, { path: "table.csv", size: 1800000, here: false }]);
+  // As if the connection had been lost before this one came.
+  await rm(path.join(local, ".workbench/research/runs", run.id, "written/preds/599.txt"));
+  assert.equal((await api("GET", `${route}/runs/${run.id}/output?path=preds/599.txt`)).text, "599");
+  await assert.rejects(api("GET", `${route}/runs/${run.id}/output?path=preds/600.txt`), /no file|No such file/);
+});
+
+test("a job that something else ended, or that an older worker looked after, still has its files brought", { skip: process.platform === "win32" }, async () => {
+  const goOn = path.join(folder, `older-${Date.now()}`);
+  await writeFile(path.join(remote, "older.mjs"), `import { appendFileSync, existsSync, writeFileSync } from "node:fs"; ${SAMPLE}
+    writeFileSync(process.env.WORKBENCH_RUN_OUTPUT + "/note.txt", "kept"); sample("a");
+    const timer = setInterval(() => { if (existsSync(${JSON.stringify(goOn)})) clearInterval(timer); }, 50);`);
+  const { route, version } = await experiment("node older.mjs");
+  const run = await api("POST", `${route}/remote/runs`, { versionId: version.id, clientId: `older-${Date.now()}`, timeoutSeconds: 60 });
+  const now = () => api("GET", `${route}/runs/${run.id}`);
+  await until("it to run there", now, (item) => item.status === "running");
+  await writeFile(path.join(binaries, "ssh.offline"), "offline");
+  await until("the host to be gone", now, (item) => item.remoteConnection === "disconnected");
+  await writeFile(goOn, "");
+  const state = path.join(remote, ".workbench/remote-jobs", run.id, "state.json");
+  const last = await until("the job to end there", async () => JSON.parse(await readFile(state, "utf8")), (item) => item.status === "completed");
+  delete last.written;
+  await writeFile(state, JSON.stringify(last));
+  await rm(path.join(binaries, "ssh.offline"));
+  await until("it to come in", now, (item) => item.status === "completed", 30);
+  assert.deepEqual((await api("GET", `${route}/runs/${run.id}/output`)).files.map((file) => [file.path, file.here ?? true]), [["note.txt", true]]);
+});
+
+test("a queue goes on when the host's worker is named anew, and not when it is another host's folder", { skip: process.platform === "win32" }, async () => {
+  const goOn = path.join(folder, `seeds-${Date.now()}`);
+  await writeFile(path.join(remote, "seeded.mjs"), `import { appendFileSync, existsSync } from "node:fs"; ${SAMPLE}
+    sample("a"); const timer = setInterval(() => { if (existsSync(${JSON.stringify(goOn)})) clearInterval(timer); }, 50);`);
+  const { route, version } = await experiment("node seeded.mjs");
+  const batch = await api("POST", `${route}/queue`, { version: version.id, seeds: [1, 2], place: "ssh", minutes: 5 });
+  const of = async () => (await api("GET", `${route}/queue`)).items.find((item) => item.id === batch.id);
+  await until("the first to run", of, (item) => item.jobs[0].status === "running");
+  await api("PUT", `${route}/remote`, { host: "fixture-host", workdir: remote, program: await changingWorker() });
+  await writeFile(goOn, "");
+  const ended = await until("both to end", of, (item) => Boolean(item.endedAt), 30);
+  assert.deepEqual(ended.jobs.map((job) => [job.status, job.reason ?? null]), [["completed", null], ["completed", null]]);
+});
+
+test("a run on a host is waited for while its project's folder is away, and stopped there when the project is removed", { skip: process.platform === "win32" }, async () => {
+  const goOn = path.join(folder, `away-${Date.now()}`);
+  await writeFile(path.join(remote, "waits.mjs"), `import { appendFileSync, existsSync } from "node:fs"; ${SAMPLE}
+    let n = 0; const timer = setInterval(() => { sample("s" + (n += 1)); if (existsSync(${JSON.stringify(goOn)})) clearInterval(timer); }, 200);`);
+  const { route, version, local } = await experiment("node waits.mjs");
+  const run = await api("POST", `${route}/remote/runs`, { versionId: version.id, clientId: `away-${Date.now()}`, timeoutSeconds: 120 });
+  const now = () => api("GET", `${route}/runs/${run.id}`);
+  await until("it to run there", now, (item) => item.status === "running" && item.remoteConnection === "connected");
+  await rename(local, `${local}-away`);
+  await new Promise((resolve) => setTimeout(resolve, 2500));
+  await rename(`${local}-away`, local);
+  await writeFile(goOn, "");
+  const ended = await until("its results to come in", now, (item) => item.status === "completed", 40);
+  assert.ok(ended.samples > 5);
+
+  await rm(goOn);
+  const second = await api("POST", `${route}/remote/runs`, { versionId: version.id, clientId: `removed-${Date.now()}`, timeoutSeconds: 120 });
+  await until("the next to run there", () => api("GET", `${route}/runs/${second.id}`), (item) => item.status === "running");
+  // The host is away just then: it hears of it as soon as it is back.
+  await writeFile(path.join(binaries, "ssh.offline"), "offline");
+  await api("DELETE", `/projects/${route.split("/")[2]}`);
+  await new Promise((resolve) => setTimeout(resolve, 1200));
+  await rm(path.join(binaries, "ssh.offline"));
+  const state = path.join(remote, ".workbench/remote-jobs", second.id, "state.json");
+  await until("the job to be stopped there", async () => JSON.parse(await readFile(state, "utf8")).status, (status) => status === "stopped", 30);
+  const ledger = path.join(data, "remote-launches.json");
+  await until("nothing to be left of it on record", async () => Object.keys(JSON.parse(await readFile(ledger, "utf8"))).filter((key) => key.endsWith(second.id) || key.endsWith(run.id)), (keys) => keys.length === 0);
+});
+
+test("a run whose host never answers again can be let go, and holds nothing up", { skip: process.platform === "win32" }, async () => {
+  await writeFile(path.join(remote, "lost.mjs"), `import { appendFileSync } from "node:fs"; ${SAMPLE} sample("a"); setTimeout(() => {}, 20000);`);
+  const { route, version } = await experiment("node lost.mjs");
+  const run = await api("POST", `${route}/remote/runs`, { versionId: version.id, clientId: `lost-${Date.now()}`, timeoutSeconds: 60 });
+  const now = () => api("GET", `${route}/runs/${run.id}`);
+  await until("it to run there", now, (item) => item.status === "running");
+  await writeFile(path.join(binaries, "ssh.offline"), "offline");
+  try {
+    await until("the host to be gone", now, (item) => item.remoteConnection === "disconnected");
+    assert.equal((await api("POST", `${route}/runs/${run.id}/stop`, {})).status, "stopping", "it may still come to know of it");
+    const gone = await api("POST", `${route}/runs/${run.id}/stop`, {});
+    assert.deepEqual([gone.status, gone.remoteConnection], ["interrupted", "ended"]);
+    assert.match(gone.remoteError, /no longer waits for it/);
+  } finally {
+    await rm(path.join(binaries, "ssh.offline"));
+  }
+  // It is back after all: it hears that it was to stop.
+  const state = path.join(remote, ".workbench/remote-jobs", run.id, "state.json");
+  await until("the job to be stopped there", async () => JSON.parse(await readFile(state, "utf8")).status, (status) => status === "stopped", 30);
+  assert.equal((await now()).status, "interrupted");
+});
+
+test("a job that has nothing to say sends next to nothing", { skip: process.platform === "win32" }, async () => {
+  await writeFile(path.join(remote, "silent.mjs"), `import { appendFileSync } from "node:fs"; ${SAMPLE} sample("a"); setTimeout(() => {}, 6000);`);
+  const { route, version, local } = await experiment("node silent.mjs");
+  const run = await api("POST", `${route}/remote/runs`, { versionId: version.id, clientId: `silent-${Date.now()}`, timeoutSeconds: 60 });
+  await until("it to run there", () => api("GET", `${route}/runs/${run.id}`), (item) => item.status === "running" && item.remoteConnection === "connected");
+  const record = path.join(local, ".workbench/research/runs", run.id, "run.json");
+  await new Promise((resolve) => setTimeout(resolve, 1500));
+  let written = 0, last = (await stat(record)).mtimeMs;
+  for (const until = Date.now() + 3000; Date.now() < until;) {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    const { mtimeMs } = await stat(record);
+    if (mtimeMs !== last) { written += 1; last = mtimeMs; }
+  }
+  assert.ok(written <= 1, `its record was written ${written} times in three seconds`);
+  await until("it to end", () => api("GET", `${route}/runs/${run.id}`), (item) => item.status === "completed", 30);
+});
+
 test("Slurm requests an allocation before starting a checked worker, and refuses malformed resources", {skip:process.platform==="win32"}, async()=>{
   const fake=path.join(binaries,"srun");
   await writeFile(fake,`#!/bin/sh
@@ -502,4 +784,61 @@ exec "$@"
   const args=await readFile(fake+".args","utf8");
   assert.match(args,/--gpus=1/);assert.match(args,/--partition=gpu-test/);
   assert.doesNotMatch(args,/node allocation/);
+});
+
+test("an analysis on a host completes with what it wrote, and errors of its samples are counted as here", { skip: process.platform === "win32" }, async () => {
+  await writeFile(path.join(remote, "draw.mjs"), 'import { writeFileSync } from "node:fs"; writeFileSync(process.env.WORKBENCH_RUN_OUTPUT + "/figure.json", "[1]");');
+  const drawing = await experiment("node draw.mjs", "analysis");
+  assert.equal((await ranThere(drawing.route, drawing.version, "draws")).status, "completed");
+  await writeFile(path.join(remote, "twice.mjs"), `import { appendFileSync } from "node:fs"; ${SAMPLE} sample("a"); sample("a");`);
+  const twice = await experiment("node twice.mjs");
+  const run = await ranThere(twice.route, twice.version, "twice");
+  assert.deepEqual([run.status, run.problems.length, run.infrastructureErrors], ["protocol_error", 1, 0]);
+});
+
+test("an analysis is frozen with the files that its runs left on the host, and names those it cannot have", { skip: process.platform === "win32" }, async () => {
+  await writeFile(path.join(remote, "layers.mjs"), `import { appendFileSync, writeFileSync } from "node:fs"; ${SAMPLE} sample("a");
+    writeFileSync(process.env.WORKBENCH_RUN_OUTPUT + "/small.txt", "s"); writeFileSync(process.env.WORKBENCH_RUN_OUTPUT + "/large.txt", "l".repeat(1_400_000));`);
+  const measured = await experiment("node layers.mjs");
+  const freeze = async (run) => {
+    await writeFile(path.join(measured.local, "figure.mjs"), 'import { writeFileSync } from "node:fs"; writeFileSync(process.env.WORKBENCH_RUN_OUTPUT + "/f.json", "1");');
+    const figure = await api("POST", `${measured.route}/experiments`, { title: "Figure", kind: "analysis", command: "node figure.mjs", inputs: { code: ["figure.mjs"], runs: [run.id] } });
+    return api("POST", `${measured.route}/experiments/${figure.id}/versions`, {});
+  };
+  const whole = await freeze(await ranThere(measured.route, measured.version, "layers-one"));
+  assert.ok(whole.inputs.some((input) => input.path.endsWith("/written/large.txt")));
+  assert.equal(whole.runFilesAbsent, undefined);
+  const left = await ranThere(measured.route, measured.version, "layers-two");
+  await writeFile(path.join(binaries, "ssh.offline"), "offline");
+  try {
+    const part = await freeze(left);
+    assert.deepEqual(part.runFilesAbsent, [{ run: left.id, path: "large.txt", size: 1_400_000 }]);
+    const run = await api("POST", `${measured.route}/versions/${part.id}/runs`, { clientId: "part" });
+    const over = await until("it to end", () => api("GET", `${measured.route}/runs/${run.id}`), (item) => !["starting", "running"].includes(item.status));
+    assert.deepEqual([over.status, over.warnings.some((said) => /large\.txt of run_/.test(said))], ["completed", true]);
+  } finally {
+    await rm(path.join(binaries, "ssh.offline"));
+  }
+});
+
+test("a run that is let go while the host is being asked stays let go, and the host hears of it after a restart too", { skip: process.platform === "win32" }, async () => {
+  await writeFile(path.join(remote, "goes.mjs"), `import { appendFileSync } from "node:fs"; ${SAMPLE} sample("a"); setTimeout(() => {}, 60000);`);
+  const { route, version } = await experiment("node goes.mjs");
+  const run = await api("POST", `${route}/remote/runs`, { versionId: version.id, clientId: `goes-${Date.now()}`, timeoutSeconds: 120 });
+  const now = () => api("GET", `${route}/runs/${run.id}`);
+  await until("a sample", async () => (await api("GET", `${route}/runs/${run.id}/samples`)).items.length, (count) => count === 1);
+  await writeFile(path.join(binaries, "ssh.offline"), "offline");
+  try {
+    await until("the host to be gone", now, (item) => item.remoteConnection === "disconnected");
+    await api("POST", `${route}/runs/${run.id}/stop`, {});
+    const gone = await api("POST", `${route}/runs/${run.id}/stop`, {});
+    assert.deepEqual([gone.status, gone.samples, gone.samplesSha256.length], ["interrupted", 1, 64], "what came in is sealed");
+    await restart();
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    assert.match((await now()).remoteError, /no longer waits for it/);
+  } finally {
+    await rm(path.join(binaries, "ssh.offline"));
+  }
+  const state = path.join(remote, ".workbench/remote-jobs", run.id, "state.json");
+  await until("the job to be stopped there", async () => JSON.parse(await readFile(state, "utf8")).status, (status) => status === "stopped", 40);
 });

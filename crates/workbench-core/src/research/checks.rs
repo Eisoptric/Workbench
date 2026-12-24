@@ -42,6 +42,31 @@ impl Checked {
     }
 }
 
+/// What is told of a run that read others of which not all files were on this computer.
+fn absent_said(version: &Value) -> Option<String> {
+    let absent = version[super::freeze::RUNS_WITHOUT].as_array()?;
+    let named: Vec<String> = absent
+        .iter()
+        .take(CHANGES_NAMED)
+        .map(|file| match file["path"].as_str() {
+            Some(path) => format!("{path} of {}", text(file, "run")),
+            None => format!("more files of {}", text(file, "run")),
+        })
+        .collect();
+    let more = absent.len().saturating_sub(CHANGES_NAMED);
+    let rest = if more > 0 {
+        format!(" and {more} more")
+    } else {
+        String::new()
+    };
+    (!named.is_empty()).then(|| {
+        format!(
+            "Not all files of the runs it reads were on this computer, so it may rest on a part of them: {}{rest}.",
+            named.join(", ")
+        )
+    })
+}
+
 impl Kernel {
     /// Checks a run whose outputs are all in `directory`, sealed as `seal` says.
     pub(super) async fn check_ended(
@@ -54,6 +79,7 @@ impl Kernel {
     ) -> Checked {
         let (per_model, mut warnings) = self.drift_check(project, version, directory).await;
         warnings.extend(self.packages_check(project, run, version, directory).await);
+        warnings.extend(absent_said(version));
         Checked {
             per_model,
             warnings,

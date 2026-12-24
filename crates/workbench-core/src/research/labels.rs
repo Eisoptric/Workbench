@@ -1,4 +1,5 @@
 //! A person's labels on a run's samples, kept apart from its scores, and one sample across runs.
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
@@ -22,7 +23,7 @@ pub(super) fn each_sample(
     end: Option<u64>,
     mut visit: impl FnMut(&Value, &str),
 ) -> std::io::Result<()> {
-    let file = match std::fs::File::open(path) {
+    let file = match super::open_record(path) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(error),
@@ -60,6 +61,35 @@ pub struct RunDigest {
     scorer_words: Vec<(String, String)>,
 }
 
+/// Compares two names as a person lists them: "step 50" comes before "step 200".
+fn in_counting_order(left: &str, right: &str) -> Ordering {
+    /// The leading digits, or all up to the next one, and what follows.
+    fn part(text: &str) -> (&str, &str) {
+        let digits = text.starts_with(|c: char| c.is_ascii_digit());
+        let end = text
+            .find(|c: char| c.is_ascii_digit() != digits)
+            .unwrap_or(text.len());
+        text.split_at(end)
+    }
+    let (mut a, mut b) = (left, right);
+    while !a.is_empty() && !b.is_empty() {
+        let ((first, a_rest), (second, b_rest)) = (part(a), part(b));
+        let numbers = [first, second].map(|part| part.starts_with(|c: char| c.is_ascii_digit()));
+        let order = if numbers == [true, true] {
+            let [first, second] = [first, second].map(|part| part.trim_start_matches('0'));
+            // Of two whole numbers the one with more digits is the larger, however long they are.
+            first.len().cmp(&second.len()).then(first.cmp(second))
+        } else {
+            first.cmp(second)
+        };
+        if order.is_ne() {
+            return order;
+        }
+        (a, b) = (a_rest, b_rest);
+    }
+    a.len().cmp(&b.len()).then_with(|| left.cmp(right))
+}
+
 /// Reads a samples file through once.
 fn digest_samples(
     path: &Path,
@@ -79,6 +109,8 @@ fn digest_samples(
             scorer_words.push((identity.to_owned(), word.to_owned()));
         }
     })?;
+    let mut models: Vec<(String, ModelTally)> = models.into_iter().collect();
+    models.sort_by(|(left, _), (right, _)| in_counting_order(left, right));
     let models = models
         .into_iter()
         .map(|(model, tally)| tally.into_json(&model))
@@ -670,6 +702,20 @@ mod tests {
         list.iter()
             .map(|(a, b)| ((*a).to_owned(), (*b).to_owned()))
             .collect()
+    }
+
+    #[test]
+    fn the_steps_of_a_training_run_are_listed_as_they_were_taken() {
+        let mut names = [
+            "step 800", "step 5", "step 50", "gpt2", "step 200", "", "step 050", "gpt2-xl",
+        ];
+        names.sort_by(|left, right| in_counting_order(left, right));
+        assert_eq!(
+            names,
+            [
+                "", "gpt2", "gpt2-xl", "step 5", "step 050", "step 50", "step 200", "step 800"
+            ]
+        );
     }
 
     #[test]

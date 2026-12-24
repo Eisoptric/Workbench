@@ -1,0 +1,16 @@
+{"id": "q01", "repeats": "second name twice", "text": "When John and Lucy went to the store, Lucy gave a book to", "names": ["John", "Lucy"], "answer": "John"}
+{"id": "q03", "repeats": "second name twice", "text": "When Mark and Mary went to the office, Mary gave a book to", "names": ["Mark", "Mary"], "answer": "Mark"}
+{"id": "q05", "repeats": "second name twice", "text": "When Lucy and Anna went to the store, Anna gave a ball to", "names": ["Lucy", "Anna"], "answer": "Lucy"}
+{"id": "q07", "repeats": "second name twice", "text": "When Mary and Paul went to the school, Paul gave a book to", "names": ["Mary", "Paul"], "answer": "Mary"}
+{"id": "q09", "repeats": "second name twice", "text": "When Peter and Lucy went to the office, Lucy gave a drink to", "names": ["Peter", "Lucy"], "answer": "Peter"}
+{"id": "q11", "repeats": "second name twice", "text": "When Mary and Paul went to the office, Paul gave a book to", "names": ["Mary", "Paul"], "answer": "Mary"}
+{"id": "q13", "repeats": "second name twice", "text": "When Clara and Peter went to the park, Peter gave a drink to", "names": ["Clara", "Peter"], "answer": "Clara"}
+{"id": "q15", "repeats": "second name twice", "text": "When Lucy and Paul went to the school, Paul gave a ball to", "names": ["Lucy", "Paul"], "answer": "Lucy"}
+{"id": "q17", "repeats": "second name twice", "text": "When Clara and Paul went to the park, Paul gave a book to", "names": ["Clara", "Paul"], "answer": "Clara"}
+{"id": "q19", "repeats": "second name twice", "text": "When Anna and Peter went to the park, Peter gave a ball to", "names": ["Anna", "Peter"], "answer": "Anna"}
+{"id": "q21", "repeats": "second name twice", "text": "When Clara and Mary went to the school, Mary gave a drink to", "names": ["Clara", "Mary"], "answer": "Clara"}
+{"id": "q23", "repeats": "second name twice", "text": "When Paul and Mark went to the park, Mark gave a drink to", "names": ["Paul", "Mark"], "answer": "Paul"}
+{"id": "q25", "repeats": "second name twice", "text": "When Paul and Mark went to the store, Mark gave a ring to", "names": ["Paul", "Mark"], "answer": "Paul"}
+{"id": "q27", "repeats": "second name twice", "text": "When Mary and Clara went to the store, Clara gave a drink to", "names": ["Mary", "Clara"], "answer": "Mary"}
+{"id": "q29", "repeats": "second name twice", "text": "When John and Anna went to the store, Anna gave a ring to", "names": ["John", "Anna"], "answer": "John"}
+{"id": "q31", "repeats": "second name twice", "text": "When Peter and Clara went to the store, Clara gave a drink to", "names": ["Peter", "Clara"], "answer": "Peter"}

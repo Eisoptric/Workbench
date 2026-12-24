@@ -70,8 +70,7 @@ impl Kernel {
             ));
         }
         let mut bytes = Vec::new();
-        tokio::fs::File::open(path)
-            .await?
+        tokio::fs::File::from_std(super::open_record(&path)?)
             .take(end)
             .read_to_end(&mut bytes)
             .await?;

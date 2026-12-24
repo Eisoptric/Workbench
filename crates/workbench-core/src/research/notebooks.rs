@@ -122,6 +122,9 @@ struct Log {
     running: Option<CellAsked>,
     /// The number of the event the running cell began with, for a client to follow it from there.
     running_from: Option<u64>,
+    /// The event that each cell last began with, by its name, and whether the assistant ran it: an editor that was away tells
+    /// by it whose outputs of a cell are the newer.
+    ran: BTreeMap<String, (u64, bool)>,
     queued: Vec<CellAsked>,
     /// How many runs have been asked for, which is the number of the newest.
     asked: u64,
@@ -147,6 +150,7 @@ impl Log {
             missing: Vec::new(),
             running: None,
             running_from: None,
+            ran: BTreeMap::new(),
             queued: Vec::new(),
             asked: 0,
             gathered: BTreeMap::new(),
@@ -354,6 +358,8 @@ impl Log {
                 let mut event = run.event("started");
                 // Whoever shows the cell can tell whether this is what it has.
                 event["code"] = json!(run.code);
+                self.ran
+                    .insert(run.cell.clone(), (self.next, run.by_assistant));
                 self.running = Some(run);
                 self.running_from = Some(self.next);
                 self.spent = 0;
@@ -825,7 +831,17 @@ impl Kernel {
         Ok(self.notebook_held(&place).map_or_else(no_kernel, |held| {
             // It is open again.
             held.closing.store(false, Ordering::SeqCst);
-            held.view()
+            let mut view = held.view();
+            let ran = locked(&held.log).ran.clone();
+            let ran = ran.into_iter().map(|(cell, (from, by_assistant))| {
+                let mut run = json!({ "from": from });
+                if by_assistant {
+                    run["by"] = json!(BY_ASSISTANT);
+                }
+                (cell, run)
+            });
+            view["ran"] = Value::Object(ran.collect());
+            view
         }))
     }
 
@@ -1076,18 +1092,27 @@ impl Kernel {
                 // A change of the turn's like any other: it can be looked at and taken back.
                 let root = self.root_run_id(turn);
                 let (folder, file) = (&place.source, &place.relative);
-                if let Err(error) = self.capture_before(&root, folder, file, action).await {
+                // The turn may be long over, and the person have saved the notebook since. What they wrote is not the turn's to
+                // take back: the file stays marked as changed after it.
+                let theirs = self.changed_since(&root, folder, file).await;
+                if !theirs
+                    && let Err(error) = self.capture_before(&root, folder, file, action).await
+                {
                     return unsaved(&error.message);
                 }
                 let saved = self
                     .source_write_at(&place.source, &place.file, &written, Some(&expected))
                     .await;
-                let _ = self.capture_after(&root, folder, file).await;
                 match saved {
                     // Someone saved the file in between: what they wrote is read, and the outputs go into that.
                     Err(error) if error.status == 409 => continue,
                     Err(error) => return unsaved(&error.message),
-                    Ok(_) => self.collection_changed("source"),
+                    Ok(_) => {
+                        if !theirs {
+                            let _ = self.capture_after(&root, folder, file).await;
+                        }
+                        self.collection_changed("source");
+                    }
                 }
             }
             return if left.is_empty() {

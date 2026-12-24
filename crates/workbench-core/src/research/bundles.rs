@@ -42,6 +42,12 @@ const STREAMS: [&str; 10] = [
 const MAX_DATA: usize = 64 * 1024 * 1024;
 const MAX_BUNDLE: u64 = 96 * 1024 * 1024;
 const MAX_FILES: usize = 5000;
+/// How many files a bundle may name that it does not carry. A version names each of its data files, and each seed is a version.
+const MAX_LISTED: usize = 200_000;
+/// The largest file that a run wrote which a bundle carries, and how much of them all. They come after the records, and never
+/// keep those from being exported.
+const OUTPUT_ONE: u64 = 1024 * 1024;
+const OUTPUTS_ALL: usize = 24 * 1024 * 1024;
 const FORMAT: &str = "workbench.research.bundle";
 const NOTE: &str = "An evidence archive, not a guarantee of reproducibility. External weights, datasets, scorers and environments are listed, not downloaded or restored. Imported execution contexts are read-only archives; running research again requires a new local version or inspection session.";
 
@@ -54,6 +60,24 @@ struct Entry {
 /// A hash used as a file name cannot name a path.
 fn hash_name(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+/// Whether a name that a program gave to a file or a folder can be one on every system.
+fn portable(name: &str) -> bool {
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_uppercase();
+    let device = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || stem.len() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT"));
+    !name.is_empty()
+        && name.len() <= 200
+        && !name.ends_with(['.', ' '])
+        && !device
+        && !name
+            .chars()
+            .any(|letter| letter.is_control() || "<>:\"|?*\\/".contains(letter))
 }
 
 /// The only extractable namespaces are research records and their evidence, never configuration or control files.
@@ -79,6 +103,13 @@ fn permitted(path: &str) -> bool {
             .is_some_and(|id| is_id(id) && id.starts_with("run_")),
         ["objects" | "artifact_data", hash] => hash_name(hash),
         ["runs", id, file] => is_id(id) && id.starts_with("run_") && STREAMS.contains(file),
+        // What the run's program wrote: any names, but only under its own output folder.
+        ["runs", id, folder, rest @ ..] if *folder == super::isolation::OUTPUT => {
+            is_id(id)
+                && id.starts_with("run_")
+                && (1..=12).contains(&rest.len())
+                && rest.iter().all(|name| portable(name))
+        }
         ["runs" | "inspection_sessions", id, "inside", file] => {
             is_id(id)
                 && file.strip_suffix(".json").is_some_and(|stem| {
@@ -310,7 +341,7 @@ fn decode(bytes: &[u8]) -> Result<(Value, Vec<Entry>), CoreError> {
         }
         if !bundle[field]
             .as_array()
-            .is_some_and(|items| items.len() <= MAX_FILES)
+            .is_some_and(|items| items.len() <= MAX_LISTED)
         {
             return Err(CoreError::new(422, "Invalid external dependency manifest."));
         }
@@ -495,8 +526,20 @@ impl Kernel {
                 }) {
                     continue;
                 }
-                // Opt in to a narrow list of dependency manifests. Never package arbitrary environment files.
                 let name = text(input, "path");
+                // A finished run it reads comes with its own records, and what it wrote is told with that run.
+                if input["role"] == super::freeze::RUN_INPUT {
+                    let run = name.split('/').nth(3).unwrap_or_default();
+                    if !root.join("runs").join(run).join("run.json").is_file()
+                        && !missing
+                            .iter()
+                            .any(|known: &Value| known["path"] == input["path"])
+                    {
+                        missing.push(json!({ "path": input["path"], "reason": "A run that a version reads is not in this project's records" }));
+                    }
+                    continue;
+                }
+                // Opt in to a narrow list of dependency manifests. Never package arbitrary environment files.
                 if include_locks
                     && input["role"] == "environment"
                     && matches!(
@@ -625,6 +668,47 @@ impl Kernel {
                 ));
             }
             files.push(json!({ "path": relative, "size": bytes.len(), "sha256": hash, "encoding": "base64", "data": STANDARD.encode(&bytes) }));
+        }
+        let mut room = OUTPUTS_ALL.min(MAX_DATA - total) as u64;
+        for run in &runs {
+            let id = text(run, "id");
+            let run = root.join("runs").join(id);
+            let folder = run.join(super::isolation::OUTPUT);
+            let listed = tokio::task::spawn_blocking(move || super::output_files(&run))
+                .await
+                .unwrap_or_default();
+            let here: Vec<Value> = listed.iter().map(|path| json!({ "path": path })).collect();
+            let (away, more) = super::source::not_here(&root.join("runs").join(id), &here).await;
+            // Those that stayed on the run's host, too.
+            let mut left = away.len();
+            for file in listed {
+                let relative = format!("runs/{id}/{}/{file}", super::isolation::OUTPUT);
+                let size = tokio::fs::metadata(folder.join(&file))
+                    .await
+                    .map_or(u64::MAX, |info| info.len());
+                if !permitted(&relative) || size > OUTPUT_ONE.min(room) || files.len() >= MAX_FILES
+                {
+                    left += 1;
+                    continue;
+                }
+                let bytes = bounded(&folder.join(&file), OUTPUT_ONE).await?;
+                room = room.saturating_sub(bytes.len() as u64);
+                files.push(json!({ "path": relative, "size": bytes.len(), "sha256": sha256_hex(&bytes), "encoding": "base64", "data": STANDARD.encode(&bytes) }));
+            }
+            if left > 0 || more {
+                let mut entry =
+                    json!({ "kind": "run_outputs", "runId": id, "files": left, "packaged": false });
+                if more {
+                    entry["more"] = json!(true);
+                }
+                external.push(entry);
+            }
+        }
+        if external.len().max(missing.len()) > MAX_LISTED {
+            return Err(CoreError::new(
+                413,
+                "The versions of this project name too many files for one bundle.",
+            ));
         }
         let report = report(&records, &files, &external, &missing);
         Ok(
@@ -902,6 +986,13 @@ impl Kernel {
         ) {
             let name = text(f, "path");
             let hash = text(f, "sha256");
+            if f["role"] == super::freeze::RUN_INPUT {
+                let what = "Finished runs it reads";
+                if !missing.iter().any(|known| known == what) {
+                    missing.push(what.to_owned());
+                }
+                continue;
+            }
             if !safe_source(name) || !hash_name(hash) {
                 return Err(invalid());
             }

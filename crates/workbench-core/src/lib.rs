@@ -74,7 +74,9 @@ impl CoreError {
 
 impl From<io::Error> for CoreError {
     fn from(error: io::Error) -> Self {
-        Self::new(500, error.to_string())
+        // One that the system gave has no words of the app's in it: then the app itself refused.
+        let refused = error.kind() == io::ErrorKind::PermissionDenied && error.get_ref().is_some();
+        Self::new(if refused { 403 } else { 500 }, error.to_string())
     }
 }
 

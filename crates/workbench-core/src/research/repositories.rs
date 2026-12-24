@@ -425,6 +425,15 @@ pub(super) async fn submodules(source: &Path) -> Vec<String> {
         .collect()
 }
 
+/// The commit that a submodule is to be at, as the commit of the folder around it says.
+pub(super) async fn submodule_commit(source: &Path, path: &str) -> Option<String> {
+    let listed = quietly(source, &["ls-files", "--stage", "-z", "--", path]).await?;
+    let entry = listed
+        .split('\0')
+        .find_map(|entry| entry.strip_prefix("160000 "))?;
+    Some(entry.split(' ').next()?.to_owned())
+}
+
 /// The project's own other worktrees that lie in its folder, by path from there. They are other states of the same
 /// project, and no part of this one.
 pub(super) async fn own_worktrees(source: &Path) -> HashSet<String> {

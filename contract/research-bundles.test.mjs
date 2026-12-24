@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdir, readFile, readdir, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { after, before, test } from "node:test";
-import { bench, sha } from "./files-support.mjs";
+import { bench, sha, until } from "./files-support.mjs";
 
 let workbench;
 before(async () => { workbench = await bench(); });
@@ -221,4 +221,49 @@ test("a recipient may supply a missing dataset only in the rebuild inbox and onl
  assert.deepEqual(checked.missing,[]);
  const local=await workbench.api("POST",to.route+"/bundles/rebuild",{versionId:v.id,confirm:checked.token});
  assert.equal(await readFile(path.join(to.folder,local.folder,"values.csv"),"utf8"),"a\n1\n");
+});
+
+test("what a run wrote travels with its bundle: small files whole, large ones and names other systems cannot have are told of", async () => {
+  const from = await project(), to = await project();
+  const script = `import fs from "node:fs"; import path from "node:path";
+const out = process.env.WORKBENCH_RUN_OUTPUT;
+fs.mkdirSync(path.join(out, "plots"));
+fs.writeFileSync(path.join(out, "numbers.json"), '{"mean":0.5}');
+fs.writeFileSync(path.join(out, "plots", "a.svg"), '<svg xmlns="http://www.w3.org/2000/svg"/>');
+fs.writeFileSync(path.join(out, "weights.bin"), Buffer.alloc(1024 * 1024 + 1));
+if (process.platform !== "win32") fs.writeFileSync(path.join(out, "a:b.txt"), "x");
+fs.appendFileSync(process.env.WORKBENCH_RUN_SAMPLES, JSON.stringify({ schemaVersion: 1, sampleId: "a", input: "i", output: "o", scores: { s: 1 }, error: null }) + "\\n");`;
+  await writeFile(path.join(from.folder, "write.mjs"), script);
+  const experiment = await workbench.api("POST", `${from.route}/experiments`, { title: "writes", command: "node write.mjs", inputs: { code: ["write.mjs"] } });
+  const version = await workbench.api("POST", `${from.route}/experiments/${experiment.id}/versions`, {});
+  const started = await workbench.api("POST", `${from.route}/versions/${version.id}/runs`, { clientId: "writes" });
+  const run = await until("the run to end", () => workbench.api("GET", `${from.route}/runs/${started.id}`), (item) => !["starting", "running"].includes(item.status));
+  assert.equal(run.status, "completed", JSON.stringify(run));
+
+  const exported = await workbench.api("POST", `${from.route}/bundles/export`, {});
+  const bytes = await readFile(path.join(from.folder, exported.path));
+  const bundle = JSON.parse(bytes);
+  const written = `runs/${run.id}/written/`;
+  assert.deepEqual(bundle.files.map((file) => file.path).filter((name) => name.startsWith(written)).toSorted(), [`${written}numbers.json`, `${written}plots/a.svg`]);
+  const left = bundle.external.find((item) => item.kind === "run_outputs");
+  assert.deepEqual([left.runId, left.files], [run.id, process.platform === "win32" ? 1 : 2]);
+
+  await writeFile(path.join(to.folder, "study.json"), bytes);
+  await workbench.api("POST", `${to.route}/bundles/import`, { path: "study.json" });
+  const listed = await workbench.api("GET", `${to.route}/runs/${run.id}/output`);
+  const here = Object.fromEntries(listed.files.map((file) => [file.path, file.here ?? true]));
+  assert.deepEqual([here["numbers.json"], here["plots/a.svg"], here["weights.bin"]], [true, true, false], JSON.stringify(listed));
+  const figure = await workbench.api("GET", `${to.route}/runs/${run.id}/output?path=numbers.json`);
+  assert.match(JSON.stringify(figure), /mean/);
+
+  // A bundle made by hand cannot use the folder to write anywhere else, or a name some system reads as a device.
+  for (const name of ["../run.json", "../../../policy.json", "CON", "a\\b", "plots/", "x".repeat(300)]) {
+    const other = await project();
+    const forged = structuredClone(bundle);
+    forged.files.find((file) => file.path === `${written}numbers.json`).path = `${written}${name}`;
+    await writeFile(path.join(other.folder, "forged.json"), JSON.stringify(forged));
+    const answer = await workbench.call("POST", `${other.route}/bundles/import`, { path: "forged.json" });
+    assert.equal(answer.status, 403, `${name}: ${JSON.stringify(answer)}`);
+    assert.equal((await workbench.api("GET", `${other.route}/runs`)).items.length, 0, name);
+  }
 });

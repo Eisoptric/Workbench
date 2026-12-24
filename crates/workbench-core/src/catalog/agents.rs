@@ -29,7 +29,7 @@ impl Kernel {
             "instructions": or(input, "instructions", json!("")),
             "autonomy": or(input, "autonomy", json!("execute_when_allowed")),
             "temperature": or(input, "temperature", json!(0.2)),
-            "maxOutput": or(input, "maxOutput", json!(4000)),
+            "maxOutput": or(input, "maxOutput", json!(REPLY_ROOM)),
             "status": "active",
             "modelConnectionId": or(input, "modelConnectionId", Value::Null),
             "mcpConnectionIds": with_general_skills(servers),

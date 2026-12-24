@@ -342,6 +342,81 @@ test("a declared file behind a link to a folder that git ignores is given to a r
   assert.deepEqual(run.snapshot.inputs.map((input) => [input.path, input.how]), [["probe.mjs", "from the commit"], ["data/set.txt", "copied"]]);
 });
 
+test("a chat's own copy of the project runs and freezes with the data and the environment that git ignores", links, async () => {
+  const folder = await workbench.folder();
+  await put(folder, {
+    ".gitignore": "data/\n.venv/\nmixed/*.bin\n*.tmp\n", "helper.mjs": "h", "probe.mjs": tells("data/set.jsonl", ".venv/python", "mixed/a.bin"),
+    "data/set.jsonl": "d1", ".venv/python": "p", "mixed/readme.md": "m", "mixed/a.bin": "b1",
+  });
+  commitAll(folder);
+  const bed = await setup(null, { folder, inputs: { code: ["probe.mjs", "helper.mjs"], data: ["data/set.jsonl", "mixed"] } });
+  assert.deepEqual(bed.version.inputs.map((input) => input.path), ["probe.mjs", "helper.mjs", "data/set.jsonl", "mixed/a.bin", "mixed/readme.md"]);
+  const chat = await workbench.chat(folder);
+  const { path: copy } = await workbench.api("POST", `/threads/${chat.thread.id}/worktree`);
+  assert.equal(existsSync(path.join(copy, "data")), false, "git gives a copy nothing that it ignores");
+  const from = { threadId: chat.thread.id };
+  const run = await ended(bed, (await workbench.api("POST", `${bed.route}/versions/${bed.version.id}/runs`, { clientId: "from-the-copy", ...from })).id);
+  assert.equal(run.status, "completed", JSON.stringify(run));
+  assert.deepEqual([await samplesOf(bed, run.id), run.projectChanged], [[".gitignore .venv data helper.mjs mixed probe.mjs | d1 | p | b1"], undefined]);
+  // The same content is the same version, wherever it is frozen.
+  const freeze = () => workbench.api("POST", `${bed.route}/experiments/${bed.experiment.id}/versions`, from);
+  assert.equal((await freeze()).id, bed.version.id);
+  // What the copy has of its own comes first, and what it took away stays away.
+  await put(copy, { "mixed/a.bin": "b2" });
+  assert.equal((await freeze()).inputs.find((input) => input.path === "mixed/a.bin").sha256, sha("b2"));
+  await rm(path.join(copy, "helper.mjs"));
+  const gone = await workbench.call("POST", `${bed.route}/experiments/${bed.experiment.id}/versions`, from);
+  assert.equal(gone.status, 422);
+  assert.match(gone.body.error, /helper\.mjs cannot be/);
+  // An older version finds what it holds by hash where it still is, and the refusal says what is gone and what is changed.
+  const again = await ended(bed, (await workbench.api("POST", `${bed.route}/versions/${bed.version.id}/runs`, { clientId: "older-from-the-copy", ...from })).id);
+  assert.deepEqual(await samplesOf(bed, again.id), [".gitignore .venv data helper.mjs mixed probe.mjs | d1 | p | b1"]);
+  await put(folder, { "mixed/a.bin": "b3" });
+  await rm(path.join(folder, "data/set.jsonl"));
+  const refused = await workbench.call("POST", `${bed.route}/versions/${bed.version.id}/runs`, { clientId: "nothing-left", ...from });
+  assert.equal(refused.status, 409);
+  assert.match(refused.body.error, /they changed since: data\/set\.jsonl \(not there\), mixed\/a\.bin\./);
+});
+
+test("an analysis reads the finished runs it names, by their hashes, and completes with what it wrote", async () => {
+  const measured = await setup(`${writes([`${line("a")}\n`, `${line("b")}\n`])}
+import { writeFileSync } from "node:fs"; writeFileSync(process.env.WORKBENCH_RUN_OUTPUT + "/scores.json", "[1, 2]");`);
+  const runs = [];
+  for (const _ of [1, 2]) runs.push((await ended(measured, (await start(measured)).id)).id);
+  await put(measured.folder, { "figure.mjs": `
+    import { existsSync, readFileSync, writeFileSync } from "node:fs";
+    const ids = process.env.WORKBENCH_INPUT_RUNS.split(",");
+    const read = (id, file) => readFileSync(".workbench/research/runs/" + id + "/" + file, "utf8");
+    const told = ids.map((id) => [JSON.parse(read(id, "run.json")).id === id, read(id, "samples.jsonl").trim().split("\\n").length, read(id, "written/scores.json")]);
+    writeFileSync(process.env.WORKBENCH_RUN_OUTPUT + "/told.json", JSON.stringify({ told, others: existsSync(".workbench/research/questions") }));` });
+  const analysis = async (fields) => {
+    const experiment = await workbench.api("POST", `${measured.route}/experiments`, { title: "Figure", kind: "analysis", command: "node figure.mjs", inputs: { code: ["figure.mjs"], runs }, ...fields });
+    return { ...measured, experiment, answer: await workbench.call("POST", `${measured.route}/experiments/${experiment.id}/versions`, {}) };
+  };
+  const made = await analysis();
+  const version = made.answer.body;
+  assert.deepEqual(version.inputs.filter((input) => input.role === "run").map((input) => input.path.replace(".workbench/research/runs/", "")), runs.flatMap((id) => [`${id}/run.json`, `${id}/samples.jsonl`, `${id}/written/scores.json`]));
+  const run = await ended(measured, (await start({ ...made, version })).id);
+  assert.deepEqual([run.status, run.samples], ["completed", 0], JSON.stringify(run));
+  const told = await workbench.api("GET", `${measured.route}/runs/${run.id}/output?path=told.json`);
+  assert.deepEqual(JSON.parse(told.text), { told: [[true, 2, "[1, 2]"], [true, 2, "[1, 2]"]], others: false }, "it sees those runs and nothing else of the records");
+  const { snapshot } = (await workbench.api("GET", `${measured.route}/runs/${run.id}/evidence`)).observed;
+  assert.deepEqual(snapshot.uncontrolled.map((item) => item.path), ["probe.mjs"], "only what else is in the project is not fixed by the version");
+  // One that wrote nothing has not done its work.
+  const idle = await analysis({ command: "node -e 0" });
+  assert.equal((await ended(measured, (await start({ ...idle, version: idle.answer.body })).id)).status, "protocol_error");
+  // What it read has to be what it was, and a run that does not stand for its results is not read.
+  await appendFile(path.join(runFolder(measured, runs[1]), "written/scores.json"), " ");
+  assert.match(await refusal({ ...measured, version }), /written\/scores\.json/);
+  await appendFile(path.join(runFolder(measured, runs[0]), "samples.jsonl"), `${line("c")}\n`);
+  const broken = await analysis({ title: "Again" });
+  assert.deepEqual([broken.answer.status, /not those it was sealed with/.test(broken.answer.body.error)], [422, true]);
+  const deleting = await workbench.call("DELETE", `${measured.route}/experiments/${measured.experiment.id}`);
+  assert.deepEqual([deleting.status, /reads its runs/.test(deleting.body.error)], [409, true]);
+  const unknown = await analysis({ inputs: { runs: ["run_0123456789abcdef"] } });
+  assert.match(unknown.answer.body.error, /has no such run/);
+});
+
 test("another repository inside the project is named by its commit and its own changes, and read where it is", async () => {
   const folder = await workbench.folder();
   await put(folder, { "probe.mjs": tells("vendor/bench/a.txt"), "vendor/README.md": "" });
@@ -557,4 +632,153 @@ test("a file whose name is written with separate accents is read from the versio
   const bed = await setup(null, { folder, inputs: { data: ["data"] } });
   await put(folder, { [name]: "now" });
   assert.equal((await told(bed)).said, "data probe.mjs | then");
+});
+
+/** A chat's own copy of a project, and what the bed's experiment and version do when they are asked from there. */
+async function fromCopy(bed) {
+  const chat = await workbench.chat(bed.folder);
+  const { path: copy } = await workbench.api("POST", `/threads/${chat.thread.id}/worktree`);
+  const from = { threadId: chat.thread.id };
+  const freeze = () => workbench.api("POST", `${bed.route}/experiments/${bed.experiment.id}/versions`, from);
+  const run = async (version = bed.version) => {
+    const started = await workbench.api("POST", `${bed.route}/versions/${version.id}/runs`, { clientId: `client-${clients += 1}`, ...from });
+    const over = await ended(bed, started.id);
+    assert.equal(over.status, "completed", JSON.stringify(over));
+    return { over, said: (await samplesOf(bed, over.id))[0] };
+  };
+  return { chat, copy, freeze, run };
+}
+const paths = (version) => version.inputs.map((input) => input.path);
+
+test("a chat's copy of a project that is a folder of a larger repository is that folder", links, async () => {
+  const repository = await workbench.folder();
+  const folder = path.join(repository, "study");
+  await put(repository, { "config.json": "the repository's", "study/config.json": "the study's", "study/.gitignore": "data/\n", "study/probe.mjs": tells("config.json", "data/set.jsonl"), "study/data/set.jsonl": "d" });
+  commitAll(repository);
+  const bed = await setup(null, { folder });
+  const { chat, copy, freeze, run } = await fromCopy(bed);
+  assert.equal(existsSync(path.join(copy, "study/probe.mjs")), true);
+  assert.equal((await run()).said, ".gitignore config.json data probe.mjs | the study's | d");
+  assert.equal((await freeze()).id, bed.version.id);
+  // The assistant works there too, and what it changed is named as the project names it.
+  await writeFile(path.join(copy, "study/new.txt"), "n"); await writeFile(path.join(copy, "beside.txt"), "b");
+  const status = await workbench.api("GET", `/threads/${chat.thread.id}/worktree`);
+  assert.deepEqual(status.changedFiles.toSorted(), ["../beside.txt", "new.txt"]);
+  // One with nothing committed would be empty.
+  await mkdir(path.join(repository, "later"));
+  const later = await workbench.chat(path.join(repository, "later"));
+  const refused = await workbench.call("POST", `/threads/${later.thread.id}/worktree`);
+  assert.deepEqual([refused.status, /nothing in it is committed/.test(refused.body.error)], [409, true]);
+});
+
+test("a data set that a chat made for itself is taken as it is, with nothing added from the project", links, async () => {
+  const folder = await workbench.folder();
+  await put(folder, { ".gitignore": "data/\n", "probe.mjs": `import { appendFileSync, readdirSync } from "node:fs"; appendFileSync(process.env.WORKBENCH_RUN_SAMPLES, JSON.stringify({ schemaVersion: 1, sampleId: readdirSync("data").sort().join(" "), input: "", output: "", scores: { s: 1 }, error: null }) + "\\n");`, "data/good.jsonl": "g", "data/contaminated.jsonl": "c" });
+  commitAll(folder);
+  const bed = await setup(null, { folder, inputs: { data: ["data"] } });
+  const { copy, freeze, run } = await fromCopy(bed);
+  assert.equal((await freeze()).id, bed.version.id, "it has none of its own yet");
+  await put(copy, { "data/good.jsonl": "g" });
+  const version = await freeze();
+  assert.deepEqual(paths(version), ["probe.mjs", "data/good.jsonl"]);
+  assert.equal((await run(version)).said, "good.jsonl");
+});
+
+test("a chat's copy freezes with the project's submodules, clones, data that was never committed, and whole models", links, async () => {
+  const theirs = await workbench.folder();
+  await put(theirs, { "test.jsonl": "q1" }); commitAll(theirs);
+  const folder = await workbench.folder();
+  await put(folder, { ".gitignore": "sets/\n*.safetensors\n", "probe.mjs": tells("data/bench/test.jsonl", "sets/gsm/test.jsonl", "data/extra.jsonl"), "data/README.md": "r", "models/m/config.json": "{}" });
+  commitAll(folder);
+  git(folder, "-c", "protocol.file.allow=always", "submodule", "add", "-q", theirs, "data/bench");
+  commitNow(folder);
+  git(folder, "clone", "-q", theirs, "sets/gsm");
+  await put(folder, { "data/extra.jsonl": "e", "models/m/weights.safetensors": "w1" });
+  const made = await workbench.api("POST", "/projects", { path: folder, grant: true });
+  const model = await workbench.api("POST", `/projects/${made.id}/research/models`, { name: "m", source: "./models/m" });
+  const bed = await setup(null, { folder, inputs: { data: ["data", "sets"] }, fields: { models: [{ modelId: model.id, role: "subject" }] } });
+  assert.deepEqual(paths(bed.version), ["probe.mjs", "data/README.md", "data/bench/test.jsonl", "data/extra.jsonl", "sets/gsm/test.jsonl"]);
+  const { freeze, run } = await fromCopy(bed);
+  const version = await freeze();
+  assert.deepEqual(paths(version), paths(bed.version));
+  assert.equal(version.models[0].weightsSha256, bed.version.models[0].weightsSha256, "the weights are in the project alone");
+  assert.equal(version.changedFiles.some((file) => file.fetched === false), false);
+  assert.match((await run(version)).said, / \| q1 \| q1 \| e$/);
+  assert.match((await told({ ...bed, version })).said, / \| q1 \| q1 \| e$/, "and in the project the same");
+});
+
+test("freezing again after a script was made executable makes a version that can start it", fileModes, async () => {
+  const folder = await workbench.folder();
+  await put(folder, { "run.sh": `#!/bin/sh\necho '${line("ran")}' >> "$WORKBENCH_RUN_SAMPLES"\n` });
+  const bed = await setup(null, { folder, inputs: { code: ["run.sh"] }, fields: { command: "./run.sh" } });
+  assert.equal((await ended(bed, (await start(bed)).id)).status, "failed");
+  await chmod(path.join(folder, "run.sh"), 0o755);
+  const again = await frozenAgain(bed);
+  assert.notEqual(again.version.id, bed.version.id);
+  assert.equal((await ended(again, (await start(again)).id)).status, "completed");
+  assert.equal((await frozenAgain(again)).version.id, again.version.id);
+});
+
+test("a version keeps its commit when git has no other use for it", links, async () => {
+  const folder = await workbench.folder();
+  await put(folder, { "probe.mjs": tells("lib.txt"), "lib.txt": "first" });
+  commitAll(folder);
+  const bed = await setup(null, { folder });
+  const { chat, copy } = await fromCopy(bed);
+  await put(copy, { "lib.txt": "the task's" });
+  git(copy, "commit", "-q", "-am", "a milestone");
+  const version = await workbench.api("POST", `${bed.route}/experiments/${bed.experiment.id}/versions`, { threadId: chat.thread.id });
+  await workbench.api("POST", `/threads/${chat.thread.id}/worktree/finish`, { how: "discard" });
+  git(folder, "reflog", "expire", "--expire=now", "--all");
+  git(folder, "gc", "-q", "--prune=now");
+  assert.equal((await told({ ...bed, version })).said, "lib.txt probe.mjs | the task's");
+  assert.equal(git(folder, "branch", "--list").trim().split("\n").length, 1, "no branch is made for it");
+});
+
+test("merging a chat brings the data that git ignores and its runs were measured on, and never over another file", links, async () => {
+  const folder = await workbench.folder();
+  await put(folder, { ".gitignore": "data/\n", "probe.mjs": tells("data/clean.jsonl"), "data/raw.jsonl": "r" });
+  commitAll(folder);
+  const bed = await setup(null, { folder });
+  const { chat, copy, freeze, run } = await fromCopy(bed);
+  await put(copy, { "data/clean.jsonl": "cleaned", "data/scratch.txt": "nobody's" });
+  await workbench.api("PATCH", `${bed.route}/experiments/${bed.experiment.id}`, { expectedRevision: bed.experiment.revision, inputs: { code: ["probe.mjs"], data: ["data/clean.jsonl"] } });
+  const version = await freeze();
+  assert.match((await run(version)).said, /cleaned$/);
+  const finish = () => workbench.call("POST", `/threads/${chat.thread.id}/worktree/finish`, { how: "merge" });
+  await put(folder, { "data/clean.jsonl": "another" });
+  const refused = await finish();
+  assert.deepEqual([refused.status, /data\/clean\.jsonl/.test(refused.body.error)], [409, true]);
+  assert.equal(await readFile(path.join(copy, "data/clean.jsonl"), "utf8"), "cleaned", "nothing is lost");
+  await rm(path.join(folder, "data/clean.jsonl"));
+  assert.deepEqual((await finish()).body.broughtData, ["data/clean.jsonl"]);
+  assert.match((await told({ ...bed, version })).said, /cleaned$/);
+  assert.equal(existsSync(path.join(folder, "data/scratch.txt")), false);
+});
+
+test("a chat's own data is not mixed with the project's where git has a file in the folder, and a model beside its own is found", links, async () => {
+  const folder = await workbench.folder();
+  await put(folder, { ".gitignore": "data/*\n!data/.gitkeep\nmodels/\n", "probe.mjs": tells("models/base/weights.bin", "models/probe/weights.bin", "data/contaminated.jsonl"), "data/.gitkeep": "", "data/contaminated.jsonl": "c", "models/base/weights.bin": "base" });
+  commitAll(folder);
+  const made = await workbench.api("POST", "/projects", { path: folder, grant: true });
+  const model = await workbench.api("POST", `/projects/${made.id}/research/models`, { name: "m", source: "./models/base" });
+  const bed = await setup(null, { folder, inputs: { data: ["data"] }, fields: { models: [{ modelId: model.id, role: "subject" }] } });
+  const { copy, freeze, run } = await fromCopy(bed);
+  await put(copy, { "data/good.jsonl": "g", "models/probe/weights.bin": "probe" });
+  const version = await freeze();
+  assert.deepEqual(paths(version), ["probe.mjs", "data/.gitkeep", "data/good.jsonl"]);
+  assert.equal(version.models[0].weightsSha256, bed.version.models[0].weightsSha256);
+  assert.match((await run(version)).said, /\| base \| probe \| ENOENT$/);
+});
+
+test("freezing runs no hook of the repository", fileModes, async () => {
+  const folder = await workbench.folder();
+  await put(folder, { "probe.mjs": tells() });
+  commitAll(folder);
+  const mark = path.join(folder, "hook-ran");
+  await put(folder, { ".git/hooks/reference-transaction": `#!/bin/sh\ntouch ${JSON.stringify(mark)}\n` });
+  await chmod(path.join(folder, ".git/hooks/reference-transaction"), 0o755);
+  const bed = await setup(null, { folder });
+  assert.match(git(folder, "for-each-ref", "refs/workbench/versions"), new RegExp(bed.version.id));
+  assert.equal(existsSync(mark), false);
 });

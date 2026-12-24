@@ -61,14 +61,73 @@ async fn git_checked(cwd: &Path, args: &[&str]) -> Result<String, CoreError> {
 }
 
 impl Kernel {
-    fn worktrees_dir(&self) -> PathBuf {
+    pub(crate) fn worktrees_dir(&self) -> PathBuf {
         self.store.root().join("worktrees")
     }
 
-    /// The thread's worktree folder, once it has one.
+    /// The thread's worktree folder, once it has one: a checkout of the whole repository.
     pub fn worktree_path(&self, thread: &Value) -> Option<PathBuf> {
         thread.get("worktree").filter(|tree| !tree.is_null())?;
         Some(self.worktrees_dir().join(text(thread, "id")))
+    }
+
+    /// Where the project is in the thread's worktree: the worktree itself, or a folder in it when the project is one of a larger
+    /// repository. The chat works there as others do in the project, so that a path means the same in both.
+    pub fn worktree_folder(&self, thread: &Value) -> Option<PathBuf> {
+        let folder = text(&thread["worktree"], "folder").to_owned();
+        self.worktree_path(thread).map(|path| {
+            if folder.is_empty() {
+                path
+            } else {
+                path.join(folder)
+            }
+        })
+    }
+
+    /// The folder of a project in its repository, without the slashes around it. Nothing when it is the repository's own.
+    async fn folder_in_repository(root: &Path) -> String {
+        let prefix = git_or_empty(root, &["rev-parse", "--show-prefix"]).await;
+        prefix.trim_matches('/').to_owned()
+    }
+
+    /// Notes for the worktrees of an older version of the app where in them the project is. Chats worked at their top, whatever
+    /// the project was, and found nothing where the project has it.
+    async fn place_worktrees(&self) {
+        let unplaced: Vec<(String, String)> = self.store.read(|state| {
+            let open = state.threads.iter().filter(|thread| {
+                thread["worktree"].is_object() && !thread["worktree"]["folder"].is_string()
+            });
+            open.map(|thread| {
+                (
+                    text(thread, "id").to_owned(),
+                    text(thread, "projectId").to_owned(),
+                )
+            })
+            .collect()
+        });
+        for (id, project) in unplaced {
+            let Ok(root) = self.workdir(&project) else {
+                continue;
+            };
+            if !root.is_dir() {
+                continue;
+            }
+            let folder = Self::folder_in_repository(&root).await;
+            // One whose project is not in its commit goes on where it was.
+            if folder.is_empty() || !self.worktrees_dir().join(&id).join(&folder).is_dir() {
+                continue;
+            }
+            let _ = self
+                .store
+                .update(|state| {
+                    if let Some(thread) = by_id_mut(&mut state.threads, &id)
+                        && thread["worktree"].is_object()
+                    {
+                        thread["worktree"]["folder"] = json!(folder);
+                    }
+                })
+                .await;
+        }
     }
 
     fn thread_or_missing(&self, thread_id: &str) -> Result<Value, CoreError> {
@@ -154,10 +213,28 @@ impl Kernel {
         )
         .await?;
         let (saved_branch, saved_base) = (branch.clone(), base);
+        let folder = Self::folder_in_repository(&root).await;
+        if !target.join(&folder).is_dir() {
+            let _ = run_git(
+                &root,
+                &["worktree", "remove", "--force", &target.to_string_lossy()],
+            )
+            .await;
+            let _ = run_git(&root, &["branch", "-D", &branch]).await;
+            return Err(CoreError::new(
+                409,
+                format!(
+                    "{folder} is a folder of a larger git repository, and nothing in it is committed, so a chat's own copy would be empty. Commit the project first."
+                ),
+            ));
+        }
         self.store
             .update(|state| {
                 if let Some(current) = by_id_mut(&mut state.threads, thread_id) {
                     current["worktree"] = json!({ "branch": saved_branch, "base": saved_base });
+                    if !folder.is_empty() {
+                        current["worktree"]["folder"] = json!(folder);
+                    }
                 }
             })
             .await?;
@@ -222,10 +299,21 @@ impl Kernel {
             .parse()
             .unwrap_or(0);
         let porcelain = git_or_empty(&folder, &["status", "--porcelain"]).await;
+        // As the chat and the project name them, which are in this folder of the repository.
+        let place = text(tree, "folder");
+        let named = |path: &str| -> String {
+            let inside = path.strip_prefix(place).filter(|_| !place.is_empty());
+            let inside = inside.and_then(|path| path.strip_prefix('/'));
+            match inside {
+                Some(inside) => inside.to_owned(),
+                None if place.is_empty() => path.to_owned(),
+                None => format!("{}{path}", "../".repeat(place.split('/').count())),
+            }
+        };
         let changed: Vec<String> = porcelain
             .split('\n')
             .filter_map(porcelain_path)
-            .map(str::to_owned)
+            .map(named)
             .collect();
         let mut files: Vec<String> = Vec::new();
         if ahead > 0 {
@@ -235,7 +323,7 @@ impl Kernel {
                 committed
                     .split('\n')
                     .filter(|file| !file.is_empty())
-                    .map(str::to_owned),
+                    .map(named),
             );
         }
         for file in &changed {
@@ -243,7 +331,7 @@ impl Kernel {
                 files.push(file.clone());
             }
         }
-        Ok(json!({
+        let mut status = json!({
             "threadId": thread_id,
             "path": folder.to_string_lossy(),
             "branch": text(tree, "branch"),
@@ -251,7 +339,12 @@ impl Kernel {
             "ahead": ahead,
             "dirty": changed.len(),
             "changedFiles": files,
-        }))
+        });
+        // It is not done yet: it goes on when runs it started have ended.
+        if let Some(rest) = self.goes_on(&thread).await {
+            status["goesOn"] = rest;
+        }
+        Ok(status)
     }
 
     /// Ends the chat's isolation. "merge": commits what is uncommitted, merges the branch into the base in the main checkout
@@ -278,6 +371,23 @@ impl Kernel {
             text(&thread, "title"),
         );
         let mut merged = false;
+        // What its runs were measured on goes to the project, or else the only copy of it goes with this one.
+        let data = if how == "discard" {
+            Vec::new()
+        } else {
+            self.data_only_here(project, &thread).await
+        };
+        if let Some(path) = data
+            .iter()
+            .find(|path| std::fs::symlink_metadata(root.join(path)).is_ok())
+        {
+            return Err(CoreError::new(
+                409,
+                format!(
+                    "Runs of this chat were measured on its own {path}, which git ignores, and the project has another file there. Give the project's file another name, then finish this chat again: its data would be lost otherwise."
+                ),
+            ));
+        }
         if how != "discard"
             && !git_or_empty(&folder, &["status", "--porcelain"])
                 .await
@@ -351,6 +461,17 @@ impl Kernel {
             }
             merged = true;
         }
+        if let Some(own) = self.worktree_folder(&thread) {
+            for path in &data {
+                let to = root.join(path);
+                if let Some(parent) = to.parent() {
+                    tokio::fs::create_dir_all(parent).await?;
+                }
+                if tokio::fs::rename(own.join(path), &to).await.is_err() {
+                    tokio::fs::copy(own.join(path), &to).await?;
+                }
+            }
+        }
         // A notebook's kernel in this copy would go on without it, and nothing in the app could name it any more.
         if let Ok(source) = self.research_source(project, Some(thread_id)) {
             self.research_notebooks_stop_in(&source).await;
@@ -364,10 +485,15 @@ impl Kernel {
         if how != "keep" {
             let _ = run_git(&root, &["branch", "-D", branch]).await;
         }
+        let rest = self.goes_on(&thread).await;
+        let newest = self.newest_turn(thread_id).filter(|_| rest.is_some());
         self.store
             .update(|state| {
                 if let Some(current) = by_id_mut(&mut state.threads, thread_id) {
                     remove(current, "worktree");
+                    if let Some(newest) = newest {
+                        current["copyClosedAfter"] = newest["id"].clone();
+                    }
                 }
             })
             .await?;
@@ -378,6 +504,9 @@ impl Kernel {
             &format!("Chat {thread_id}: {how} {branch}"),
         );
         let mut answer = json!({ "how": how, "branch": branch });
+        if !data.is_empty() {
+            answer["broughtData"] = json!(data);
+        }
         if how == "merge" {
             answer["merged"] = merged.into();
         }
@@ -386,6 +515,7 @@ impl Kernel {
 
     /// Worktrees of chats that no longer exist (a crash between steps), removed at startup.
     pub async fn sweep_worktrees(&self) {
+        self.place_worktrees().await;
         let Ok(mut entries) = tokio::fs::read_dir(self.worktrees_dir()).await else {
             return;
         };

@@ -40,6 +40,13 @@ pub(super) struct Queue {
     bell: Notify,
 }
 
+impl Queue {
+    /// Has the queue looked at now, as something it does not see for itself has changed.
+    pub(super) fn look(&self) {
+        self.bell.notify_one();
+    }
+}
+
 /// What the queue's file holds.
 #[derive(Debug, Default)]
 struct Held {
@@ -148,6 +155,7 @@ impl Kernel {
         let kernel = Arc::clone(self);
         tokio::spawn(async move {
             let mut changes = kernel.research_changes();
+            kernel.tell_of_ended().await;
             loop {
                 changes.borrow_and_update();
                 let going = kernel.queue_step().await;
@@ -172,7 +180,7 @@ impl Kernel {
                 Some(json!({ "status": "running" }))
             }
             // Its project was removed, or its record: nothing will say how it went.
-            Err(error) if error.status == 404 => {
+            Err(error) if self.run_is_gone(project, run).await => {
                 Some(json!({ "status": "gone", "error": error.message }))
             }
             Err(_) => None,
@@ -238,6 +246,7 @@ impl Kernel {
             }
             for batch in held.batches.iter_mut().filter(|batch| has_ended(batch)) {
                 batch.ended_at = Some(iso_time(now_millis()));
+                batch.untold = true;
                 over.push(batch.clone());
             }
             let queued: HashSet<&String> = held
@@ -246,10 +255,15 @@ impl Kernel {
                 .flat_map(|batch| &batch.jobs)
                 .filter_map(|job| job.runs.last())
                 .collect();
-            let here = locked(&self.research.active)
-                .keys()
-                .filter(|run| !queued.contains(run))
-                .count();
+            // One that is being started will need the computer as soon as its data is there.
+            let mut others: HashSet<String> = locked(&self.research.active)
+                .iter()
+                .filter(|(_, run)| !run.over)
+                .map(|(id, _)| id.clone())
+                .collect();
+            others.extend(locked(&self.research.starting).keys().cloned());
+            let here = others.iter().filter(|run| !queued.contains(run)).count()
+                + self.research.preparing.load(Ordering::SeqCst);
             take_turns(&mut held.batches, here);
             start.extend(self.to_start(&held.batches));
             if held.batches != before {
@@ -336,6 +350,8 @@ impl Kernel {
             by: batch.by.clone(),
             batch: Some(batch.id.clone()),
             device: job.slot.and_then(|slot| batch.devices.get(slot).cloned()),
+            // The chat hears of the batch.
+            heard_by: None,
         };
         let thread = batch.thread_id.as_deref();
         if batch.place.kind == PlaceKind::Local {
@@ -355,7 +371,10 @@ impl Kernel {
             return Ok(run);
         }
         let configured = self.research_remote(project, None).await?;
-        if batch.place.target.as_ref() != Some(&configured["target"]) {
+        // Its worker may have been named anew meanwhile, as after an update of the app.
+        let queued = batch.place.target.clone().unwrap_or(Value::Null);
+        let same = |field: &str| queued[field] == configured["target"][field];
+        if !queued.is_object() || !same("host") || !same("workdir") {
             return Err(CoreError::new(
                 409,
                 "The project's remote host is no longer the one this was queued for.",
@@ -368,6 +387,35 @@ impl Kernel {
             "slurm": batch.place.allocation,
         });
         self.remote_start_as(project, &request, thread, asked).await
+    }
+
+    /// The chat that queued a batch was shown how it ended, before that was told.
+    pub(super) async fn queue_was_shown(&self, batch: &str) {
+        let mut held = self.queue_held().await;
+        let known = held.batches.iter_mut().find(|known| known.id == batch);
+        if let Some(known) = known.filter(|known| known.untold && !known.quiet) {
+            known.quiet = true;
+            self.queue_kept(&mut held).await;
+        }
+    }
+
+    /// Whether a batch still wants its jobs run: it is there and was not stopped.
+    pub(super) async fn queue_wants(&self, batch: &str) -> bool {
+        let held = self.queue_held().await;
+        let mut batches = held.batches.iter();
+        batches.any(|known| known.id == batch && !known.stopped)
+    }
+
+    /// Tells those who wait for them of the batches that ended just before the app did.
+    async fn tell_of_ended(self: &Arc<Self>) {
+        let ended: Vec<Batch> = {
+            let held = self.queue_held().await;
+            let untold = held.batches.iter().filter(|batch| batch.untold);
+            untold.cloned().collect()
+        };
+        for batch in ended {
+            self.batch_ended(&batch).await;
+        }
     }
 
     /// What follows once a batch has ended: a note of it in the project, notice to the person, and word to the chat that
@@ -399,9 +447,24 @@ impl Kernel {
         let about = json!({ "projectId": batch.project_id, "batchId": batch.id, "said": batch_said(batch) });
         self.notice("queue_ended", batch.standing(), &batch.title, about)
             .await;
-        if let Some(thread) = batch.thread_id.as_ref().filter(|_| !batch.quiet) {
-            self.report_batch(thread, batch, runs).await;
+        // The chat may have been handed on meanwhile, or been shown the end already.
+        let hears = {
+            let held = self.queue_held().await;
+            let now = held.batches.iter().find(|known| known.id == batch.id);
+            now.filter(|now| !now.quiet)
+                .and_then(|now| now.thread_id.clone())
+        };
+        if let Some(thread) = hears {
+            self.report_batch(&thread, batch, runs).await;
         }
+        // Until now the chat was seen to wait for it.
+        let mut held = self.queue_held().await;
+        if let Some(known) = held.batches.iter_mut().find(|known| known.id == batch.id) {
+            known.untold = false;
+            self.queue_kept(&mut held).await;
+        }
+        drop(held);
+        self.report_soon();
     }
 
     /// A project's batches, the newest last.
@@ -425,6 +488,50 @@ impl Kernel {
             .filter(|batch| batch.is_going())
             .map(shown)
             .collect()
+    }
+
+    /// Whether a job that is still to end is of one of these versions.
+    pub(super) async fn queue_holds(&self, versions: &[&str]) -> bool {
+        let held = self.queue_held().await;
+        let going = held.batches.iter().filter(|batch| batch.is_going());
+        going.flat_map(|batch| &batch.jobs).any(|job| {
+            matches!(job.status, JobStatus::Waiting | JobStatus::Running)
+                && versions.contains(&job.version_id.as_str())
+        })
+    }
+
+    /// The names of the batches this chat queued whose end it is still to hear of. One that waits for a host that
+    /// is gone is none: nobody can say when that will be.
+    pub(super) async fn queue_of(&self, chat: &str) -> Vec<String> {
+        let mut theirs: Vec<Batch> = {
+            let held = self.queue_held().await;
+            let mine = held.batches.iter().filter(|batch| {
+                (batch.is_going() || batch.untold)
+                    && !batch.quiet
+                    && batch.thread_id.as_deref() == Some(chat)
+            });
+            mine.cloned().collect()
+        };
+        let mut kept = Vec::new();
+        for batch in theirs.drain(..) {
+            let going = batch.jobs.iter();
+            let going: Vec<_> = going
+                .filter(|job| job.status == JobStatus::Running)
+                .collect();
+            let mut lost = batch.is_going() && (batch.stopped || !going.is_empty());
+            for job in going {
+                let run = match job.runs.last().filter(|_| !job.starting) {
+                    Some(run) => self.research_run(&batch.project_id, run).await.ok(),
+                    None => None,
+                };
+                lost &= run.is_some_and(|run| super::task_reports::is_lost(&run));
+            }
+            if !lost {
+                kept.push(batch);
+            }
+        }
+        let theirs = kept.iter();
+        theirs.map(|batch| batch.title.clone()).collect()
     }
 
     /// How many jobs wait for their turn, or none when the queue is being changed just now.
@@ -537,6 +644,7 @@ impl Kernel {
             stopped: false,
             quiet: false,
             ended_at: None,
+            untold: false,
             jobs: jobs
                 .into_iter()
                 .map(|(version, label)| Ok(Job::waiting(new_id("job")?, version, label)))
@@ -700,6 +808,10 @@ impl Kernel {
             self.stop_anyway(project, &run).await;
         }
         self.research.queue.bell.notify_one();
+        if action == "forget" {
+            // A chat may have waited for nothing else.
+            self.report_soon();
+        }
         saved?;
         Ok(view)
     }

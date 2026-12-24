@@ -11,6 +11,8 @@ mod compute;
 mod data;
 mod environment;
 mod evidence;
+mod example;
+mod folders;
 mod freeze;
 mod imports;
 mod inside;
@@ -45,7 +47,7 @@ pub use remote::worker_entry;
 use std::collections::{HashMap, HashSet};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicUsize};
 use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
@@ -68,8 +70,12 @@ pub struct ResearchState {
     changes: watch::Sender<HashMap<String, u64>>,
     /// The experiment runs this runtime has started and that have not ended.
     active: Mutex<HashMap<String, runs::ActiveRun>>,
-    /// The runs being started, whose process does not exist yet, each with whether a stop was asked for meanwhile.
-    starting: Mutex<HashMap<String, bool>>,
+    /// The runs being started, whose process does not exist yet.
+    starting: Mutex<HashMap<String, runs::BeingStarted>>,
+    /// How many runs are to start that the queue has nothing to do with, and that are not on record yet.
+    preparing: AtomicUsize,
+    /// The chats whose last turn is being looked at, by a check or a hook, each with by how many.
+    looked_at: Mutex<HashMap<String, usize>>,
     /// What each agent run last saw of its protected files.
     baselines: Mutex<HashMap<String, policy::Signatures>>,
     /// Set once the runtime is stopping: its runs end as interrupted, whatever their exit says.
@@ -104,6 +110,8 @@ impl Default for ResearchState {
             changes: watch::channel(HashMap::new()).0,
             active: Mutex::default(),
             starting: Mutex::default(),
+            preparing: AtomicUsize::new(0),
+            looked_at: Mutex::default(),
             baselines: Mutex::default(),
             ending: AtomicBool::new(false),
             environment_jobs: Mutex::default(),
@@ -130,12 +138,96 @@ async fn is_link(path: &Path) -> bool {
         .is_ok_and(|info| info.file_type().is_symlink())
 }
 
-/// A file's new content, all of it or none: written beside it, then renamed over it.
+/// The records of a run that its program writes itself, or that are written for it.
+const BY_PROGRAM: [&str; 6] = [
+    "samples.jsonl",
+    "metrics.jsonl",
+    "artifacts.jsonl",
+    "report.jsonl",
+    "stdout.log",
+    "stderr.log",
+];
+
+/// Opens a file that a run's program can write, and never through a link: a program in its sandbox could put one where its
+/// log belongs, and have the app read out for it what it may not read itself. `path` is the file's in the run's folder,
+/// which the program cannot replace.
+fn open_record(path: &Path) -> std::io::Result<std::fs::File> {
+    let folder = path.parent().unwrap_or(path);
+    let name = path.file_name().unwrap_or_default();
+    workbench_tools::file::open_beneath(folder, Path::new(name))
+}
+
+/// Opens a file of a run's output folder in the same way, by its path from there. `run` is the run's folder.
+fn open_output(run: &Path, path: &str) -> std::io::Result<std::fs::File> {
+    workbench_tools::file::open_beneath(run, &Path::new(isolation::OUTPUT).join(path))
+}
+
+/// Takes away the links, pipes and folders that a program left where its records belong, now that it has ended, and names
+/// them. What a link leads to is not touched, and a folder is kept under another name.
+async fn without_links(directory: &Path) -> Vec<&'static str> {
+    let mut found = Vec::new();
+    for name in BY_PROGRAM {
+        let path = directory.join(name);
+        let Ok(info) = tokio::fs::symlink_metadata(&path).await else {
+            continue;
+        };
+        let away = if info.is_file() {
+            continue;
+        } else if info.is_dir() {
+            tokio::fs::rename(&path, directory.join(format!("{name}.folder"))).await
+        } else {
+            tokio::fs::remove_file(&path).await
+        };
+        if away.is_ok() {
+            found.push(name);
+        }
+    }
+    found
+}
+
+/// What a run whose program did that is told to have done.
+fn links_said(names: &[&str]) -> Option<String> {
+    (!names.is_empty()).then(|| {
+        format!(
+            "The program put a link, a pipe or a folder in place of {}. The app reads a run's records from plain files alone, so what was there is not part of the run.",
+            names.join(", ")
+        )
+    })
+}
+
+/// Adds a warning to a run's record, when there is one.
+fn add_warning(run: &mut Value, warning: Option<String>) {
+    let Some(warning) = warning else { return };
+    match run["warnings"].as_array_mut() {
+        Some(warnings) => warnings.push(json!(warning)),
+        None => run["warnings"] = json!([warning]),
+    }
+}
+
+/// The files that a run's program wrote to its output folder, by path from there. A link in place of the folder is not
+/// followed, for the same reason.
+fn output_files(run: &Path) -> Vec<String> {
+    let folder = run.join(isolation::OUTPUT);
+    if std::fs::symlink_metadata(&folder).is_ok_and(|info| info.is_dir()) {
+        snapshot::files_in(&folder)
+    } else {
+        Vec::new()
+    }
+}
+
+/// A file's new content, all of it or none: written beside it, then renamed over it. For a file in the folder of a run or a
+/// job, where a program in its sandbox may write, it is written beside that folder: the program could put a file of its own
+/// in place of the one that is about to get the record's name.
 pub(crate) async fn write_whole(path: &Path, bytes: &[u8]) -> Result<(), CoreError> {
     let folder = path
         .parent()
         .ok_or_else(|| CoreError::new(500, "A record has no folder"))?;
-    let temporary = folder.join(format!(".tmp-{}", random_hex(8)?));
+    let of_a_run = folder
+        .parent()
+        .filter(|parent| parent.ends_with("runs") || parent.ends_with("remote-jobs"));
+    let temporary = of_a_run
+        .unwrap_or(folder)
+        .join(format!(".tmp-{}", random_hex(8)?));
     let written = async {
         let mut file = tokio::fs::File::create(&temporary).await?;
         tokio::io::AsyncWriteExt::write_all(&mut file, bytes).await?;

@@ -1,10 +1,10 @@
 // The runtime's queue of runs: seeds and versions one after another or side by side, whatever the window shows, taken up
 // again after a restart, and what is told when they end. docs/research-contract.md is the contract.
 import assert from "node:assert/strict";
-import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { after, before, test } from "node:test";
-import { bench, until } from "./files-support.mjs";
+import { bench, commitAll, until } from "./files-support.mjs";
 import { placeProgram } from "./programs.mjs";
 import * as support from "./research-queue-support.mjs";
 import { batchOf, change, jobs, over, queue, reopenable, samplesOf } from "./research-queue-support.mjs";
@@ -370,6 +370,91 @@ test("a run that the assistant paused and let go on is still told when it ends, 
   assert.equal((await bed.turns()).length, 5, "it knows of what it stopped");
 });
 
+/** The bed as a git project, whose copies have the folder that says what runs do only through the project. */
+async function inGit(options) {
+  const bed = await assisted(options);
+  await writeFile(path.join(bed.folder, ".gitignore"), "outside/\n.workbench/\n");
+  commitAll(bed.folder);
+  return bed;
+}
+
+test("a task whose runs are going on is not done: it says what it waits for, and its chat hears of it at the end", async () => {
+  const bed = await inGit({ mode: "wait" });
+  // The chat's request and the task's come at the same time: each is answered by what it asks.
+  const steps = { "a long run": [["research_run", { action: "start", version: bed.version.id }]], "hand it over": [["research_task_start", { prompt: "Do a long run" }]] };
+  const answer = (_, response) => {
+    const { messages } = bed.chat.model.requests.at(-1);
+    const asked = messages.filter((message) => message.role === "user").at(-1);
+    const text = JSON.stringify(asked.content);
+    const calls = messages.at(-1) === asked ? Object.entries(steps).find(([words]) => text.includes(words))?.[1] ?? [] : [];
+    const message = calls.length ? { role: "assistant", content: "", tool_calls: calls.map(([name, args], index) => ({ id: `step_${index}`, type: "function", function: { name, arguments: JSON.stringify(args) } })) } : { role: "assistant", content: "done" };
+    response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ id: "r", object: "chat.completion", model: "scripted", choices: [{ index: 0, finish_reason: calls.length ? "tool_calls" : "stop", message }], usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } }));
+  };
+  const first = await bed.chat.turn(Array(12).fill(answer), "hand it over");
+  const { task } = first.actions[0].result;
+  const threads = () => workbench.api("GET", `/agents/${bed.chat.agent.id}/threads`);
+  const status = await until("the task to wait for its run", () => workbench.api("GET", `/threads/${task}/worktree`), (item) => Boolean(item.goesOn));
+  assert.deepEqual(status.goesOn, { runs: 1, batches: [] });
+  await until("the task's turn to end", async () => (await workbench.api("GET", "/runs?limit=200")).find((run) => run.threadId === task)?.status, (item) => item === "completed");
+  await new Promise((resolve) => setTimeout(resolve, 1500));
+  assert.equal((await threads()).find((item) => item.id === bed.chat.thread.id).taskReports, undefined, "it has not ended, so nothing is reported");
+  bed.chat.model.queue.length = 0;
+  const [read] = (await bed.chat.turn([["research_task_read", { what: "status", task }]], "how is it?")).actions;
+  assert.deepEqual([read.result.status, read.result.waitsFor], ["waiting_for_runs", { runs: 1, batches: [] }]);
+  const notice = (await workbench.api("GET", "/notices")).items.find((item) => item.kind === "turn_ended" && item.threadId === task);
+  assert.deepEqual(notice.goesOn, { runs: 1, batches: [] }, "the person is not told that it has finished");
+  await bed.set("");
+  const told = await until("the chat to hear of it", threads, (list) => list.find((item) => item.id === bed.chat.thread.id).taskReports?.length > 0);
+  const [report] = told.find((item) => item.id === bed.chat.thread.id).taskReports;
+  assert.deepEqual([report.task, report.report.status], [task, "completed"]);
+  const turns = (await workbench.api("GET", "/runs?limit=200")).filter((run) => run.threadId === task);
+  assert.equal(turns.length, 2, "it was told of its run, and then it was done");
+  assert.equal((await workbench.api("GET", `/threads/${task}/worktree`)).goesOn, undefined);
+});
+
+test("a chat whose own copy was thrown away does not go on in the project when its run ends", async () => {
+  const bed = await inGit({ mode: "wait" });
+  // A run on this computer keeps the copy; a queue that waits its turn behind another does not.
+  const first = await queue(bed, { seeds: [1] });
+  await support.firstSample(bed, first.id);
+  await workbench.api("POST", `/threads/${bed.chat.thread.id}/worktree`);
+  await bed.chat.turn([["research_run", { action: "queue", version: bed.version.id, seeds: [2, 3], title: "Mine" }]]);
+  assert.deepEqual((await workbench.api("GET", `/threads/${bed.chat.thread.id}/worktree`)).goesOn, { runs: 0, batches: ["Mine"] });
+  await workbench.api("POST", `/threads/${bed.chat.thread.id}/worktree/finish`, { how: "discard" });
+  await bed.set("");
+  const mine = (await workbench.api("GET", `${bed.route}/queue`)).items.find((item) => item.title === "Mine");
+  assert.equal((await over(bed, mine.id)).standing, "completed", "its runs go on without it");
+  await new Promise((resolve) => setTimeout(resolve, 1500));
+  assert.equal((await bed.turns()).length, 1, "nobody asked it to work in the project");
+  const next = await bed.chat.turn([], "what came of it?");
+  assert.match(next.input, /The queue \"Mine\" ended: 2 of 2 completed/);
+});
+
+test("an experiment with runs in the queue is not deleted", async () => {
+  const bed = await setup({ mode: "wait" });
+  const other = await workbench.api("POST", `${bed.route}/experiments`, { title: "Other", command: "node probe.mjs", inputs: { code: ["probe.mjs"] } });
+  const version = await workbench.api("POST", `${bed.route}/experiments/${other.id}/versions`, {});
+  const first = await queue(bed, { seeds: [1] });
+  await support.firstSample(bed, first.id);
+  const waiting = await workbench.api("POST", `${bed.route}/queue`, { version: version.id, seeds: [2] });
+  const remove = () => workbench.call("DELETE", `${bed.route}/experiments/${other.id}?expectedRevision=1`);
+  const refused = await remove();
+  assert.deepEqual([refused.status, /still in the queue/.test(refused.body.error)], [409, true]);
+  await change(bed, waiting.id, "stop");
+  assert.equal((await remove()).status, 200);
+  await change(bed, first.id, "stop");
+  await over(bed, first.id);
+});
+
+test("the person is told of a run that the app's end cut short", signals, () => reopenable(async (bed, reopen) => {
+  const run = await bed.on.api("POST", `${bed.route}/versions/${bed.version.id}/runs`, { clientId: "cut-short" });
+  await until("it to run", () => samplesOf(bed, run.id), (samples) => samples.length > 0);
+  bed.on.runtime.child.kill("SIGKILL");
+  await reopen();
+  const notice = await until("the notice", async () => (await bed.on.api("GET", "/notices")).items.find((item) => item.runId === run.id));
+  assert.deepEqual([notice.kind, notice.status, notice.title], ["run_ended", "interrupted", "Probe v1"]);
+}, { mode: "wait" }));
+
 test("the person is told when a sub-agent waits for them, and what its chat then waits for", async () => {
   const folder = await workbench.folder();
   await mkdir(path.join(folder, "build"));
@@ -381,4 +466,165 @@ test("the person is told when a sub-agent waits for them, and what its chat then
   const [turn] = (await workbench.api("GET", "/progress")).turns.filter((item) => item.threadId === chat.thread.id);
   assert.deepEqual([turn.id, turn.waitingFor.map((item) => [item.turnId, item.tool, item.arguments.command])], [parent.id, [[child.id, "code", "rm -rf build"]]]);
   await workbench.api("POST", `/runs/${parent.id}/stop`);
+});
+
+/** An answer of the scripted model to whichever chat asks, by the words its last message has: the calls, or `done`. */
+function byWords(chat, steps) {
+  return (_, response) => {
+    const { messages } = chat.model.requests.at(-1);
+    const asked = messages.filter((message) => message.role === "user").at(-1);
+    const text = JSON.stringify(asked.content);
+    const calls = messages.at(-1) === asked ? Object.entries(steps).find(([words]) => text.includes(words))?.[1] ?? [] : [];
+    const message = calls.length ? { role: "assistant", content: "", tool_calls: calls.map(([name, args], index) => ({ id: `step_${index}`, type: "function", function: { name, arguments: JSON.stringify(args) } })) } : { role: "assistant", content: "done" };
+    response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ id: "r", object: "chat.completion", model: "scripted", choices: [{ index: 0, finish_reason: calls.length ? "tool_calls" : "stop", message }], usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } }));
+  };
+}
+
+test("a sub-agent does not get the reports meant for its chat, nor does what it reads count as told", async () => {
+  const folderBed = await setup();
+  const chat = await workbench.chat(folderBed.folder, { mcpConnectionIds: ["research", "general-skills"] });
+  const turns = async () => (await workbench.api("GET", "/runs?limit=200")).filter((run) => run.threadId === chat.thread.id && !run.parentRunId).reverse();
+  let run;
+  chat.model.queue.push(["research_run", { action: "start", version: folderBed.version.id }]);
+  // The run ends while the turn goes on, and then a sub-agent is asked, which looks at it.
+  const wait = async (_, response) => {
+    run = (await until("the run to end", async () => (await workbench.api("GET", `${folderBed.route}/runs`)).items[0], (item) => item?.status === "completed")).id;
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ id: "r", object: "chat.completion", model: "scripted", choices: [{ index: 0, finish_reason: "tool_calls", message: { role: "assistant", content: "", tool_calls: [{ id: "ask", type: "function", function: { name: "delegate", arguments: JSON.stringify({ task: "Say what sparse probes are.", tools: "all" }) } }] } }], usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } }));
+  };
+  const first = await chat.start([wait, async (_, response) => {
+    response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ id: "r", object: "chat.completion", model: "scripted", choices: [{ index: 0, finish_reason: "tool_calls", message: { role: "assistant", content: "", tool_calls: [{ id: "look", type: "function", function: { name: "research_read", arguments: JSON.stringify({ what: "log", run }) } }] } }], usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } }));
+  }], "start it, then ask");
+  await workbench.finished(first.id);
+  const asked = chat.model.requests.find((request) => JSON.stringify(request.messages).includes("sparse probes are") && !JSON.stringify(request.messages).includes("start it, then ask"));
+  assert.ok(asked, "the sub-agent was asked");
+  assert.doesNotMatch(JSON.stringify(asked.messages), /Experiment runs you started have ended/);
+  const told = await until("the chat to be told", turns, (list) => list.length === 2 && list[1].status === "completed");
+  assert.deepEqual((await workbench.api("GET", `/runs/${told[1].id}`)).fromRuns, [run]);
+});
+
+test("a run that is still being started when its chat is stopped is told of all the same, and holds the queue", signals, async () => {
+  const bed = await assisted();
+  const slow = await slowToStart({ ...bed, on: workbench });
+  const going = await bed.chat.start([["research_run", { action: "start", version: slow.id }]]);
+  const run = await until("the run to be made", async () => (await workbench.api("GET", `${bed.route}/runs`)).items[0]);
+  assert.equal(run.status, "starting");
+  // The queue leaves it its place on this computer, though it has no process yet.
+  const batch = await queue({ ...bed, on: workbench }, { seeds: [5] });
+  await workbench.api("POST", `/runs/${going.id}/stop`, {});
+  assert.equal((await batchOf({ ...bed, on: workbench }, batch.id)).jobs[0].status, "waiting");
+  await until("the run to end", () => workbench.api("GET", `${bed.route}/runs/${run.id}`), (item) => item.status === "completed");
+  await over({ ...bed, on: workbench }, batch.id);
+  // The runtime gathers what ended for half a second before it tells the chat.
+  await until("the chat to be told", () => workbench.api("GET", `/agents/${bed.chat.thread.agentId}/threads`), (threads) => threads.find((item) => item.id === bed.chat.thread.id).taskReports?.length > 0);
+  const next = await bed.chat.turn([], "and now?");
+  assert.match(next.input, /^and now\?[\s\S]*sources="run reports"[\s\S]*"Slow" version 1 completed/);
+});
+
+test("a run whose project is removed while it is being started has no process", signals, async () => {
+  const bed = await setup();
+  const slow = await slowToStart(bed);
+  const starting = workbench.call("POST", `${bed.route}/versions/${slow.id}/runs`, { clientId: "by-hand" });
+  const run = await until("the run to be made", async () => (await workbench.api("GET", `${bed.route}/runs`)).items[0]);
+  await workbench.api("DELETE", `/projects/${bed.project}`);
+  await starting;
+  const record = JSON.parse(await readFile(path.join(bed.folder, ".workbench/research/runs", run.id, "run.json"), "utf8"));
+  assert.deepEqual([record.status, record.pid], ["stopped", undefined]);
+});
+
+test("a queue stopped before its job is on record makes no run of it", async () => {
+  const bed = await setup();
+  await mkdir(path.join(bed.folder, "data"));
+  await writeFile(path.join(bed.folder, "data/large.bin"), Buffer.alloc(120 * 1024 * 1024));
+  const large = await workbench.api("POST", `${bed.route}/experiments`, { title: "Large", command: "node probe.mjs", inputs: { code: ["probe.mjs"], data: ["data"] } });
+  const version = await workbench.api("POST", `${bed.route}/experiments/${large.id}/versions`, {});
+  const batch = await workbench.api("POST", `${bed.route}/queue`, { version: version.id });
+  await until("it to be started", () => batchOf(bed, batch.id), (item) => item.jobs[0].status === "running");
+  await change(bed, batch.id, "stop");
+  const ended = await over(bed, batch.id);
+  const runs = (await workbench.api("GET", `${bed.route}/runs`)).items;
+  // Its data takes a while to look through; a computer that is quicker than this has made the run, and then stops it.
+  if (runs.length === 0) assert.deepEqual(ended.jobs.map((job) => [job.status, job.reason]), [["skipped", "The queue was stopped."]]);
+  else assert.deepEqual([runs[0].status, runs[0].pid], ["stopped", undefined]);
+});
+
+test("the queue and the chat wait for a project whose folder is away, and go on when it is back", signals, () => reopenable(async (bed, reopen) => {
+  const batch = await queue(bed, { seeds: [1, 2] });
+  await support.firstSample(bed, batch.id);
+  await reopen(async () => { await bed.set(""); await rename(bed.folder, `${bed.folder}-away`); });
+  await new Promise((resolve) => setTimeout(resolve, 3000));
+  await rename(`${bed.folder}-away`, bed.folder);
+  assert.deepEqual(jobs(await over(bed, batch.id)), [["seed 1", "completed"], ["seed 2", "completed"]]);
+}, { mode: "wait" }));
+
+test("a run that an ordinary quit cut short is told of when the app opens again", signals, () => reopenable(async (bed, reopen) => {
+  const run = await bed.on.api("POST", `${bed.route}/versions/${bed.version.id}/runs`, { clientId: "quit" });
+  await until("it to run", () => samplesOf(bed, run.id), (samples) => samples.length > 0);
+  await reopen();
+  const notices = async () => (await bed.on.api("GET", "/notices")).items.filter((item) => item.runId === run.id);
+  assert.deepEqual((await until("the notice", notices, (list) => list.length > 0)).map((item) => [item.kind, item.status]), [["run_ended", "interrupted"]]);
+  await reopen();
+  await new Promise((resolve) => setTimeout(resolve, 800));
+  assert.equal((await notices()).length, 1, "and once only");
+}, { mode: "wait" }));
+
+test("the end of a run waits for the check of the turn before it, and never starts a second turn beside the one that mends it", { skip: process.platform === "win32" }, async () => {
+  const bed = await assisted();
+  await workbench.api("PATCH", `/projects/${bed.project}`, { verifyCommand: "sleep 3; echo a test failed; exit 1" });
+  const chat = await workbench.chat(bed.folder, { mcpConnectionIds: ["research", "general-skills"], autonomy: "full" });
+  const turns = async () => (await workbench.api("GET", "/runs?limit=200")).filter((run) => run.threadId === chat.thread.id && !run.parentRunId).reverse();
+  await chat.turn([["files", { action: "write", path: "note.txt", content: "changed" }], ["research_run", { action: "start", version: bed.version.id }]], "change it and run it");
+  await until("the run to end", async () => (await workbench.api("GET", `${bed.route}/runs`)).items[0], (run) => run.status === "completed");
+  assert.equal((await turns()).length, 1, "the check is still going");
+  const list = await until("the turn that mends it", turns, (found) => found.length > 1 && found.every((turn) => turn.status === "completed"));
+  const { input } = await workbench.api("GET", `/runs/${list[1].id}`);
+  assert.match(input, /failed \(exit 1\) after your changes[\s\S]*"Probe" version 1 completed/, "one turn is told of both");
+  await new Promise((resolve) => setTimeout(resolve, 1500));
+  assert.equal((await turns()).length, 2);
+});
+
+test("waiting for a task holds until its runs have ended, and a task whose sub-agent waits for the person says so", async () => {
+  const bed = await inGit({ mode: "wait" });
+  const steps = { "a long run": [["research_run", { action: "start", version: bed.version.id }]], "hand it over": [["research_task_start", { prompt: "Do a long run" }]] };
+  const first = await bed.chat.turn(Array(12).fill(byWords(bed.chat, steps)), "hand it over");
+  const { task } = first.actions[0].result;
+  await until("the task to wait for its run", () => workbench.api("GET", `/threads/${task}/worktree`), (item) => Boolean(item.goesOn));
+  await until("the task's turn to end", async () => (await workbench.api("GET", "/runs?limit=200")).find((run) => run.threadId === task)?.status, (item) => item === "completed");
+  const [listed] = (await workbench.api("GET", `${bed.route}/tasks`)).items.filter((item) => item.task === task);
+  assert.deepEqual(listed, { task, status: "completed", waitingFor: 0, goesOn: { runs: 1, batches: [] } });
+  bed.chat.model.queue.length = 0;
+  const began = Date.now();
+  const [short] = (await bed.chat.turn([["research_task_read", { what: "wait", task, seconds: 2 }]], "wait a little")).actions;
+  assert.ok(Date.now() - began >= 2000, "it held for as long as it was asked to");
+  assert.equal(short.result.status, "waiting_for_runs");
+  await bed.set("");
+});
+
+test("a task merged or thrown away while its work is checked does not go on, and until then it is not done", { skip: process.platform === "win32" }, async () => {
+  for (const how of ["merge", "discard"]) {
+    const bed = await inGit();
+    await workbench.api("PATCH", `/projects/${bed.project}`, { verifyCommand: "sleep 3; echo a test failed; exit 1" });
+    const steps = { "Make the feature": [["files", { action: "write", path: "feature.txt", content: "made" }]], "hand it over": [["research_task_start", { prompt: "Make the feature" }]] };
+    const { task } = (await bed.chat.turn(Array(12).fill(byWords(bed.chat, steps)), "hand it over")).actions[0].result;
+    const standing = async () => (await workbench.api("GET", `${bed.route}/tasks`)).items.find((item) => item.task === task);
+    await until("the check", standing, (item) => item?.checking === true);
+    await workbench.api("POST", `/threads/${task}/worktree/finish`, { how });
+    await new Promise((resolve) => setTimeout(resolve, 4500));
+    const turns = (await workbench.api("GET", "/runs?limit=200")).filter((run) => run.threadId === task);
+    assert.equal(turns.length, 1, `after ${how} nobody mends it in the project itself`);
+    const chat = (await workbench.api("GET", `/agents/${bed.chat.agent.id}/threads`)).find((item) => item.id === bed.chat.thread.id);
+    assert.equal(chat.taskReports.length, 1, "its chat is told once");
+  }
+});
+
+test("a task that paused its own run is not waited for, and its chat is told", { skip: process.platform === "win32" }, async () => {
+  const bed = await inGit({ mode: "wait" });
+  const began = await workbench.api("POST", `${bed.route}/versions/${bed.version.id}/runs`, { clientId: "to-pause" });
+  await until("it to run", () => workbench.api("GET", `${bed.route}/runs/${began.id}`), (run) => run.status === "running");
+  const steps = { "Watch it": [["research_run", { action: "pause", run: began.id }]], "hand it over": [["research_task_start", { prompt: "Watch it" }]] };
+  const { task } = (await bed.chat.turn(Array(12).fill(byWords(bed.chat, steps)), "hand it over")).actions[0].result;
+  const threads = () => workbench.api("GET", `/agents/${bed.chat.agent.id}/threads`);
+  await until("the chat to hear of it", threads, (list) => list.find((item) => item.id === bed.chat.thread.id).taskReports?.some((item) => item.task === task));
+  assert.equal((await workbench.api("GET", `${bed.route}/runs/${began.id}`)).status, "paused");
+  await workbench.api("POST", `${bed.route}/runs/${began.id}/stop`);
 });

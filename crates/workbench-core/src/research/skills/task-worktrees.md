@@ -16,7 +16,8 @@ A task runs in its own git worktree and branch. An Auto or Agent chat that is no
 - A run holds its worktree: the task cannot be discarded while it runs.
 - A version records the git commit and every uncommitted and untracked file, so committing is not needed to reproduce. Commit anyway at each milestone, so the person can read the branch as a story.
 - Write outputs to `WORKBENCH_RUN_OUTPUT`: a sandboxed run cannot write its worktree. See `checkpoints-and-lineage`.
-- Environments are made at the project's root, in `.venv`, and shared. A task's worktree has no `.venv` of its own, so read `what: "environment"` for the interpreter's absolute path and start the command with it.
+- What git ignores is not in your worktree: data, weights, the project's `.venv`. Freezing and running from here use the project's, by the same paths, so `.venv/bin/python probe.py` works as an experiment's command. A shell command of yours does not find them: read `what: "environment"` for the interpreter's absolute path, and read data where the project has it.
+- End your turn when you wait for long runs. You are told when they end and go on then, and the chat that started you hears of you once you are done.
 
 ## Merging
 You do not merge. At the end, say what is on the branch, what reaches the project if it is merged, and that results stay either way since records are shared. See `handing-back`.

@@ -60,6 +60,9 @@ Question ← Hypothesis ← Experiment (draft) ← ExperimentVersion ← Run →
 - A hypothesis has a `verdict`: `undecided`, `supported`, `refuted` or `inconclusive`. A run's `status` says whether it
   executed. Neither one changes the other.
 - A finding's `kind` is `observation`, `ai_suggestion` or `conclusion`. It may name the runs it came from.
+- What a question, a hypothesis or a finding said before a change stays with it in `earlier` (`revision`, `until`, the words
+  or the verdict, and `by`), the first and the last 49. Only the runtime writes it. `titleBy` says who worded a question or
+  a hypothesis, `person` or `assistant`.
 - A model has a `source` (a name or a local path) and a `weightsRevision`. Only a full commit (40 hex digits) or hash
   (64) pins it. One with no revision, or a name that can move such as `main`, `latest` or a short commit, is
   `floating`, and a run on it says so. A version's models also say their `revisionKind` (`commit`, `hash`, `name`,
@@ -84,7 +87,15 @@ A version is everything that decides what a run computes:
   reads them where they are. A submodule that was never fetched is recorded as such (`fetched: false`) and is an empty
   folder in a run. The project's own other worktrees that lie in its folder are no part of a version;
 - outside git, the declared code inputs the same way;
-- the declared inputs as written, and the size and SHA-256 of every file in them (`code`, `data`, `scorer`, `environment`). Data and scorers are not copied.
+- the declared inputs as written, and the size and SHA-256 of every file in them (`code`, `data`, `scorer`,
+  `environment`). Data and scorers are not copied;
+- the finished runs it reads (`runs`, by id): the size and hash of each run's `run.json`, `samples.jsonl` (which has to
+  be as it was sealed), `metrics.jsonl`, `report.jsonl` and the files it wrote, at most 500, listed with the role
+  `run`. A run of the version has copies of them at the paths they have in the project,
+  `.workbench/research/runs/<id>/`, and the ids in `WORKBENCH_INPUT_RUNS`. A host has no such runs, so the version runs
+  on this computer only. Freezing brings files of up to 16 MiB that such a run left on its host. Those that are still
+  not here are named in the version's `runFilesAbsent`, and each run of it has a warning. An experiment whose runs
+  another one reads is not deleted (409).
 
 What programs leave in a folder they only read (`__pycache__`, `.DS_Store`, a package's `.egg-info`, the `.git` of a
 clone …) counts neither as part of a declared folder nor of a model's weights. A repository inside the project may come
@@ -95,6 +106,9 @@ free to change: nothing is locked by having been frozen, and the next run freeze
 their results do not change.
 
 A version whose input is missing cannot be created, and says which input.
+
+An experiment's `kind` says what a run has to leave to count as `completed`: scored samples (`evaluation`, the default),
+training metrics or samples (`training`), or any file it wrote (`analysis`), such as a figure from several runs.
 
 ## Comparing
 
@@ -131,29 +145,34 @@ remain readable; recomputing their original request checks the source seals agai
 records hold. No model takes part and nothing leaves the computer. It reads numbers and not what is said about them, so a
 figure that is found may still be said of the wrong thing.
 
-- A figure is a number with decimals, a percentage, a difference in points, a count of samples ("120 samples", "n = 120") or
-  a share of them ("93 of 120"), whatever Markdown, HTML or LaTeX is around it. Where two numbers share a unit
-  ("64.7–77.3%"), it counts for both. Other whole numbers are left out, and so are code between fences, names with digits
-  in them, identifiers, dates, versions, section numbers, bounds (`p < 0.05`), confidence levels, and amounts of time, size
-  or money. At most 300 are looked for; `more` counts the rest.
+- A figure is a number with decimals, a percentage, a difference in points, a count of samples ("120 samples", "n =
+  120") or a share of them ("93 of 120"), whatever Markdown, HTML or LaTeX is around it. Where two numbers share a unit
+  ("64.7–77.3%"), it counts for both, and a power of ten belongs to the number before it ("1.2 × 10⁻³"). Other whole
+  numbers are left out, and so are code between fences, names with digits in them, identifiers, dates, versions,
+  section numbers, bounds (`p < 0.05`), confidence levels, and amounts of time, size or money. `passed` has the
+  decimals and percentages left out for one of these, 40 at most, as one may be a result after all, with the settings
+  and ratios that are not in the records. At most 300 are looked for; `more` counts the rest.
 - It is found when a number of the records, rounded as the figure is, equals it. Signs are not compared, as words often
   carry them. A share of one also matches its percentage, and a count of so many out of so many its share. A count is
   never a difference in points.
-- The runs a text names, by their own id or by their version's or experiment's, are what it is about. The 12 newest are read
-  whole: means, counts and errors, the planned estimate, training metrics (first, last, lowest, highest), 20 of the files
-  each wrote (small JSON first, no pictures) and the JSON analyses kept with them, their settings and their log. 60 more are
-  read by their means, counts and metrics. So are the averages over an experiment's completed runs with their standard
-  deviation, and the differences between runs and between averages (past 6, each with the oldest alone). For what is still
-  not found, up to 12 comparisons of their samples are made, those with the oldest run first, and 40 other runs are looked at
-  by their means, counts and metrics. A text that names no run is taken to be about the 6 newest.
+- The runs a text names, by their own id or by their version's or experiment's, are what it is about. The 12 newest are
+  read whole: means, counts and errors, the planned estimate, training metrics (first, last, lowest, highest), 20 of
+  the files each wrote (small JSON first, no pictures; 5,000 numbers of each, those of long lists last) and the JSON
+  analyses kept with them, their settings and their log. 60 more are read by their means, counts and metrics. So are
+  the averages over an experiment's completed runs with their standard deviation, and the differences between runs and
+  between averages (past 6, each with the oldest alone). For what is still not found, up to 12 comparisons of their
+  samples are made, those with the oldest run first, and 40 other runs are looked at by their means, counts and
+  metrics. A text that names no run is taken to be about the 6 newest, and with them all completed runs of their
+  experiments while these are 36 at most, as an average over seeds is of them all.
 - Each of `figures` has `text`, `context`, `found` and `as`: `is` (`mean`, `average`, `estimate`, `paired`, `count`,
   `difference`, `change`, `ratio`, `metric`, `output`, `setting`, `log`), `name`, `part`, `run`, `other` (the run it is
   compared with), `model` and `value`. `found` is `here`, `elsewhere` for a run the text does not name, `aside` or `nowhere`.
   `aside` is a result found only where one that was made up could be found as well: among the settings, printed in a log, or
   in a file with so many numbers that more than a fifth of the figures around it are there too. One that is nowhere may have
   `nearest`, the result that comes closest. A setting, a ratio and a bare fraction are listed only when they are found.
-- `unread` counts what was not read, where a figure may still be: `runs` the text names (of which only the sums were read, or
-  nothing), `files` of theirs, `comparisons` of them, and `others`, the runs it does not name.
+- `unread` counts what was not read, where a figure may still be: `runs` of which only the sums were read, or nothing (those
+  the text names, or any when it names none), `files` of theirs, also those read in part, `comparisons` of them, and
+  `others`, the runs it does not name.
 - `problems` lists the named runs that cannot stand for their results: `unknown`, `unreadable`, `going`, `not_completed`,
   `samples_changed` or `inputs_changed`. `experiments` gives each run's experiment and its title.
 - The assistant (`research_read` with `what: "claims"`) is sent the figures that are not `here` first, and the others with
@@ -176,10 +195,18 @@ starting → running ⇄ paused
   keeps only by its hash has to be as it was, or nothing starts and a 409 names it: declared files that are neither in
   its commit nor saved with it, uncommitted files too large to save, another repository inside the project (its commit,
   and the files in it that git knows of or the version named; what was added to it since is no difference), and local
-  weights that the version does not have itself. The run then gets its own snapshot
+  weights that the version does not have itself. One that is gone is named with "(not there)". The run then gets its own snapshot
   (see "Run evidence"), and the command runs there, not in the project folder. A file of the snapshot that differs from
   the version refuses the run (`failed`, `refused: true`). When the run ends, the snapshot is checked again, and a file
   replaced during the run is recorded on it as `inputsChanged`.
+- A chat's own copy of the project has only what git has: not the data, weights and environments that git ignores. Those are
+  read in the project itself, when a version is frozen or started from the copy, and so are its submodules, which git does
+  not fetch for a copy, and declared data that was never committed. A folder of these that the copy has of its own is taken
+  as it is: what the chat left out of there is not looked for in the project. In a project that is a folder of a larger
+  repository the chat works in that folder of its copy.
+- A version's commit is named in the repository (`refs/workbench/versions/<version>`), so that git keeps it when no branch
+  has it any more, as after an amended commit or a discarded task. The name is not pushed by an ordinary `git push`, and
+  it stays when the experiment goes to the trash; `git update-ref -d` takes it away.
 - A start goes on when whoever asked for it has gone: a chat that was stopped, or a closed window. A stop asked for while
   a run is `starting` ends it as `stopped`, before its process exists where that is still possible.
 - The process is identified by its process id, its start time and a token in its environment. After the runtime
@@ -206,11 +233,23 @@ starting → running ⇄ paused
   run, the list of runs, a run's samples or its summary checks the seal again: `sealIntact: false` means the samples
   changed after the run ended, and they no longer stand for its results. The summary still gives the figures the
   changed file adds up to, beside the flag; a paired comparison refuses such a run.
-- `GET .../runs/{id}/output` lists the files the program wrote to `WORKBENCH_RUN_OUTPUT` (its `written/` folder), and with
-  `path` answers one file's text up to 256 KiB (`binary: true` and no text for a file with NUL bytes). A path that leads
-  out of the folder, or through a link, is refused with 403. Nothing in the folder is run.
-- A run's end that cannot be saved, as on a full disk, is tried again until it can. Removing a project ends its runs.
+- `GET .../runs/{id}/output` lists the files the program wrote to `WORKBENCH_RUN_OUTPUT` (its `written/` folder), and
+  with `path` answers one file's text up to 256 KiB (`binary: true` and no text for a file with NUL bytes). A path that
+  leads out of the folder, or through a link, is refused with 403. Nothing in the folder is run. With `as=document` the
+  answer is the whole file, base64, up to 32 MiB, with its `mime`; `GET .../data/preview?run=` pages through the rows
+  of a table the run wrote. The files that were there when the run ended are named in its evidence (`outputs.written`,
+  500 at most with their sizes, those above 1 MiB before the others). One that is not on this computer is listed with
+  `here: false`: it stayed on the run's host, from where it is brought when its text is asked for (up to 16 MiB), or it
+  did not come along with a project's records.
+- A run's records and files are read through no link, during the run and after it: its program may write in the run's
+  folder, and could otherwise have the app read out what its sandbox hides from it. A link in place of a record is taken
+  away when the run ends, with a warning on the run; one in place of `written/` stays and is not followed.
+- A run's end that cannot be saved, as on a full disk, is tried again until it can. Removing a project ends its runs,
+  those on hosts too.
 - A running run holds its worktree: discarding it, or the chat that owns it, gets 409.
+- Merging or keeping a chat's branch moves into the project the files that git ignores and a version was frozen on,
+  when the project has none by that name (`broughtData` in the answer). When it has another there, the merge gets 409
+  and names it.
 - Process identity is implemented for macOS, Linux and Windows. On Windows the command is given to `cmd` as written,
   the run has no sandbox, and pausing answers 409.
 
@@ -230,8 +269,9 @@ used again. The answer is the batch: `jobs` (`versionId`, `label`, `status`, `ru
 .../research/queue/{batch}/{action}` pauses, continues, stops or forgets one. A stopped batch (`stopped: true`) goes on
 until what it had running has ended, and can be forgotten before that, as when its host is gone.
 
-- Batches for the same machine take turns, in the order they were queued; a paused one lets the next go, and has its turn
-  again once the other's running jobs are done. On this computer, a run started by hand takes the place of a job.
+- Batches for the same machine take turns, in the order they were queued; a paused one lets the next go, and has its
+  turn again once the other's running jobs are done. On this computer, a run started by hand takes the place of a job.
+  It does from when its data is looked through.
 - A job is `completed` when its run is, sealed and with unchanged inputs. Any other end lets go of the jobs still waiting
   (`skipped`), unless `keepGoing`. With `retry`, a run that failed before it wrote a sample is started once more.
 - On this computer the runtime stops a run past its limit, without counting time it was paused or the computer slept; a
@@ -243,19 +283,30 @@ until what it had running has ended, and can be forgotten before that, as when i
 
 ### Notices and reports
 
-`GET /notices?after=` answers with what ended or needs the person, oldest first, the last 200 kept across restarts: `kind`
-(`run_ended`, `queue_ended`, `turn_ended`, `turn_waiting`), `status`, `title`, and the project, run, experiment, batch or chat
-it is about. `/events` sends each as a `notice` event. A run the person or the assistant stopped gives none, and a batch's
-runs are told together. `GET /progress` answers with everything that is going on, in every project: `runs` with their newest
-reading, `queue`, and `turns` with what each waits for (`waitingFor`: the action, and in `turnId` the turn that asks, which
-may be a sub-agent's). A sub-agent's end is no news, but one that waits for the person gives a `turn_waiting`.
+`GET /notices?after=` answers with what ended or needs the person, oldest first, the last 200 kept across restarts:
+`kind` (`run_ended`, `queue_ended`, `turn_ended`, `turn_waiting`), `status`, `title`, and the project, run, experiment,
+batch or chat it is about. `/events` sends each as a `notice` event. A run the person or the assistant stopped gives
+none, but one that its host stopped at its time limit does (`timed_out`), and so does one that the end of the app cut
+short, when the app starts again. A batch's runs are told together, and those that compile a paper not at all. A
+`turn_ended` with `goesOn` is of a chat that is not done: it goes on when the `runs` and `batches` it started have
+ended. `GET /progress` answers with everything that is going on, in every project: `runs` with their newest reading,
+`queue`, and `turns` with what each waits for (`waitingFor`: the action, and in `turnId` the turn that asks, which may
+be a sub-agent's). A sub-agent's end is no news, but one that waits for the person gives a `turn_waiting`.
 
 A chat hears how the runs and batches it started ended, as it hears from its tasks: the report starts a turn
 (`fromRuns`) once the chat is free, unless the assistant was already told, by waiting for the run, reading it once it
-had ended, or stopping it. While others of its runs are going, a run that completed waits to be told with the last of
-them; a failure is told at once. A chat whose last turn the person stopped hears with their next message instead. A
-task whose copy of the project was merged, kept or discarded does not go on: the chat that started it hears of its runs
-and batches. After 12 such turns in a row the chat waits for the person. In a chat with `reportsWait` (`PATCH
+had ended, or stopping it. What a sub-agent was told does not count. While others of its runs are going, a run that
+completed waits to be told with the last of them; a failure is told at once. A run on a host that does not answer is
+not waited for once it was asked to stop or is 10 minutes past its limit, nor is a queue that stands still for it, nor
+a paused run. While a check of the chat's last turn is going, as by the project's verify command or a stop hook, a
+report waits, so that it starts no turn beside the one that mends what the check found. A chat whose last turn the
+person stopped hears with their next message instead. A task whose copy of the project was merged, kept or discarded
+does not go on: the chat that started it hears of its runs and batches. Until its runs have ended a task is not done,
+and it is reported once it is: before that `research_task_read` gives `waiting_for_runs` with what it `waitsFor`, and
+`GET /threads/{id}/worktree` has it as `goesOn`. `GET .../research/tasks` lists the project's open tasks without asking
+git: `task`, the last turn's `status`, `cutShort` when its answer was cut off, `checking` while what it did is checked
+(`research_task_read` gives that as its status), `goesOn`, and in `waitingFor` how many steps wait for the person, a
+sub-agent's too. After 12 such turns in a row the chat waits for the person. In a chat with `reportsWait` (`PATCH
 /threads/{id}`), as one that a study conducts, reports start no turn and come with its next message.
 
 ## Run evidence
@@ -380,11 +431,11 @@ observed it, and Eisoptric Workbench here only received what the host recorded.
 
 `DELETE .../research/experiments/:id?expectedRevision=N` moves the experiment, its versions, their runs (each run's
 folder) and their labels to `.workbench/research/trash/<time>-<id>/`, with a `deleted.json` saying what moved, when, by
-whom and how to put it back. Nothing is erased. It is refused while a run of it is going, at a revision other than the
-one given, and while another record (a finding, a counterexample, a saved set, an inspection session, an analysis
-output, a question, hypothesis or model) names the experiment, a version or a run: the answer names those records. Only
-experiments can be deleted. The assistant can delete an imported experiment through `research_write` with
-`delete: true`; one frozen or run in the project is the person's to delete.
+whom and how to put it back. Nothing is erased. It is refused while a run of it is going or waits in the queue, at a
+revision other than the one given, and while another record (a finding, a counterexample, a saved set, an inspection
+session, an analysis output, a question, hypothesis or model) names the experiment, a version or a run: the answer
+names those records. Only experiments can be deleted. The assistant can delete an imported experiment through
+`research_write` with `delete: true`; one frozen or run in the project is the person's to delete.
 
 ## Importing completed results
 
@@ -431,13 +482,29 @@ environment, and `WORKBENCH_WORKER_DOWNLOAD` names a mirror, checked the same wa
 beside its place and moved there whole, with mode 700 in the user's home and no administrator rights, then hashed on
 the host; a different hash removes it and fails. A build with no hash for the host's target refuses to install.
 
-`POST .../remote/runs` takes an executable `versionId`, `clientId`, `timeoutSeconds` (1..604800, default 3600), and optional
-`resumeFrom`. The launch intent is stored before SSH. A detached Rust worker, started directly in its own process
-group with its streams closed (not through nohup, so a host without it works the same), owns the command, output
-streams, cancellation and wall-clock limit. Closing the desktop/runtime only detaches.
-Restarting reconnects active remote runs this runtime started, instead of interrupting them; it records those launches in its own data folder (`remote-launches.json`), never in the project. A run whose remote record came with the project is marked `interrupted` with `remoteError`, and its host is not contacted. Only the first exchange carries the start; a worker without the job answers 410 and the run becomes `interrupted`, never resubmitted. Worker errors keep their status, and 400, 403, 404, 410, 413 and 422 end the run with that message rather than being retried. Retrying a client ID cannot submit another job.
-An explicit stop persists a cancellation request even while disconnected; only the worker's acknowledgement ends it.
-A stale heartbeat is unresponsive, not proof the computation stopped. A dead remote machine/worker is not resubmitted.
+`POST .../remote/runs` takes an executable `versionId`, `clientId`, `timeoutSeconds` (1..604800, default 3600), and
+optional `resumeFrom`. The launch intent is stored before SSH. A detached Rust worker, started directly in its own
+process group with its streams closed (not through nohup, so a host without it works the same), owns the command,
+output streams, cancellation and wall-clock limit. Closing the desktop/runtime only detaches. When a job has ended, the
+files of up to 1 MiB in its `written/` folder are brought here with its records, 64 MiB of them at most and for two
+minutes at most; the others stay on the host, and one of up to 16 MiB is brought when it is asked for. It is refused
+when its size is not what the run's evidence says. Restarting reconnects active remote runs this runtime started,
+instead of interrupting them; it records those launches in its own data folder (`remote-launches.json`), never in the
+project, and keeps the newest 2,000 of them after their runs have ended. Only that record says whether a host is
+contacted for a run, where and by which program, also for a file of a run that has ended. A run whose remote record
+came with the project is marked `interrupted` with `remoteError`, and its host is not contacted. Only the first
+exchange carries the start; a worker without the job answers 410 and the run becomes `interrupted`, never resubmitted.
+Worker errors keep their status, and 400, 403, 404, 410, 413 and 422 end the run with that message rather than being
+retried. An error on this computer is none of them: while the project's folder is away, as with its disk, or the app
+may not use it, the run is waited for. Removing a project asks the hosts to stop its runs, again and again until each
+has answered, also after a restart. Retrying a client ID cannot submit another job. A run that is going while the app
+is updated goes on, but the worker it was launched with refuses the new app. The run then says so in `remoteError`, and
+comes in once the matching worker is there: saving a target, pairing and installing also name the worker for the
+project's runs that are going on the same host in the same folder. An explicit stop persists a cancellation request
+even while disconnected; only the worker's acknowledgement ends it, except for a run that the host's worker refused to
+start, which ends at once. Asked to stop once more while its host does not answer, a run ends here as `interrupted`
+with `remoteConnection: "ended"`, and the host is asked in the background until a day after the run's limit. A stale
+heartbeat is unresponsive, not proof the computation stopped. A dead remote machine/worker is not resubmitted.
 
 Code and data are not uploaded. The worker rebuilds the version from the host's working tree and git and checks every
 file against the version's hashes before the command runs (see the run's evidence above); it records the working
@@ -447,11 +514,14 @@ as `WORKBENCH_RESUME_FROM`, and only that: the resumed run's folder is not on th
 state. A resumed attempt is a new run. The wall-clock limit stops the process group; it is not a guarantee about a provider's GPU bill.
 
 The first exchange starts the job; while it runs, one SSH connection stays open and the worker streams a message
-whenever an output grew or the state changed, else one every 5 seconds, each carrying up to 1 MiB per stream past what
-is already here; 20 seconds without a message, or the connection ending, counts as disconnected, and a second later
-one bounded exchange catches up from the bytes already here and the connection is opened again. A stop requested
+whenever an output grew or the state changed, else one every 5 seconds, each carrying up to 1 MiB past what
+is already here, of all the outputs together; 20 seconds without a message, or the connection ending, counts as
+disconnected, and a second later (up to 15 when that has failed many times) one bounded exchange catches up from the bytes
+already here and the connection is opened again. A stop requested
 meanwhile goes down the open connection. Logs, metrics and resource readings may grow to 1 GiB each; samples, the
-report, the snapshot and the artifact list to 64 MiB. Completion waits for every chunk and verifies the remote hashes.
+report, the snapshot and the artifact list to 64 MiB. Completion waits for every chunk and verifies the remote hashes. A
+program may write a record anew instead of adding to it: records whose hashes differ at the end are fetched once more from
+their beginning, and if they differ again the run fails.
 Once its outputs are here, a remote run is checked as a local one is: `samplesPerModel`, the warnings, and `analysisCheck`,
 which recomputes a planned estimate from the sealed samples (`recomputed`, as the program's own figure stays on the host).
 A transfer failure keeps the run pending/disconnected, with a warning that computation may continue. Large weights remain external artifacts. Neither source nor outputs may
@@ -763,15 +833,16 @@ check as any other file. A `.ipynb` opens up to 8 MB rather than 2 MB. Running i
 records no run, is no research record and changes no version. To have results to compare, freeze an experiment.
 
 `POST .../research/notebook/start` with `{"path"}` starts a kernel for that notebook, or answers with the one it has.
-`POST .../notebook/run` with `{"path", "cells": [{"cell", "code"}]}` queues cells in order, starting a kernel when there
-is none that can take them, so installing a missing package and running again is enough. `cell` is the client's name for
-it and comes back in the events. `POST .../notebook/interrupt` and `.../notebook/restart` act on the kernel and answer
-409 when it has none. `POST .../notebook/stop` ends it and answers `{"stopped"}`; with `"closed": true` it says that the
-person closed the notebook, and what follows is below. `GET .../notebook?path=` is its state:
-`kernel` (an id, or null), `state` (`none`, `starting`, `idle`, `busy`, `restarting`, `stopping`, `stopped`, `dead`,
-`missing`, `failed`), `python`, `message`, `missing` (the packages), `running`, `runningFrom` (the number of the event the
-running cell began with, to follow it from there), `queued` and `seq`, the number the next event will have. The change
-stream names `kernels` when a kernel starts.
+`POST .../notebook/run` with `{"path", "cells": [{"cell", "code"}]}` queues cells in order, starting a kernel when
+there is none that can take them, so installing a missing package and running again is enough. `cell` is the client's
+name for it and comes back in the events. `POST .../notebook/interrupt` and `.../notebook/restart` act on the kernel
+and answer 409 when it has none. `POST .../notebook/stop` ends it and answers `{"stopped"}`; with `"closed": true` it
+says that the person closed the notebook, and what follows is below. `GET .../notebook?path=` is its state: `kernel`
+(an id, or null), `state` (`none`, `starting`, `idle`, `busy`, `restarting`, `stopping`, `stopped`, `dead`, `missing`,
+`failed`), `python`, `message`, `missing` (the packages), `running`, `runningFrom` (the number of the event the running
+cell began with, to follow it from there), `queued` and `seq`, the number the next event will have. The answer also has
+`ran`: for each cell that ran in this kernel, by its name, the event its last run began with (`from`) and whether the
+assistant asked for it (`by`). The change stream names `kernels` when a kernel starts.
 
 `GET .../notebook/events?path=&kernel=&after=` is a server-sent stream of `notebook` events, from `after` or else from now,
 that ends with the kernel. It answers 404 when that kernel is gone. Each event has `type` and `seq`: `state` (the fields
@@ -787,22 +858,24 @@ Either way, one `display_data` output with `metadata.workbench.truncated` says s
 The cell itself goes on. The interface shows output only as text and PNG images: HTML, SVG and the like appear in their
 text form, and output is never read as instructions.
 
-The assistant runs cells with `research_notebook`, in the notebook of the folder its chat works in. A cell goes by its id,
-or by `cell-1` and on where it has none; without `code` it runs what the file has for it, and without `cells` every code
-cell runs in order. The answer waits for the cells, up to `seconds` (120, at most 600), and has each one's `status`,
-`count` and `output` as text (6,000 characters in all, what failed first, a long output cut in its middle), `ended`, and
-the newest PNG as `image` for a model that takes pictures. A notebook that says it is written in another language than
-Python is not run (409), and keeps its outputs. The runtime saves the outputs in the file as Jupyter does, once the
-cells have ended, for each cell whose source there is the code that ran; the rest of the file keeps its bytes, and a
-locked file is left alone. They go into the notebook that ran, whatever its chat works on by then, and under its new name
-if it was renamed. That is a change of the turn's like any other, listed and reverted with the rest. `note` says what
-became of them.
+The assistant runs cells with `research_notebook`, in the notebook of the folder its chat works in. A cell goes by its
+id, or by `cell-1` and on where it has none; without `code` it runs what the file has for it, and without `cells` every
+code cell runs in order. The answer waits for the cells, up to `seconds` (120, at most 600), and has each one's
+`status`, `count` and `output` as text (6,000 characters in all, what failed first, a long output cut in its middle),
+`ended`, and the newest PNG as `image` for a model that takes pictures. A notebook that says it is written in another
+language than Python is not run (409), and keeps its outputs. The runtime saves the outputs in the file as Jupyter
+does, once the cells have ended, for each cell whose source there is the code that ran; the rest of the file keeps its
+bytes, and a locked file is left alone. They go into the notebook that ran, whatever its chat works on by then, and
+under its new name if it was renamed. That is a change of the turn's like any other, listed and reverted with the rest,
+unless somebody else changed the file since the turn did: then it stays marked as `modifiedSince`, as reverting the
+turn would lose what they wrote, and the interface asks before it does. `note` says what became of them.
 
 A client that has the notebook open shows them beside what is being edited and does not save them itself. When the person
 saves over a newer file, or comes back to a notebook that changed while its tab was left, the interface puts both sides'
 changes together cell by cell: a new source goes before outputs, of two outputs the newer stay, and a cell that one side
 deleted stays deleted when the other only ran it. It asks when both gave one cell a new source, when the file has a new
-source for a cell the person deleted, and when cells came or went that have no ids to know them by. The outputs of the
+source for a cell the person deleted, and, where cells have no ids to know them by, when some came or went or the file
+changed one that the person had moved. A cell never shows the output of one run after another's. The outputs of the
 person's own runs stay with the client that asked for them.
 
 `research_read` with `what: "notebook"` answers with the kernel's state and what each cell last gave. When the code that
@@ -938,6 +1011,10 @@ After freezing, changes to the specification require a new reason string inside 
 POST findings with analysisReview true, reviewer, text, one runIds entry and expectedSeal to append a review. Local sealed scores are hashed again before acceptance. Approvals concern numeric results only. Hypothesis judgments are independent. Agent judgments are attributed as suggestions.
 
 POST bundles/rebuild under the project research route with versionId previews archived source paths, hashes, missing dependencies, command and token. Repeat with confirm equal to the token after review. It verifies saved objects and creates a separate directory and network-disabled local version. No process starts. The automatic path requires self-contained relative files, without a git checkout, external environment variables or model bindings. No permissions come from the archive.
+
+A bundle carries what its runs wrote under `runs/<run id>/written/`: regular files of up to 1 MiB each and 24 MiB in all, after the records, which they never keep out. Only names that every system can have are taken. Files left out are counted for each run as an external entry of kind `run_outputs`, and the imported run's list still names them, with `here` false. A version of the app from before this refuses such a bundle, as it does not know the folder.
+
+POST projects/example with a language (`en` or `zh-Hant`) opens the example study as a project of its own, `example-study` in the data folder, or opens it again. Its records come from a bundle made by `scripts/example-study.mjs` from real runs, so its versions and runs are archives like any imported ones.
 
 Bundle exports default to external dependency references. An explicit includeLocks boolean opts into the root manifest allowlist described in [Studio](studio.md). Rebuild preview verifies hashes again. Starting an imported command always requires a separate local decision.
 

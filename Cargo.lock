@@ -5878,7 +5878,6 @@ dependencies = [
  "serde_json",
  "subtle",
  "tokio",
- "tokio-stream",
  "url",
  "workbench-appcontainer",
  "workbench-core",

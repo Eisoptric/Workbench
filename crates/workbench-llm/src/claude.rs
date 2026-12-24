@@ -3,10 +3,12 @@ use serde_json::{Map, Value, json};
 
 use crate::http::{Http, LlmError};
 use crate::shared::{
-    OptionalField, choice, count, endpoint, flat_input_schema, flatten_tool_turns, system_text,
-    trimmed, with_optional_fields, without_inline_images,
+    OptionalField, choice, count, cut_short, endpoint, flat_input_schema, flatten_tool_turns,
+    system_text, trimmed, with_optional_fields, without_inline_images,
 };
-use crate::{ChatMessage, ChatRequest, Completion, ImagePart, Replay, Role, TokenUsage, ToolCall};
+use crate::{
+    ChatMessage, ChatRequest, Completion, CutShort, ImagePart, Replay, Role, TokenUsage, ToolCall,
+};
 
 const DEFAULT_BASE_URL: &str = "https://api.anthropic.com";
 const API_VERSION: &str = "2023-06-01";
@@ -272,7 +274,15 @@ pub async fn complete(http: &Http, request: &ChatRequest) -> Result<Completion, 
         provider: "claude".to_owned(),
         data: Value::Array(blocks.iter().map(to_param).collect()),
     });
-    Ok(choice(
+    let ended = match response["stop_reason"].as_str() {
+        Some("max_tokens" | "model_context_window_exceeded") => Some(CutShort::Length),
+        Some("refusal") => {
+            let said = response["stop_details"]["explanation"].as_str();
+            Some(CutShort::Declined(said.map(str::to_owned)))
+        }
+        _ => None,
+    };
+    let reply = choice(
         &text,
         calls,
         &thinking,
@@ -288,5 +298,6 @@ pub async fn complete(http: &Http, request: &ChatRequest) -> Result<Completion, 
             cache_write: written,
         },
         replay,
-    ))
+    );
+    Ok(cut_short(reply, ended))
 }

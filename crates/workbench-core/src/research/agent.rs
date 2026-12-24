@@ -163,10 +163,11 @@ impl Kernel {
         let project = self.thread_project(run).ok_or(
             "This chat is not in a project. Research records belong to a project: open the chat from one.",
         )?;
+        // Each tool's work is on the heap: together on the stack they take the room of the largest at every call.
         let answer = match tool {
-            "research_read" => self.research_read(&project, arguments, run).await,
-            "research_papers" => self.research_papers(arguments).await,
-            "research_wait" => self.research_wait(&project, arguments, run).await,
+            "research_read" => Box::pin(self.research_read(&project, arguments, run)).await,
+            "research_papers" => Box::pin(self.research_papers(arguments)).await,
+            "research_wait" => Box::pin(self.research_wait(&project, arguments, run)).await,
             "research_write" if arguments["collection"] == "hypotheses" => {
                 self.research_check_run(run, "before research_write").await;
                 let saved = self.research_write(&project, arguments).await?;
@@ -174,48 +175,43 @@ impl Kernel {
                 Ok(saved)
             }
             "research_write" => self.research_write(&project, arguments).await,
-            "research_run" => self.research_run_action(&project, arguments, run).await,
+            "research_run" => Box::pin(self.research_run_action(&project, arguments, run)).await,
             "research_environment_action" => {
-                self.research_environment_action(&project, arguments).await
+                Box::pin(self.research_environment_action(&project, arguments)).await
             }
-            "research_inspect" => self.research_inspect(&project, arguments).await,
-            "research_evidence" => self.research_evidence(&project, arguments).await,
-            "research_remote" => self.research_remote_action(&project, arguments, run).await,
-            "research_compute" => self
-                .research_compute(&project, arguments)
+            "research_inspect" => Box::pin(self.research_inspect(&project, arguments)).await,
+            "research_evidence" => Box::pin(self.research_evidence(&project, arguments)).await,
+            "research_remote" => {
+                Box::pin(self.research_remote_action(&project, arguments, run)).await
+            }
+            "research_compute" => Box::pin(self.research_compute(&project, arguments))
                 .await
                 .map_err(said),
             "research_notebook" => {
-                self.research_notebook_action(&project, arguments, run, action)
-                    .await
+                Box::pin(self.research_notebook_action(&project, arguments, run, action)).await
             }
-            "research_task_start" => self.research_task_start(&project, arguments, run).await,
-            "research_task_read" => self.research_task_read(&project, arguments, run).await,
-            "research_task_delete" => self.research_task_delete(&project, arguments, run).await,
+            "research_task_start" => {
+                Box::pin(self.research_task_start(&project, arguments, run)).await
+            }
+            "research_task_read" => {
+                Box::pin(self.research_task_read(&project, arguments, run)).await
+            }
+            "research_task_delete" => {
+                Box::pin(self.research_task_delete(&project, arguments, run)).await
+            }
             _ => Err(format!("Unknown research tool: {tool}")),
         }?;
         self.note_runs_seen(tool, arguments, &answer, run).await;
         Ok(fitted(answer))
     }
 
-    /// Follows what a call means for the chat's reports: a run it started is watched, and one whose end it was told, or that
-    /// it stopped itself, no longer is.
+    /// Follows what a call means for the chat's reports: a run or a batch whose end it was told, or that it stopped itself, is
+    /// none any longer. What a sub-agent was told the chat does not know: it only gets the sub-agent's answer.
     async fn note_runs_seen(&self, tool: &str, arguments: &Value, answer: &Value, turn: &Value) {
-        let Some(chat) = chat_of(turn) else { return };
-        let started = matches!(
-            (tool, text(arguments, "action")),
-            ("research_run", "start" | "resume") | ("research_remote", "start")
-        );
-        if started {
-            // A local start answers with the run in `run`, a remote one with the run itself.
-            let run = answer
-                .get("run")
-                .filter(|run| run.is_object())
-                .unwrap_or(answer);
-            let project = self.thread_project(turn).unwrap_or_default();
-            if run_is_active(text(run, "status")) {
-                self.watch_run(chat, &project, text(run, "id")).await;
-            }
+        let Some(chat) = chat_of(turn).filter(|_| text(turn, "parentRunId").is_empty()) else {
+            return;
+        };
+        if !matches!(tool, "research_run" | "research_wait" | "research_read") {
             return;
         }
         // A queue it was shown the end of, by waiting for it or by looking at the queue.
@@ -229,7 +225,7 @@ impl Kernel {
             self.batch_known(chat, text(batch, "id")).await;
         }
         let named = text(arguments, "run");
-        if named.is_empty() || !matches!(tool, "research_run" | "research_wait" | "research_read") {
+        if named.is_empty() || arguments["action"] == "resume" {
             return;
         }
         let project = self.thread_project(turn).unwrap_or_default();
@@ -472,6 +468,7 @@ impl Kernel {
                     cursor,
                     limit,
                     split,
+                    Some(text(arguments, "run")).filter(|run| !run.is_empty()),
                 )
                 .await
                 .map_err(said)
@@ -803,7 +800,13 @@ impl Kernel {
                     .unwrap_or(1);
                 let client = format!("assistant-{}-{version}-{attempt}", text(turn, "id"));
                 let (run, new) = self
-                    .start_run_as(project, version, &client, thread, Asked::by_assistant())
+                    .start_run_as(
+                        project,
+                        version,
+                        &client,
+                        thread,
+                        Asked::by_assistant(thread),
+                    )
                     .await
                     .map_err(said)?;
                 Ok(json!({ "run": run, "new": new }))
@@ -836,7 +839,7 @@ impl Kernel {
                         arguments.get("checkpoint").and_then(Value::as_str),
                         arguments.get("step").and_then(Value::as_u64),
                         thread,
-                        Asked::by_assistant(),
+                        Asked::by_assistant(thread),
                     )
                     .await
                     .map_err(said)?;
@@ -883,7 +886,7 @@ impl Kernel {
 
     /// The newest turn of a chat. Turns are kept newest first, and carry no time of their own; a sub-agent's is not the
     /// chat's.
-    pub(super) fn newest_turn(&self, thread: &str) -> Option<Value> {
+    pub(crate) fn newest_turn(&self, thread: &str) -> Option<Value> {
         self.store.read(|state| {
             state
                 .runs
@@ -959,26 +962,89 @@ impl Kernel {
         let id = text(task, "id");
         let run = self.newest_turn(id);
         let waiting: Vec<Value> = run
-            .as_ref()
-            .and_then(|run| run.get("actions"))
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter(|action| text(action, "status") == "waiting_approval")
-            .map(|action| json!({ "tool": text(action, "toolId"), "reason": text(action, "reason") }))
+            .iter()
+            .flat_map(|run| self.waiting_for_the_person(run))
+            .map(|action| json!({ "tool": action["tool"], "reason": action["reason"] }))
             .collect();
         let changes = self.worktree_status(id).await.ok();
+        let rest = changes.as_ref().and_then(|status| status.get("goesOn"));
+        let status = match run
+            .as_ref()
+            .map_or("not started", |run| text(run, "status"))
+        {
+            // What it did is being checked, and it mends what the check finds.
+            "completed" if self.is_looked_at(id) => "checking",
+            // It ended its turn and goes on when they have ended.
+            "completed" if rest.is_some() => "waiting_for_runs",
+            "running" if !waiting.is_empty() => "waiting_approval",
+            status => status,
+        };
         json!({
             "task": id,
             "title": js::prefix(text(task, "title"), 120),
             "mode": task.get("chatMode"),
-            "status": run.as_ref().map_or("not started", |run| text(run, "status")),
+            "status": status,
+            // Its answer was cut off there, so it is not all of it.
+            "cutShort": run.as_ref().and_then(|run| run.get("cutShort")),
+            "waitsFor": rest,
             "answer": run.as_ref().map(|run| js::prefix(text(run, "output"), 8000).to_owned()),
             "error": run.as_ref().and_then(|run| run.get("error")),
             "waitingForThePerson": waiting,
             "branch": changes.as_ref().and_then(|status| status.get("branch")),
             "changedFiles": changes.as_ref().and_then(|status| status.get("changedFiles")),
         })
+    }
+
+    /// Whether a task goes on without the person: its turn does and nothing in it waits for them, what its turn did is being
+    /// checked, or it ended its turn and goes on when the runs it started have ended.
+    async fn task_is_at_work(&self, task: &Value) -> bool {
+        let id = text(task, "id");
+        let Some(turn) = self.newest_turn(id) else {
+            return false;
+        };
+        if crate::records::active(&turn) {
+            return self.waiting_for_the_person(&turn).is_empty();
+        }
+        match self.find_thread(id) {
+            Some(chat) if text(&turn, "status") == "completed" => {
+                self.is_looked_at(id) || self.goes_on(&chat).await.is_some()
+            }
+            _ => false,
+        }
+    }
+
+    /// How a project's tasks stand, without looking at their folders: for a list of them that is looked at often.
+    pub async fn research_tasks(&self, project: &str) -> Result<Value, CoreError> {
+        self.workdir(project)?;
+        let tasks: Vec<Value> = self.store.read(|state| {
+            let of = |thread: &&Value| {
+                text(thread, "projectId") == project && thread["worktree"].is_object()
+            };
+            state.threads.iter().filter(of).cloned().collect()
+        });
+        let mut items = Vec::new();
+        for task in tasks {
+            let turn = self.newest_turn(text(&task, "id"));
+            let waiting = turn
+                .as_ref()
+                .map_or(0, |turn| self.waiting_for_the_person(turn).len());
+            let turn = turn.unwrap_or(Value::Null);
+            let status = text(&turn, "status").to_owned();
+            let mut item = json!({ "task": task["id"], "status": status, "waitingFor": waiting });
+            if turn["cutShort"].is_string() {
+                item["cutShort"] = turn["cutShort"].clone();
+            }
+            if status == "completed" && self.is_looked_at(text(&task, "id")) {
+                item["checking"] = json!(true);
+            }
+            if status == "completed"
+                && let Some(rest) = self.goes_on(&task).await
+            {
+                item["goesOn"] = rest;
+            }
+            items.push(item);
+        }
+        Ok(json!({ "items": items }))
     }
 
     /// Lists tasks, reports on one, or holds the turn until one ends or needs the person.
@@ -1021,9 +1087,7 @@ impl Kernel {
                     && self
                         .find_run(turn_id)
                         .is_some_and(|current| crate::records::active(&current))
-                    && self.newest_turn(wanted).is_some_and(|run| {
-                        crate::records::active(&run) && text(&run, "status") != "waiting_approval"
-                    })
+                    && self.task_is_at_work(&task).await
                 {
                     tokio::time::sleep(WAIT_STEP).await;
                 }
@@ -1173,7 +1237,8 @@ impl Kernel {
                 if let Some(seconds) = arguments.get("timeoutSeconds") {
                     request["timeoutSeconds"] = seconds.clone();
                 }
-                self.remote_start_as(project, &request, chat_of(turn), Asked::by_assistant())
+                let chat = chat_of(turn);
+                self.remote_start_as(project, &request, chat, Asked::by_assistant(chat))
                     .await
             }
             other => return Err(format!("research_remote has no action \"{other}\".")),

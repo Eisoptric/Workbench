@@ -150,7 +150,8 @@ impl Kernel {
     }
 
     /// Paths locked for agents: those the policy names, and the data and scorers of each experiment's newest version. One made
-    /// for a seed of an older version is not the newest: what the experiment measures on now stays locked.
+    /// for a seed of an older version is not the newest: what the experiment measures on now stays locked. Nor is one that came
+    /// from elsewhere, in a bundle, which anybody can write.
     pub(super) async fn locked_paths(&self, records: &Path, policy: &Value) -> Vec<String> {
         let released = crate::records::strings(policy, "released");
         let mut paths = crate::records::strings(policy, "locked");
@@ -158,7 +159,9 @@ impl Kernel {
             return paths;
         };
         let mut newest: BTreeMap<&str, &Value> = BTreeMap::new();
-        let own = |version: &&Value| version[SEED_OF].is_null();
+        let own = |version: &&Value| {
+            version[SEED_OF].is_null() && version["archived"] != true && version["imported"] != true
+        };
         for version in versions.iter().filter(own) {
             let number = |item: &Value| item.get("number").and_then(Value::as_u64).unwrap_or(0);
             let experiment = text(version, "experimentId");

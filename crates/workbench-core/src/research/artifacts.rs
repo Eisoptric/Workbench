@@ -174,7 +174,12 @@ impl Kernel {
                 fields["size"] = request.get("size").cloned().unwrap_or(Value::Null);
                 fields["hashVerified"] = json!(false);
             } else {
-                let (hash, size) = super::freeze::hash_file(&path).await?;
+                let (hash, size) = if let Some(root) = run_root {
+                    let file = workbench_tools::file::open_beneath(root, Path::new(&relative))?;
+                    super::freeze::hash_of(tokio::fs::File::from_std(file)).await?
+                } else {
+                    super::freeze::hash_file(&path).await?
+                };
                 fields["sha256"] = json!(hash);
                 fields["size"] = json!(size);
                 fields["hashVerified"] = json!(true);
@@ -186,12 +191,19 @@ impl Kernel {
             });
         }
         let bytes = if let Some(run) = &remote_run {
-            super::remote::artifact_bytes(run, text(&fields, "relativeSource")).await?
+            self.remote_file(project, run, text(&fields, "relativeSource"))
+                .await?
         } else {
             let mut bytes = Vec::new();
-            tokio::fs::File::open(&path)
-                .await?
-                .take(SNAPSHOT_LIMIT + 1)
+            // What a run's program left is opened once and without following links, which it could change meanwhile.
+            let file = match run_root {
+                Some(root) => tokio::fs::File::from_std(workbench_tools::file::open_beneath(
+                    root,
+                    Path::new(&relative),
+                )?),
+                None => tokio::fs::File::open(&path).await?,
+            };
+            file.take(SNAPSHOT_LIMIT + 1)
                 .read_to_end(&mut bytes)
                 .await?;
             bytes
@@ -294,16 +306,9 @@ impl Kernel {
                 "The run's output directory cannot be a symbolic link.",
             ));
         }
-        let manifest = root.join("artifacts.jsonl");
-        if super::is_link(&manifest).await {
-            return Err(CoreError::new(
-                403,
-                "An artifact manifest cannot be a symbolic link.",
-            ));
-        }
+        let manifest = super::open_record(&root.join("artifacts.jsonl"))?;
         let mut bytes = Vec::new();
-        tokio::fs::File::open(manifest)
-            .await?
+        tokio::fs::File::from_std(manifest)
             .take(1024 * 1024 + 1)
             .read_to_end(&mut bytes)
             .await?;

@@ -1,7 +1,7 @@
 // The figures of a text are looked for in the project's records: what is there, in which run, and what is not.
 // docs/research-contract.md says what counts as a figure.
 import assert from "node:assert/strict";
-import { writeFile } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { after, before, test } from "node:test";
 import { bench, until } from "./files-support.mjs";
@@ -84,6 +84,25 @@ test("a figure of a run the text does not name is said to be that run's", async 
   assert.deepEqual((await check(`${newer.versionId} got 77.5% right.`)).named, [newer.id]);
 });
 
+test("a run that compiled a paper is no result: it is not among the newest runs, and nobody is told of it", { skip: process.platform === "win32" && "a paper is compiled with sh" }, async () => {
+  const { folder, route, runs: [run], check } = await study(28);
+  await mkdir(path.join(folder, "studio"));
+  // As desktop/src/application/paper.ts makes one, with a compiler that only says where the paper's lines are.
+  await writeFile(path.join(folder, "studio/compile-1.sh"), `printf '%s\\n' '{"schemaVersion":1,"sampleId":"paper","scores":{"built":1}}' > "$WORKBENCH_RUN_SAMPLES"\nprintf '[{"line":41,"page":3}]' > "$WORKBENCH_RUN_OUTPUT/positions.json"\n`);
+  const paper = await workbench.api("POST", `${route}/experiments`, { title: "LaTeX · main.tex", command: "sh studio/compile-1.sh main.tex pdflatex", inputs: { code: ["studio/compile-1.sh"] } });
+  const version = await workbench.api("POST", `${route}/experiments/${paper.id}/versions`, {});
+  let build;
+  for (const attempt of [1, 2, 3, 4, 5, 6]) {
+    build = await workbench.api("POST", `${route}/versions/${version.id}/runs`, { clientId: `build-${attempt}` });
+    build = await until("the build", () => workbench.api("GET", `${route}/runs/${build.id}`), (item) => !["starting", "running"].includes(item.status));
+    assert.deepEqual([build.status, build.build], ["completed", "paper"], JSON.stringify(build));
+  }
+  assert.deepEqual((await check("The probe's AUC is 0.9137, on 41 samples.")).said, [["0.9137", "here", "output"], ["41 samples", "nowhere", null]]);
+  assert.deepEqual((await check(`${build.id} says 41 lines.`)).named, [build.id], "one that is named is looked at");
+  const told = (await workbench.api("GET", "/notices")).items.filter((notice) => notice.projectId === build.projectId || [run.id, build.id].includes(notice.runId));
+  assert.deepEqual(told.map((notice) => notice.runId), [run.id]);
+});
+
 test("a run that is not there, or cannot stand for its results, is named with why", async () => {
   const { folder, runs: [run], check } = await study(28);
   const samples = path.join(folder, ".workbench/research/runs", run.id, "samples.jsonl");
@@ -128,7 +147,7 @@ async function seeds(title, rights, on) {
   const batch = await until("the seeds", async () => (await workbench.api("GET", `${route}/queue`)).items.find((item) => item.id === id), (item) => item.standing !== "going", 60);
   assert.deepEqual(batch.jobs.map((job) => job.status), rights.map(() => "completed"), JSON.stringify(batch));
   const runs = batch.jobs.map((job) => ({ id: job.runs.at(-1) }));
-  return { experiment, runs };
+  return { experiment, version, runs };
 }
 
 test("a study of three conditions with five seeds each is read whole, with the averages over the seeds", async () => {
@@ -144,6 +163,22 @@ test("a study of three conditions with five seeds each is read whole, with the a
   assert.deepEqual([spread.as.is, spread.as.part], ["average", "deviation of 5 runs"]);
   assert.equal(answer.figures.find((figure) => figure.text === "25.0 points").as.is, "difference");
   assert.deepEqual(answer.unread, { runs: 3, files: 0, comparisons: 0, others: 0 }, "three were read by their sums alone");
+});
+
+test("an answer that calls its conditions by name is held against whole experiments, and says what it did not look for", async () => {
+  const folder = await workbench.folder();
+  const project = await workbench.api("POST", "/projects", { path: folder, grant: true });
+  const on = { folder, route: `/projects/${project.id}/research` };
+  await seeds("base", [20, 21, 22, 23, 24], on);
+  await seeds("sft", [30, 31, 32, 33, 34], on);
+  const check = (text) => workbench.api("POST", `${on.route}/claims`, { text });
+  const right = await check("Over five seeds the baseline got 55.0% ± 4.0% and SFT 80.0%, 25.0 points more.");
+  assert.deepEqual(right.counts, { here: 4, elsewhere: 0, aside: 0, nowhere: 0 }, JSON.stringify(right.figures));
+  assert.deepEqual(right.unread, { runs: 0, files: 0, comparisons: 0, others: 0 });
+  // The usual words for a difference, and for what was before.
+  const wrong = await check("SFT improves accuracy by 0.31, from 0.55 to 0.80. 微調前 65.2%，誤差 $0.61_{\\pm 0.07}$。p < 0.05 (Python 3.12).");
+  assert.deepEqual(wrong.figures.filter((figure) => figure.found === "nowhere").map((figure) => figure.text), ["0.31", "65.2%", "0.61"]);
+  assert.deepEqual(wrong.passed, ["0.05", "3.12"]);
 });
 
 test("results are found behind many pictures, a made-up one among a layer's weights is not, and what was not read is said", async () => {
@@ -165,4 +200,17 @@ test("results are found behind many pictures, a made-up one among a layer's weig
   const answer = await workbench.api("POST", `${route}/claims`, { text: `${id} has an AUC of 0.8731, and an accuracy of 0.62 or 31%.` });
   assert.deepEqual(answer.figures.map((figure) => [figure.text, figure.found, figure.as?.name]), [["0.8731", "here", "summary.json"], ["0.62", "aside", "probes.json"], ["31%", "aside", "probes.json"]]);
   assert.equal(answer.unread.files, 6, "26 files of text, of which 20 are read");
+});
+
+test("an average over seeds is found though the version was also run by hand, and changed and run again", async () => {
+  const folder = await workbench.folder();
+  const project = await workbench.api("POST", "/projects", { path: folder, grant: true });
+  const on = { folder, route: `/projects/${project.id}/research` };
+  const { experiment, version } = await seeds("base", [20, 21, 22, 23, 24], on);
+  const byHand = await workbench.api("POST", `${on.route}/versions/${version.id}/runs`, { clientId: "by-hand" });
+  await until("it to end", () => workbench.api("GET", `${on.route}/runs/${byHand.id}`), (run) => !["starting", "running"].includes(run.status));
+  const check = async (text) => (await workbench.api("POST", `${on.route}/claims`, { text })).figures.map((figure) => figure.found);
+  assert.deepEqual(await check("Over five seeds it got 55.0%."), ["here"]);
+  assert.deepEqual(await check(`Over five seeds ${version.id} got 55.0%.`), ["here"], "a version stands for its seeds");
+  assert.ok(experiment.id);
 });

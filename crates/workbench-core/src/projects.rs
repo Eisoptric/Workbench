@@ -181,7 +181,7 @@ impl Kernel {
             return Ok(None);
         };
         let root = self.workdir(text(thread, "projectId"))?;
-        Ok(Some(self.worktree_path(thread).unwrap_or(root)))
+        Ok(Some(self.worktree_folder(thread).unwrap_or(root)))
     }
 
     /// Where the default project points when there is none yet: this checkout's working folder in development, the agents' own

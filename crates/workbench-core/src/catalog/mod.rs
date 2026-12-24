@@ -18,6 +18,7 @@ use crate::builtins::{
     COMPUTER_USE_ID, CUSTOMIZATIONS_ID, GENERAL_SKILLS_ID, ORIGIN_ID, RESEARCH_ID, builtin_server,
     with_general_skills,
 };
+use crate::history::REPLY_ROOM;
 use crate::records::{by_id, by_id_mut, remove, strings, text};
 use crate::{CoreError, Kernel, locked, log};
 

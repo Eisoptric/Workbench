@@ -29,7 +29,7 @@ Smoke test: same program, a few samples. Use an argument or environment variable
   variables in `envNames`, and the network unless `sandbox.network` is false. A run that fails with "Operation not
   permitted" or "Read-only file system" tried to write its snapshot or the project: change the program, not the sandbox.
 - A repeated call with the same `attempt` returns the same run and starts nothing. Use `attempt: 2` to run a version again deliberately.
-- Experiment runs do not start on Windows.
+- On Windows a run cannot be paused, and a host for remote runs has to be Linux or macOS.
 
 ## Several runs
 ```

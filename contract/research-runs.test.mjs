@@ -878,6 +878,8 @@ test("what a run wrote to WORKBENCH_RUN_OUTPUT is listed and read within that fo
   assert.equal(run.status, "completed", JSON.stringify(run));
   const listed = await workbench.api("GET", `${bed.route}/runs/${run.id}/output`);
   assert.deepEqual(listed.files.map((file) => [file.path, file.size]), [["notes/log.txt", 18], ["weights.bin", 4]]);
+  const whole = await workbench.api("GET", `${bed.route}/runs/${run.id}/output?path=notes/log.txt&as=document`);
+  assert.deepEqual([whole.mime, Buffer.from(whole.data, "base64").length], ["application/octet-stream", whole.size]);
   const read = await workbench.api("GET", `${bed.route}/runs/${run.id}/output?path=notes/log.txt`);
   assert.equal(read.text, "hello from the run");
   assert.equal(read.truncated, false);

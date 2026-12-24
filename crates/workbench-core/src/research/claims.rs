@@ -1,18 +1,22 @@
 //! Checks the figures a text states, such as an answer or a report, against the project's records. No model takes part and
 //! nothing leaves this computer. `workbench-domain/src/research/claims.rs` says what counts as a figure and as the same one.
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
+use std::sync::Arc;
 
 use serde_json::{Value, json};
 use workbench_domain::js;
 use workbench_domain::research::claims::{
-    Fact, Figure, Found, Is, MOST_FIGURES, average_facts, difference_facts, figures,
+    Fact, Figure, Found, Is, MOST_FIGURES, MOST_NUMBERS, average_facts, difference_facts,
     is_whole_identifier, look_for, metric_facts, numbers_in, numbers_written, paired_facts,
-    records_named, summary_facts,
+    records_named, stated, summary_facts,
 };
-use workbench_domain::research::run_is_active;
+use workbench_domain::research::{is_paper_build, run_is_active};
 
 use super::comparison::inputs_changed;
+use super::freeze::SEED_OF;
+use super::read_folder;
 use super::runs::read_runs;
 use crate::records::text;
 use crate::{CoreError, Kernel};
@@ -32,8 +36,16 @@ const COMPARED_ALL: usize = 6;
 /// How many files of a run are read, and how much of each file or log.
 const FILES_READ: usize = 20;
 const FILE_READ: u64 = 256 * 1024;
+/// How many of a run's files are looked at to find those worth reading, and how many numbers are taken from the files of all
+/// the runs together.
+const FILES_LISTED: usize = 20_000;
+const NUMBERS_KEPT: usize = 300_000;
+/// How many runs a text that names none is taken to be about, at most: the newest, with the others of their experiments.
+const ABOUT: usize = 36;
 /// The most of a training curve that is read.
 const CURVE_READ: u64 = 64 * 1024 * 1024;
+/// How many numbers that were not looked for are told.
+const PASSED_TOLD: usize = 40;
 /// The most comparisons of two runs, sample by sample, made for one text.
 const COMPARISONS: usize = 12;
 /// Files that hold no written numbers, or only those of a drawing.
@@ -71,7 +83,7 @@ const NOT_WRITTEN: [&str; 28] = [
 /// What of the records was not read, where a figure that is nowhere may still be.
 #[derive(Default)]
 struct Unread {
-    /// Runs the text names, of which only the sums were read, or nothing.
+    /// Runs the text is about, or may be, of which only the sums were read, or nothing.
     runs: usize,
     /// Files of the runs it is about.
     files: usize,
@@ -99,7 +111,7 @@ fn problem_of(run: &Value) -> Option<&'static str> {
 
 /// The training curve's telling values, read line by line.
 fn curve(run: &str, path: &Path) -> Vec<Fact> {
-    let Ok(file) = std::fs::File::open(path) else {
+    let Ok(file) = super::open_record(path) else {
         return Vec::new();
     };
     let lines = BufReader::new(file.take(CURVE_READ)).lines();
@@ -124,26 +136,27 @@ fn file_facts(is: Is, run: &str, name: &str, content: &str) -> Vec<Fact> {
 }
 
 /// The files a run wrote that are worth reading for numbers, those first that results are written to: small JSON, then
-/// other text.
-fn worth_reading(files: &Value) -> Vec<(&str, u64)> {
+/// other text. With them comes how many more there are that are not on this computer.
+fn worth_reading(files: &[Value]) -> (Vec<(&str, u64)>, usize) {
     let ending = |path: &str| {
         path.rsplit_once('.')
             .map(|(_, ending)| ending.to_ascii_lowercase())
             .unwrap_or_default()
     };
-    let mut worth: Vec<(&str, u64)> = files
-        .as_array()
-        .into_iter()
-        .flatten()
+    let (here, away): (Vec<&Value>, Vec<&Value>) = files
+        .iter()
         .filter(|file| file["link"] != true)
+        .filter(|file| !NOT_WRITTEN.contains(&ending(text(file, "path")).as_str()))
+        .partition(|file| file["here"] != false);
+    let mut worth: Vec<(&str, u64)> = here
+        .iter()
         .map(|file| (text(file, "path"), file["size"].as_u64().unwrap_or(0)))
-        .filter(|(path, _)| !NOT_WRITTEN.contains(&ending(path).as_str()))
         .collect();
     worth.sort_by_key(|(path, size)| {
         let json = ending(path) == "json";
         (if json && *size <= FILE_READ { 0 } else { 1 }, *path)
     });
-    worth
+    (worth, away.len())
 }
 
 /// The pairs of so many runs, newest first, that are compared, each as the older and the newer: with the oldest first,
@@ -159,6 +172,57 @@ fn pairs_of(count: usize) -> Vec<(usize, usize)> {
     pairs
 }
 
+/// The runs that a text which names none is taken to be about, of these, the newest first: the newest few, and with them the
+/// others of their experiments, as an average over seeds is of them all.
+fn newest_experiments<'a>(runs: &[&'a Value]) -> HashSet<&'a str> {
+    let newest = &runs[..runs.len().min(NEWEST)];
+    let mut about: HashSet<&str> = newest.iter().map(|run| text(run, "id")).collect();
+    let mut seen = HashSet::new();
+    for experiment in newest.iter().map(|run| text(run, "experimentId")) {
+        if !seen.insert(experiment) {
+            continue;
+        }
+        let theirs = runs
+            .iter()
+            .filter(|run| text(run, "experimentId") == experiment && run["status"] == "completed")
+            .map(|run| text(run, "id"));
+        let all: HashSet<&str> = about.iter().copied().chain(theirs).collect();
+        if all.len() <= ABOUT {
+            about = all;
+        }
+    }
+    about
+}
+
+/// The pairs that are compared for a text that names no run: all of the newest few, and each with the oldest.
+fn pairs_unnamed(count: usize) -> Vec<(usize, usize)> {
+    let mut pairs = pairs_of(count);
+    for pair in pairs_of(count.min(NEWEST)) {
+        if !pairs.contains(&pair) {
+            pairs.push(pair);
+        }
+    }
+    pairs
+}
+
+/// Whether a result of the text is not among these numbers, which are given back.
+async fn some_missing(
+    stated: &Arc<Vec<Figure>>,
+    here: Vec<Fact>,
+) -> Result<(Vec<Fact>, bool), CoreError> {
+    let stated = Arc::clone(stated);
+    tokio::task::spawn_blocking(move || {
+        let missing = {
+            let found = look_for(&stated, &here, &[]);
+            let mut both = stated.iter().zip(found);
+            both.any(|(figure, found)| figure.result && !matches!(found, Found::Here(_)))
+        };
+        (here, missing)
+    })
+    .await
+    .map_err(|error| CoreError::new(500, error.to_string()))
+}
+
 impl Kernel {
     /// Which of a text's figures the project's records hold: each with what it is and in which run, or with the number that
     /// comes nearest. A text that names runs is about those, and a figure found only in another run is said to be. One that
@@ -172,11 +236,12 @@ impl Kernel {
             ));
         }
         let whole = said.to_owned();
-        let mut stated = tokio::task::spawn_blocking(move || figures(&whole))
+        let (mut found, mut passed) = tokio::task::spawn_blocking(move || stated(&whole))
             .await
             .map_err(|error| CoreError::new(500, error.to_string()))?;
-        let more = stated.len().saturating_sub(MOST_FIGURES);
-        stated.truncate(MOST_FIGURES);
+        let more = found.len().saturating_sub(MOST_FIGURES);
+        found.truncate(MOST_FIGURES);
+        let stated = Arc::new(found);
 
         let records = self.records_folder(project).await?;
         let (mut runs, unreadable) = read_runs(&records).await?;
@@ -186,14 +251,34 @@ impl Kernel {
             }
         }
         let names = records_named(said);
-        // A version or an experiment stands for its runs.
+        let versions = read_folder(&records.join("versions")).await;
+        let versions = versions.map(|(versions, _)| versions).unwrap_or_default();
+        // The version that each seed's was made from.
+        let origins: HashMap<&str, &str> = versions
+            .iter()
+            .filter(|version| version[SEED_OF].is_string())
+            .map(|version| (text(version, "id"), text(version, SEED_OF)))
+            .collect();
+        // A version or an experiment stands for its runs, and a version for those of its seeds.
         let is_named = |run: &Value| {
+            let origin = origins.get(text(run, "versionId")).copied();
             ["id", "versionId", "experimentId"]
                 .iter()
-                .any(|field| names.iter().any(|name| text(run, field).starts_with(name)))
+                .map(|field| text(run, field))
+                .chain(origin)
+                .any(|id| names.iter().any(|name| id.starts_with(name)))
         };
-        let (named, others): (Vec<&Value>, Vec<&Value>) =
-            runs.iter().rev().partition(|run| is_named(run));
+        // A run that compiled a paper measured nothing, and what it wrote is where the paper's lines are.
+        let builds: HashSet<&str> = versions
+            .iter()
+            .filter(|version| is_paper_build(version))
+            .map(|version| text(version, "id"))
+            .collect();
+        let measured = runs
+            .iter()
+            .rev()
+            .filter(|run| !builds.contains(text(run, "versionId")) || is_named(run));
+        let (named, others): (Vec<&Value>, Vec<&Value>) = measured.partition(|run| is_named(run));
         let unknown = names
             .iter()
             .filter(|name| name.starts_with("run_") && is_whole_identifier(name))
@@ -209,19 +294,23 @@ impl Kernel {
             .collect();
 
         let mut unread = Unread::default();
-        let (about, rest) = if named.is_empty() {
-            others.split_at(others.len().min(NEWEST))
+        let unnamed = named.is_empty();
+        let (about, rest): (Vec<&Value>, Vec<&Value>) = if unnamed {
+            let about = newest_experiments(&others);
+            others
+                .iter()
+                .partition(|run| about.contains(text(run, "id")))
         } else {
-            (
-                &named[..named.len().min(READ_WHOLE + NAMED_MORE)],
-                &others[..],
-            )
+            let most = named.len().min(READ_WHOLE + NAMED_MORE);
+            (named[..most].to_vec(), others)
         };
-        unread.runs = named.len().saturating_sub(READ_WHOLE);
+        let (about, rest) = (&about[..], &rest[..]);
+        unread.runs = about.len().max(named.len()).saturating_sub(READ_WHOLE);
         let mut each = Vec::with_capacity(about.len());
+        let mut room = NUMBERS_KEPT;
         for (at, run) in about.iter().enumerate() {
             each.push(if at < READ_WHOLE {
-                let (facts, files) = self.whole_facts(project, &records, run).await;
+                let (facts, files) = self.whole_facts(project, &records, run, &mut room).await;
                 unread.files += files;
                 facts
             } else {
@@ -230,48 +319,87 @@ impl Kernel {
         }
         let mut here: Vec<Fact> = each.iter().flatten().cloned().collect();
         // What moved is said from the older to the newer.
-        for (older, newer) in pairs_of(about.len()) {
+        let pairs = if unnamed {
+            pairs_unnamed(about.len())
+        } else {
+            pairs_of(about.len())
+        };
+        for (older, newer) in pairs {
             here.extend(difference_facts(&each[older], &each[newer]));
         }
-        let averages = averages(about, &each);
-        for (older, newer) in pairs_of(averages.len()) {
-            here.extend(difference_facts(&averages[older], &averages[newer]));
-        }
-        here.extend(averages.into_iter().flatten());
-        here.extend(
-            self.kept_analyses(project, &records, about, named.is_empty())
-                .await,
-        );
-        let missing = |here: &[Fact]| {
-            let found = look_for(&stated, here, &[]);
-            stated
-                .iter()
-                .zip(found)
-                .any(|(figure, found)| figure.result && !matches!(found, Found::Here(_)))
+        // Over all runs of an experiment, over those of one version with its seeds, and over its seeds alone: a run made by
+        // hand beside them, or an earlier version, is not always meant.
+        let origin = |run: &Value| {
+            let version = text(run, "versionId");
+            origins.get(version).copied().unwrap_or(version).to_owned()
         };
+        let mut known: Vec<Vec<Fact>> = Vec::new();
+        for averages in [
+            averages(about, &each, |run| {
+                Some(text(run, "experimentId").to_owned())
+            }),
+            averages(about, &each, |run| Some(origin(run))),
+            averages(about, &each, |run| {
+                origins
+                    .contains_key(text(run, "versionId"))
+                    .then(|| origin(run))
+            }),
+        ] {
+            if averages.iter().all(|facts| known.contains(facts)) {
+                continue;
+            }
+            for (older, newer) in pairs_of(averages.len()) {
+                here.extend(difference_facts(&averages[older], &averages[newer]));
+            }
+            here.extend(averages.iter().flatten().cloned());
+            known.extend(averages);
+        }
+        here.extend(self.kept_analyses(project, &records, about, unnamed).await);
+        let (mut here, mut missing) = some_missing(&stated, here).await?;
         // Comparing samples reads both runs whole, so it is done only for what is still to be found.
-        if !named.is_empty() && about.len() > 1 && missing(&here) {
-            let (facts, left) = self.compared_facts(project, about, &each).await;
+        if about.len() > 1 && missing {
+            // Of a text that names none, the newest few.
+            let compared = &about[..if unnamed {
+                about.len().min(NEWEST)
+            } else {
+                about.len()
+            }];
+            let (facts, left) = self
+                .compared_facts(project, compared, &each[..compared.len()])
+                .await;
             here.extend(facts);
             unread.comparisons = left;
+            (here, missing) = some_missing(&stated, here).await?;
         }
         let mut elsewhere = Vec::new();
-        if missing(&here) {
-            for run in rest.iter().take(LOOKED_AT) {
+        if missing {
+            let looked = rest.len().min(LOOKED_AT);
+            for run in &rest[..looked] {
                 elsewhere.extend(self.summed_facts(project, &records, run).await);
             }
-            unread.others = rest.len().saturating_sub(LOOKED_AT);
+            unread.others = rest.len() - looked;
+            // A text that names no run may be about these as well.
+            unread.runs += if unnamed { looked } else { 0 };
         }
 
-        let unnamed = named.is_empty();
-        let told: Vec<Value> = tokio::task::spawn_blocking(move || {
-            let found = look_for(&stated, &here, &elsewhere);
-            let told = stated.iter().zip(&found);
-            told.filter_map(|(figure, found)| told_of(figure, found, unnamed))
-                .collect()
+        let looked = Arc::clone(&stated);
+        let (told, left_out) = tokio::task::spawn_blocking(move || {
+            let found = look_for(&looked, &here, &elsewhere);
+            let mut told: Vec<Value> = Vec::new();
+            let mut left_out: Vec<String> = Vec::new();
+            for (figure, found) in looked.iter().zip(&found) {
+                match told_of(figure, found, unnamed) {
+                    Some(figure) => told.push(figure),
+                    // A ratio or a setting that the records do not have.
+                    None => left_out.push(figure.text.clone()),
+                }
+            }
+            (told, left_out)
         })
         .await
         .map_err(|error| CoreError::new(500, error.to_string()))?;
+        passed.extend(left_out);
+        passed.truncate(PASSED_TOLD);
         let count = |found: &str| {
             told.iter()
                 .filter(|figure| figure["found"] == found)
@@ -287,6 +415,7 @@ impl Kernel {
             "counts": { "here": count("here"), "elsewhere": count("elsewhere"), "aside": count("aside"), "nowhere": count("nowhere") },
             "figures": told,
             "more": more,
+            "passed": passed,
             "unread": { "runs": unread.runs, "files": unread.files, "comparisons": unread.comparisons, "others": unread.others },
         }))
     }
@@ -348,24 +477,38 @@ impl Kernel {
 
     /// The same with every other number its records hold: in the files it wrote, its log, and what its version was given.
     /// With them comes how many of its files were not read, or only in part.
-    async fn whole_facts(&self, project: &str, records: &Path, run: &Value) -> (Vec<Fact>, usize) {
+    /// `room` is how many more numbers are taken from files, for all the runs.
+    async fn whole_facts(
+        &self,
+        project: &str,
+        records: &Path,
+        run: &Value,
+        room: &mut usize,
+    ) -> (Vec<Fact>, usize) {
         let id = text(run, "id");
         let mut facts = self.summed_facts(project, records, run).await;
         let mut unread = 0;
-        if let Ok(written) = self.research_run_output(project, id, None, None).await {
-            let files = worth_reading(&written["files"]);
-            unread = files
-                .iter()
-                .enumerate()
-                .filter(|(at, (_, size))| *at >= FILES_READ || *size > FILE_READ)
-                .count();
-            for (path, _) in files.into_iter().take(FILES_READ) {
+        if let Ok((written, truncated)) = self.run_files(project, id, FILES_LISTED).await {
+            let (files, away) = worth_reading(&written);
+            unread = away + usize::from(truncated);
+            for (at, (path, size)) in files.into_iter().enumerate() {
+                if at >= FILES_READ || *room == 0 {
+                    unread += 1;
+                    continue;
+                }
                 let read = self
                     .research_run_output(project, id, Some(path), Some(FILE_READ))
                     .await;
-                if let Some(content) = read.ok().as_ref().and_then(|file| file["text"].as_str()) {
-                    facts.extend(file_facts(Is::Output, id, path, content));
-                }
+                let mut found = match read.ok().as_ref().and_then(|file| file["text"].as_str()) {
+                    Some(content) => file_facts(Is::Output, id, path, content),
+                    None => Vec::new(),
+                };
+                // Read in part: the rest of a large file, or of very many numbers.
+                let cut = found.len() >= MOST_NUMBERS || found.len() > *room;
+                unread += usize::from(size > FILE_READ || cut);
+                found.truncate(*room);
+                *room -= found.len();
+                facts.extend(found);
             }
         }
         if let Ok(version) = self
@@ -467,15 +610,22 @@ impl Kernel {
     }
 }
 
-/// The averages of each experiment that has several of these runs, the newest experiment first.
-fn averages(runs: &[&Value], each: &[Vec<Fact>]) -> Vec<Vec<Fact>> {
-    let mut experiments: Vec<(&str, Vec<&[Fact]>)> = Vec::new();
+/// The averages of each group that has several of these runs, the newest group first. `group` says which one a run is in, if
+/// any.
+fn averages(
+    runs: &[&Value],
+    each: &[Vec<Fact>],
+    group: impl Fn(&Value) -> Option<String>,
+) -> Vec<Vec<Fact>> {
+    let mut experiments: Vec<(String, Vec<&[Fact]>)> = Vec::new();
     for (run, facts) in runs.iter().zip(each) {
         // One that did not come to an end has only some of its samples.
         if text(run, "status") != "completed" {
             continue;
         }
-        let experiment = text(run, "experimentId");
+        let Some(experiment) = group(run) else {
+            continue;
+        };
         match experiments
             .iter_mut()
             .find(|(known, _)| *known == experiment)
@@ -584,12 +734,12 @@ mod tests {
         let files = json!([
             { "path": "a.png", "size": 10 }, { "path": "b.txt", "size": 10 }, { "path": "layers/0.npz", "size": 10 },
             { "path": "huge.json", "size": FILE_READ + 1 }, { "path": "summary.json", "size": 10 }, { "path": "l.json", "size": 1, "link": true },
+            { "path": "on-the-host.json", "size": 10, "here": false }, { "path": "on-the-host.png", "size": 10, "here": false },
         ]);
-        let paths: Vec<&str> = worth_reading(&files)
-            .iter()
-            .map(|(path, _)| *path)
-            .collect();
+        let (worth, away) = worth_reading(files.as_array().expect("a list"));
+        let paths: Vec<&str> = worth.iter().map(|(path, _)| *path).collect();
         assert_eq!(paths, ["summary.json", "b.txt", "huge.json"]);
+        assert_eq!(away, 1, "a figure may be in a file that is not here");
     }
 
     #[test]

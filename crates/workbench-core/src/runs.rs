@@ -15,7 +15,7 @@ use workbench_domain::prompt::{
     RunMode, clip, explain_run_error, join_thinking, read_only_refusal_for,
 };
 use workbench_domain::time::{iso_time, now_millis};
-use workbench_llm::{Completion, ImagePart, ToolCall};
+use workbench_llm::{Completion, CutShort, ImagePart, ToolCall};
 use workbench_telemetry::{Kind, Span};
 
 use crate::permissions::explain;
@@ -68,6 +68,31 @@ const OWN_MISTAKE: &str = "Something went wrong inside the app while it worked o
 pub fn step_limit_note(limit: usize) -> String {
     format!(
         "I stopped after {limit} tool steps, the limit for one turn, before finishing. Reply \"continue\" and I will pick up from here."
+    )
+}
+
+/// What the user sees when a turn's last reply was cut at its length limit.
+const LENGTH_NOTE: &str = "I stopped at the length limit for one reply, before finishing. Reply \"continue\" and I will pick up from here.";
+/// What the user sees when a model's last reply had nothing in it.
+const NO_ANSWER: &str =
+    "The model ended its turn without an answer. Send your message again, or choose another model.";
+/// What the user sees when the provider broke a turn's last reply off.
+fn interrupted_note(why: &str) -> String {
+    format!(
+        "The model's provider ended this reply early ({}), before it was finished. Reply \"continue\" and I will pick up from here.",
+        clip(why, 80)
+    )
+}
+/// What the model is told of a call that its reply was cut in.
+const CUT_CALL: &str = "This reply reached its length limit in the middle of this call, so the call was not run. Do it in smaller parts, such as a long file in several writes.";
+
+/// What the user sees when a model's provider would not have it answer.
+fn declined_note(model: &str, said: Option<&str>) -> String {
+    let said = said.map(|said| clip(js::trim(said), 400));
+    let said = said.filter(|said| !said.is_empty());
+    let because = said.map_or_else(String::new, |said| format!(" It says: {said}"));
+    format!(
+        "{model} declined this request, or its provider did.{because} The same model usually declines it again: ask in another way, or choose another model and send your message again."
     )
 }
 
@@ -310,8 +335,13 @@ impl Kernel {
         let effective = self
             .thread_for_run(agent_id, input, thread_id, project_id)
             .await?;
-        // Tasks this chat started may have reported back since its last turn.
-        let input = &self.with_task_reports(&effective, input).await?;
+        // What this chat started may have reported back since its last turn. That is for the chat, not for a sub-agent it asks
+        // something.
+        let input = &if options.parent.is_none() {
+            self.with_task_reports(&effective, input).await?
+        } else {
+            input.to_owned()
+        };
         let id = new_id("run")?;
         let mut run = json!({
             "id": id,
@@ -1156,6 +1186,7 @@ impl Kernel {
             // The official programs run the whole agent loop (tools, approvals, session) themselves.
             "claude-code" => {
                 let watched = self.get_run(run_id)?;
+                let _looking = self.look_at_turn(text(&watched, "threadId"));
                 self.research_watch_run(&watched).await;
                 let turn = Box::pin(self.claude_turn(run_id, at, &agent, &model)).await;
                 self.research_check_run(&watched, "Claude Code").await;
@@ -1165,6 +1196,7 @@ impl Kernel {
             }
             "codex" => {
                 let watched = self.get_run(run_id)?;
+                let _looking = self.look_at_turn(text(&watched, "threadId"));
                 self.research_watch_run(&watched).await;
                 let turn = Box::pin(self.codex_turn(run_id, at, &agent, &model)).await;
                 self.research_check_run(&watched, "Codex").await;
@@ -1288,16 +1320,32 @@ impl Kernel {
             })
             .await?;
         }
+        let cut_call = calls.len().checked_sub(1).filter(|_| {
+            matches!(
+                reply.cut_short,
+                Some(CutShort::Length | CutShort::Interrupted(_))
+            )
+        });
         let agent_id = text(agent, "id");
         let run = self.get_run(run_id)?;
         // The chat's mode, else the agent's own setting; a delegated run asks at least as much as the run that delegated it.
         let mode = self.run_approval(&run, agent);
         let turn_mode = RunMode::parse(run.get("mode").and_then(Value::as_str));
-        for call in calls {
+        for (index, call) in calls.into_iter().enumerate() {
             if !self.alive(run_id, at) {
                 return Ok(true);
             }
             self.guard(agent_id)?;
+            if cut_call == Some(index) {
+                // What it was to do may be there only in part: half a file, or half a command.
+                let id = new_id("act")?;
+                let unfinished = step(&id, &call.name, &call.arguments, "failed", Some(CUT_CALL));
+                actions.push(tag(unfinished, &call));
+                let saved = Value::Array(actions.clone());
+                self.update_run(run_id, at, move |current| current["actions"] = saved)
+                    .await?;
+                continue;
+            }
             let arguments = call.arguments.as_object().cloned().unwrap_or_default();
             // An Ask or Plan turn only reads: a tool that would change something is refused, and the model is told why.
             if let Some(reading) = turn_mode.filter(|mode| mode.reads_only()) {
@@ -1583,16 +1631,41 @@ impl Kernel {
                 ),
             );
         }
+        if let Some(CutShort::Declined(said)) = &response.cut_short {
+            let note = declined_note(text(model, "name"), said.as_deref());
+            let saved_actions = Value::Array(actions);
+            self.update_run(run_id, at, move |current| {
+                current["actions"] = saved_actions
+            })
+            .await?;
+            self.end_failed(run_id, at, &note, Some("declined")).await;
+            return Ok(());
+        }
         let answer = js::trim(&response.content);
-        let output = if cut_off {
-            if answer.is_empty() {
-                step_limit_note(limit)
-            } else {
-                format!("{answer}\n\n{}", step_limit_note(limit))
-            }
+        if answer.is_empty() && response.tool_calls.is_empty() && response.cut_short.is_none() {
+            let saved_actions = Value::Array(actions);
+            self.update_run(run_id, at, move |current| {
+                current["actions"] = saved_actions
+            })
+            .await?;
+            self.end_failed(run_id, at, NO_ANSWER, None).await;
+            return Ok(());
+        }
+        let note = if cut_off {
+            Some(("steps", step_limit_note(limit)))
+        } else if response.cut_short == Some(CutShort::Length) {
+            Some(("length", LENGTH_NOTE.to_owned()))
+        } else if let Some(CutShort::Interrupted(why)) = &response.cut_short {
+            Some(("interrupted", interrupted_note(why)))
         } else {
-            response.content.clone()
+            None
         };
+        let output = match &note {
+            Some((_, note)) if answer.is_empty() => note.clone(),
+            Some((_, note)) => format!("{answer}\n\n{note}"),
+            None => response.content.clone(),
+        };
+        let cut_short = note.map(|(what, _)| what);
         // A failed tool call the agent recovered from is part of the work: the turn failed only when something went wrong and
         // the agent ended without an answer.
         let troubled = actions.iter().any(|item| {
@@ -1604,10 +1677,15 @@ impl Kernel {
         });
         let has_answer = !cut_off && !answer.is_empty();
         let saved_actions = Value::Array(actions);
+        // From before it is saved as completed, so that nobody takes the work for done before it is checked.
+        let _looking = self.look_at_turn(text(&self.get_run(run_id)?, "threadId"));
         let saved = self
             .update_run(run_id, at, move |current| {
                 current["actions"] = saved_actions;
                 current["output"] = output.into();
+                if let Some(what) = cut_short {
+                    current["cutShort"] = what.into();
+                }
                 current["status"] = if troubled && !has_answer {
                     "failed"
                 } else {
@@ -1650,7 +1728,9 @@ impl Kernel {
     fn after_finished(self: &Arc<Self>, run: Value) {
         self.after_finished_without_hooks(run.clone());
         let kernel = Arc::clone(self);
+        let looking = self.look_at_turn(text(&run, "threadId"));
         tokio::spawn(async move {
+            let _looking = looking;
             if let Err(error) = kernel.stop_hooks(&run).await {
                 log(
                     "agent",
@@ -1677,7 +1757,9 @@ impl Kernel {
             }
         });
         let kernel = Arc::clone(self);
+        let looking = self.look_at_turn(text(&run, "threadId"));
         tokio::spawn(async move {
+            let _looking = looking;
             if let Err(error) = kernel.verify_after_run(&run).await {
                 log(
                     "agent",
@@ -1720,18 +1802,27 @@ impl Kernel {
 
     /// Fails a run with its error explained.
     async fn fail(&self, run_id: &str, at: u64, message: &str) {
-        let explained = explain_run_error(message);
-        let error = explained.clone();
+        self.end_failed(run_id, at, &explain_run_error(message), None)
+            .await;
+    }
+
+    /// Ends a run as failed, with what the user reads of it and what cut it short, if something did.
+    async fn end_failed(&self, run_id: &str, at: u64, explained: &str, cut_short: Option<&str>) {
+        let error = explained.to_owned();
+        let what = cut_short.map(str::to_owned);
         let saved = self.update_run(run_id, at, move |run| {
             run["status"] = "failed".into();
             run["output"] = "".into();
             run["error"] = error.into();
+            if let Some(what) = what {
+                run["cutShort"] = what.into();
+            }
         });
         match saved.await {
             Ok(true) => log(
                 "agent",
                 "error",
-                &format!("Run {run_id} failed: {}", clip(&explained, 120)),
+                &format!("Run {run_id} failed: {}", clip(explained, 120)),
             ),
             Ok(false) => {}
             Err(error) => log(

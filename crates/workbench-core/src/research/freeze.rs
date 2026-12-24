@@ -1,4 +1,5 @@
 //! Freezing an experiment: what a run would really compute, as a version that never changes.
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
@@ -10,7 +11,8 @@ use workbench_domain::skills::workspace::Workspace;
 use workbench_domain::time::{iso_time, now_millis};
 use workbench_tools::file::inside_workspace;
 
-use super::repositories::{self, left_behind, own_worktrees, repository_at};
+use super::folders::Folders;
+use super::repositories::{self, left_behind, own_worktrees, quietly, repository_at};
 use super::{RECORDS, pretty, read_folder, read_record, write_whole};
 use crate::records::text;
 use crate::worktrees::run_git;
@@ -27,6 +29,13 @@ pub(super) const EXECUTABLE: &str = "executable";
 /// The kinds of input an experiment declares, in the order a version lists them.
 const INPUT_ROLES: [&str; 4] = ["code", "data", "scorer", "environment"];
 
+/// The role of an input that is a file of a finished run. An experiment names the run, under `runs`.
+pub(super) const RUN_INPUT: &str = "run";
+/// The most files of one run that an experiment reads.
+const RUN_FILES: usize = 500;
+/// The field of a version that names files of the runs it reads which were not on this computer when it was frozen.
+pub(super) const RUNS_WITHOUT: &str = "runFilesAbsent";
+
 /// An input a version cannot be made with.
 fn unusable_input(message: impl Into<String>) -> CoreError {
     CoreError::new(422, message)
@@ -34,7 +43,11 @@ fn unusable_input(message: impl Into<String>) -> CoreError {
 
 /// The SHA-256 and size of a file, without holding it in memory.
 pub(crate) async fn hash_file(path: &Path) -> std::io::Result<(String, u64)> {
-    let mut file = tokio::fs::File::open(path).await?;
+    hash_of(tokio::fs::File::open(path).await?).await
+}
+
+/// The same for a file that is open.
+pub(super) async fn hash_of(mut file: tokio::fs::File) -> std::io::Result<(String, u64)> {
     let mut hash = Sha256::new();
     let mut buffer = vec![0; 64 * 1024];
     let mut size = 0;
@@ -265,6 +278,50 @@ pub(super) fn is_as_frozen(version: &Value, content: &Value) -> bool {
     forms.contains(&fingerprint(&frozen))
 }
 
+/// Whether content says something that a version does not and its runs depend on: which script can be started by its name, and
+/// which weights they are.
+fn says_more(content: &Value, version: &Value) -> bool {
+    let of = |record: &Value, list: &str, name: &str, field: &str| -> Vec<(String, Value)> {
+        let items = record[list].as_array().into_iter().flatten();
+        items
+            .filter(|item| !item[field].is_null() && item[field] != false)
+            .map(|item| (text(item, name).to_owned(), item[field].clone()))
+            .collect()
+    };
+    [
+        ("changedFiles", "path", EXECUTABLE),
+        ("models", "modelId", "weightsSha256"),
+    ]
+    .iter()
+    .any(|(list, name, field)| {
+        let known = of(version, list, name, field);
+        let said = of(content, list, name, field);
+        said.iter().any(|item| !known.contains(item))
+    })
+}
+
+/// Where the commits that versions were frozen at are named in a project's repository.
+const REFS: &str = "refs/workbench/versions";
+
+/// Keeps the commits of these versions for as long as the repository is there. Git tidies away one that no branch has any
+/// more, as after an amended commit or a discarded task, and with it goes what the version runs from.
+async fn keep_commits(source: &Path, versions: impl Iterator<Item = &Value>) {
+    // Without the repository's own hooks: git would run one for a new name, and anyone who may write there can leave one.
+    let kept = quietly(source, &["for-each-ref", "--format=%(refname)", REFS]);
+    let kept = kept.await.unwrap_or_default();
+    let kept: HashSet<&str> = kept.lines().collect();
+    for version in versions.filter(|version| version["imported"] != true) {
+        let Some(commit) = version["git"]["commit"].as_str() else {
+            continue;
+        };
+        let name = format!("{REFS}/{}", text(version, "id"));
+        if !kept.contains(name.as_str()) {
+            // One that git no longer has cannot be kept.
+            let _ = quietly(source, &["update-ref", &name, commit]).await;
+        }
+    }
+}
+
 /// A version's content as it was fingerprinted before models had a revision kind and a weights hash, so a version
 /// frozen then still starts when nothing it held has changed. Its models are not pinned by those fields.
 pub(super) fn before_model_identity(content: &Value) -> Value {
@@ -343,10 +400,11 @@ impl Kernel {
     /// The commit, and what differs from it, as a version records them.
     async fn source_state(
         &self,
-        source: &Path,
+        folders: Folders<'_>,
         copies: &mut Copies,
         code_inputs: &[String],
     ) -> Result<(Value, Vec<Value>), CoreError> {
+        let source = folders.own;
         let mut changed = Vec::new();
         let in_git = run_git(source, &["rev-parse", "--is-inside-work-tree"])
             .await
@@ -391,12 +449,17 @@ impl Kernel {
         // Git named the submodules that are at another commit. The others may have changes of their own, or never have been
         // fetched.
         for path in repositories::submodules(source).await {
-            let folder = source.join(&path);
+            // Git does not fetch them for a chat's own copy: they are looked at where they are, in the project.
+            let base = folders.with(&path).await;
+            let folder = base.join(&path);
             if changed.iter().any(|known| known["path"] == path) {
                 continue;
             }
+            let elsewhere = async |at: &repositories::Repository| {
+                base != source && at.commit != repositories::submodule_commit(source, &path).await
+            };
             match repository_at(&folder).await {
-                Some(at) if at.changed() => changed.push(at.entry(&path)),
+                Some(at) if at.changed() || elsewhere(&at).await => changed.push(at.entry(&path)),
                 Some(_) => {}
                 None if super::snapshot::is_empty(&folder).await => {
                     changed.push(repositories::not_fetched(&path));
@@ -409,9 +472,10 @@ impl Kernel {
 
     /// Every declared input's size and hash, or which one cannot be used.
     async fn input_hashes(
-        source: &Path,
+        folders: Folders<'_>,
         declared: &Value,
     ) -> Result<(Vec<Value>, Vec<String>), CoreError> {
+        let source = folders.own;
         let workspace = Workspace::new(source);
         let mut hashes = Vec::new();
         let mut code = Vec::new();
@@ -426,11 +490,22 @@ impl Kernel {
                         "The {role} input {path} is inside the app's records or git's own folder."
                     )));
                 }
-                let files = files_under(source, &relative).await.map_err(|error| {
-                    unusable_input(format!("The {role} input {path} cannot be read: {error}"))
-                })?;
+                let left_out = folders.left_out_under(&relative, role == "data").await;
+                let mut files = match files_under(source, &relative).await {
+                    Ok(files) => files,
+                    Err(_) if !left_out.is_empty() => Vec::new(),
+                    Err(error) => {
+                        return Err(unusable_input(format!(
+                            "The {role} input {path} cannot be read: {error}"
+                        )));
+                    }
+                };
+                files.extend(left_out);
+                files.sort();
+                files.dedup();
                 for file in files {
-                    let (sha256, size) = hash_file(&source.join(&file)).await.map_err(|error| {
+                    let from = folders.with(&file).await.join(&file);
+                    let (sha256, size) = hash_file(&from).await.map_err(|error| {
                         unusable_input(format!("The {role} input {file} cannot be read: {error}"))
                     })?;
                     hashes.push(
@@ -445,14 +520,93 @@ impl Kernel {
         Ok((hashes, code))
     }
 
+    /// The files of the finished runs an experiment reads, each with its size and hash: a run's record, its sealed samples, its
+    /// training metrics, what it reported of itself and what it wrote. A run of the experiment finds them where the project has them, so a script that
+    /// reads runs works in both. The files of those runs that are not on this computer come second.
+    async fn run_inputs(
+        &self,
+        records: &Path,
+        declared: &Value,
+    ) -> Result<(Vec<Value>, Vec<Value>), CoreError> {
+        let mut found = Vec::new();
+        let mut absent = Vec::new();
+        for id in crate::records::strings(declared, "runs") {
+            let unusable =
+                |why: &str| unusable_input(format!("The run {id} cannot be read here: {why}"));
+            if !workbench_domain::research::is_id(&id) || !id.starts_with("run_") {
+                return Err(unusable("that is no run's id."));
+            }
+            let folder = records.join("runs").join(&id);
+            let run = read_record(&folder.join("run.json"))
+                .await
+                .ok()
+                .flatten()
+                .ok_or_else(|| unusable("this project has no such run."))?;
+            if workbench_domain::research::run_is_active(text(&run, "status")) {
+                return Err(unusable("it has not ended."));
+            }
+            let mut files = vec!["run.json".to_owned()];
+            for name in ["samples.jsonl", "metrics.jsonl", super::evidence::REPORT] {
+                let info = tokio::fs::symlink_metadata(folder.join(name)).await;
+                if info.is_ok_and(|info| info.is_file() && info.len() > 0) {
+                    files.push(name.to_owned());
+                }
+            }
+            let theirs = folder.clone();
+            let written = tokio::task::spawn_blocking(move || super::output_files(&theirs))
+                .await
+                .map_err(|error| CoreError::new(500, error.to_string()))?;
+            if written.len() > RUN_FILES {
+                return Err(unusable(
+                    "it wrote more than 500 files. Copy those the analysis needs into the project, and declare them as data.",
+                ));
+            }
+            let here: Vec<Value> = written.iter().map(|path| json!({ "path": path })).collect();
+            let (away, more) = super::source::not_here(&folder, &here).await;
+            absent.extend(
+                away.iter()
+                    .map(|file| json!({ "run": id, "path": file["path"], "size": file["size"] })),
+            );
+            if more {
+                absent.push(json!({ "run": id, "more": true }));
+            }
+            files.extend(
+                written
+                    .iter()
+                    .map(|file| format!("{}/{file}", super::isolation::OUTPUT)),
+            );
+            for file in files {
+                let (sha256, size) = hash_file(&folder.join(&file)).await?;
+                if file == "samples.jsonl" && text(&run, "samplesSha256").is_empty() {
+                    return Err(unusable(
+                        "it ended without its samples being sealed, so nothing says that they are what it measured.",
+                    ));
+                }
+                if file == "samples.jsonl" && run["samplesSha256"] != sha256.as_str() {
+                    return Err(unusable("its samples are not those it was sealed with."));
+                }
+                found.push(json!({
+                    "role": RUN_INPUT, "path": format!("{RECORDS}/runs/{id}/{file}"), "sha256": sha256, "size": size,
+                }));
+            }
+        }
+        Ok((found, absent))
+    }
+
     /// The hash of a model's weights when its source is a file or folder on this computer: one file's SHA-256, or for
     /// a folder the SHA-256 of each file's path and hash in order. Each file's hash is kept by its size and
     /// modification time, so an unchanged checkpoint is not read again. Nothing for a source that is not a path here.
     /// With `all`, what programs left in the folder counts too, as it did in versions frozen before it was left out.
-    async fn local_weights(&self, project: &Path, model_source: &str, all: bool) -> Option<String> {
+    async fn local_weights(
+        &self,
+        folders: Folders<'_>,
+        model_source: &str,
+        all: bool,
+    ) -> Option<String> {
         if model_source.is_empty() || model_source.contains("://") {
             return None;
         }
+        let project = folders.with(model_source).await;
         let candidate = Path::new(model_source);
         let path = if candidate.is_absolute() {
             candidate.to_path_buf()
@@ -475,13 +629,31 @@ impl Kernel {
                 .await
                 .ok()?
         };
+        // A chat's own copy has the small files of a model that are in git, and not the weights beside them.
+        let relative = model_source.trim_start_matches("./").trim_end_matches('/');
+        let mut elsewhere = HashMap::new();
+        if !candidate.is_absolute() && project == folders.own {
+            for file in folders.left_out_under(relative, true).await {
+                let from = folders.with(&file).await.join(&file);
+                let Some(name) = file.strip_prefix(relative) else {
+                    continue;
+                };
+                let name = name.trim_start_matches('/').to_owned();
+                files.push(name.clone());
+                elsewhere.insert(name, from);
+            }
+            files.sort();
+            files.dedup();
+        }
         files.retain(|file| all || !left_behind(file));
         if files.is_empty() || files.len() > WEIGHT_FILES {
             return None;
         }
         let mut listing = String::new();
         for file in files {
-            let hash = self.cached_hash(&path.join(&file)).await?;
+            let from = elsewhere.get(&file);
+            let from = from.cloned().unwrap_or_else(|| path.join(&file));
+            let hash = self.cached_hash(&from).await?;
             listing.push_str(&format!("{file}\0{hash}\n"));
         }
         Some(sha256_hex(listing.as_bytes()))
@@ -512,15 +684,20 @@ impl Kernel {
         source: &Path,
         version: &Value,
     ) -> Result<(Value, Vec<(String, String)>), CoreError> {
-        let mut changed = super::snapshot::changed_since(source, version).await?;
+        let project = self.copied_from(source);
+        let folders = Folders {
+            own: source,
+            project: project.as_deref(),
+        };
+        let mut changed = super::snapshot::changed_since(folders, version).await?;
         let mut held = Vec::new();
         for model in version["models"].as_array().into_iter().flatten() {
             let Some(frozen) = model.get("weightsSha256").and_then(Value::as_str) else {
                 continue;
             };
             let from = text(model, "source");
-            if self.local_weights(source, from, false).await.as_deref() == Some(frozen)
-                || self.local_weights(source, from, true).await.as_deref() == Some(frozen)
+            if self.local_weights(folders, from, false).await.as_deref() == Some(frozen)
+                || self.local_weights(folders, from, true).await.as_deref() == Some(frozen)
             {
                 continue;
             }
@@ -549,7 +726,7 @@ impl Kernel {
     async fn bound_models(
         &self,
         records: &Path,
-        source: &Path,
+        folders: Folders<'_>,
         draft: &Value,
     ) -> Result<Vec<Value>, CoreError> {
         let mut bound = Vec::new();
@@ -583,7 +760,7 @@ impl Kernel {
             });
             // Weights on this computer are identified by their content, whatever the revision says.
             if let Some(weights) = self
-                .local_weights(source, text(&model, "source"), false)
+                .local_weights(folders, text(&model, "source"), false)
                 .await
             {
                 entry["weightsSha256"] = json!(weights);
@@ -621,13 +798,20 @@ impl Kernel {
             .or_else(|| draft.get("inputs"))
             .cloned()
             .unwrap_or_else(|| json!({}));
-        let (inputs, code) = Self::input_hashes(source, &declared).await?;
-        let models = self.bound_models(records, source, draft).await?;
+        let project = self.copied_from(source);
+        let folders = Folders {
+            own: source,
+            project: project.as_deref(),
+        };
+        let (mut inputs, code) = Self::input_hashes(folders, &declared).await?;
+        let (read, mut absent) = self.run_inputs(records, &declared).await?;
+        inputs.extend(read);
+        let models = self.bound_models(records, folders, draft).await?;
         let mut copies = Copies {
             objects: records.join("objects"),
             used: 0,
         };
-        let (git, changed_files) = self.source_state(source, &mut copies, &code).await?;
+        let (git, changed_files) = self.source_state(folders, &mut copies, &code).await?;
         let mut content = json!({
             "command": command,
             "cwd": working_folder,
@@ -640,6 +824,11 @@ impl Kernel {
             "inputs": inputs,
             "declaredInputs": declared,
         });
+        // Said only when it is so: a figure made from a part of a run's files must not pass for one made from all.
+        if !absent.is_empty() {
+            absent.truncate(RUN_FILES);
+            content[RUNS_WITHOUT] = json!(absent);
+        }
         for key in [
             "questionId",
             "hypothesisId",
@@ -721,6 +910,8 @@ impl Kernel {
             .await?;
         let source = self.research_source(project, thread)?;
         let records = self.records_for_writing(project).await?;
+        let read = crate::records::strings(&draft["inputs"], "runs");
+        self.bring_absent(project, &records, &read).await;
         let content = self.frozen_content(&records, &source, &draft).await?;
         let content_id = fingerprint(&content);
 
@@ -732,9 +923,18 @@ impl Kernel {
             .iter()
             .filter(|version| text(version, "experimentId") == experiment)
             .collect();
-        if let Some(existing) = own.iter().find(|version| {
+        // One that an older version of the app wrote down in another way is the same all the same, unless that left out what
+        // a run depends on.
+        let same = |version: &&&Value| {
+            version["archived"] != true
+                && version["imported"] != true
+                && is_as_frozen(version, &content)
+                && !says_more(&content, version)
+        };
+        let exactly = own.iter().find(|version| {
             version["archived"] != true && text(version, "fingerprint") == content_id
-        }) {
+        });
+        if let Some(existing) = exactly.or_else(|| own.iter().rev().find(same)) {
             let mut existing = (*existing).clone();
             if existing[SEED_OF].is_string() {
                 // Made for a seed before, it is what the experiment holds now.
@@ -748,6 +948,7 @@ impl Kernel {
         }
         let own: Vec<Value> = own.into_iter().cloned().collect();
         let version = save_version(&folder, experiment, &own, content, None).await?;
+        keep_commits(&source, own.iter().chain([&version])).await;
         self.research_clear_released(&records).await?;
         self.collection_changed("versions");
         Ok((version, true))

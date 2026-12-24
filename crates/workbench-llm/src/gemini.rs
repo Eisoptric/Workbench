@@ -3,8 +3,12 @@ use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use serde_json::{Map, Value, json};
 
 use crate::http::{Http, LlmError};
-use crate::shared::{choice, count, mentions_thinking, parse_json, system_text, trimmed};
-use crate::{ChatMessage, ChatRequest, Completion, Effort, ImagePart, Role, TokenUsage, ToolCall};
+use crate::shared::{
+    choice, count, cut_short, mentions_thinking, parse_json, system_text, trimmed,
+};
+use crate::{
+    ChatMessage, ChatRequest, Completion, CutShort, Effort, ImagePart, Role, TokenUsage, ToolCall,
+};
 
 const DEFAULT_BASE_URL: &str = "https://generativelanguage.googleapis.com";
 
@@ -541,7 +545,24 @@ pub async fn complete(http: &Http, request: &ChatRequest) -> Result<Completion, 
         .collect();
     let usage = response.get("usageMetadata");
     let of = |name: &str| usage.and_then(|fields| count(&fields[name]));
-    Ok(choice(
+    let ended = match response["candidates"][0]["finishReason"].as_str() {
+        Some("MAX_TOKENS") => Some(CutShort::Length),
+        Some(
+            "SAFETY" | "RECITATION" | "LANGUAGE" | "BLOCKLIST" | "PROHIBITED_CONTENT" | "SPII",
+        ) => Some(CutShort::Declined(
+            response["candidates"][0]["finishMessage"]
+                .as_str()
+                .map(str::to_owned),
+        )),
+        // The request itself was declined, so there is no candidate.
+        None if response["promptFeedback"]["blockReason"].is_string() => {
+            Some(CutShort::Declined(None))
+        }
+        None | Some("STOP" | "FINISH_REASON_UNSPECIFIED") => None,
+        // Such as a call that it could not write whole.
+        Some(why) => Some(CutShort::Interrupted(why.to_owned())),
+    };
+    let reply = choice(
         &text,
         calls,
         &thoughts.join("\n\n"),
@@ -555,7 +576,8 @@ pub async fn complete(http: &Http, request: &ChatRequest) -> Result<Completion, 
             cache_write: None,
         },
         None,
-    ))
+    );
+    Ok(cut_short(reply, ended))
 }
 
 #[cfg(test)]

@@ -197,12 +197,26 @@ pub struct ToolCall {
     pub thought_signature: Option<String>,
 }
 
+/// Why a reply ended before the model was done with it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum CutShort {
+    /// It reached the length allowed for one reply, or there was no room left in what the model can hold at once. A tool call
+    /// at its end may be cut in the middle.
+    Length,
+    /// The provider declined the request or took the answer back, with what it says of that.
+    Declined(Option<String>),
+    /// The provider broke it off for a reason of its own, by the name it gives for that.
+    Interrupted(String),
+}
+
 /// A model's reply, the same from every provider.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Completion {
     pub content: String,
     pub thinking: String,
     pub tool_calls: Vec<ToolCall>,
+    /// Nothing for a reply that ended as replies do.
+    pub cut_short: Option<CutShort>,
     /// The raw reply, to send back with the turn's tool results.
     pub replay: Option<Replay>,
     pub usage: TokenUsage,

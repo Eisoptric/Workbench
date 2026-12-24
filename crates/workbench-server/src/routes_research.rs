@@ -38,8 +38,8 @@ async fn create(
     )
 }
 
-/// What the person sends from the app, marked as theirs: a verdict they set, a finding they change. A finding with no
-/// `by` is the person's. The assistant's tools mark their own instead.
+/// What the person sends from the app, marked as theirs: a verdict they set, a question or a hypothesis they word, a
+/// finding they change. A finding with no `by` is the person's. The assistant's tools mark their own instead.
 fn by_person(collection: &str, mut fields: serde_json::Value, made: bool) -> serde_json::Value {
     use workbench_domain::research::BY_PERSON;
     let Some(record) = fields.as_object_mut() else {
@@ -47,6 +47,9 @@ fn by_person(collection: &str, mut fields: serde_json::Value, made: bool) -> ser
     };
     if collection == "hypotheses" && record.contains_key("verdict") {
         record.insert("verdictBy".to_owned(), BY_PERSON.into());
+    }
+    if matches!(collection, "questions" | "hypotheses") && record.contains_key("title") {
+        record.insert("titleBy".to_owned(), BY_PERSON.into());
     }
     if collection == "findings" {
         record.remove("by");
@@ -259,6 +262,11 @@ async fn samples(
         .await?)
 }
 
+/// How the project's tasks stand, for a list of them.
+async fn tasks(State(kernel): Shared, Path(project): Path<String>) -> Answer {
+    ok(kernel.research_tasks(&project).await?)
+}
+
 async fn log(
     State(kernel): Shared,
     Path((project, id)): Path<(String, String)>,
@@ -288,12 +296,16 @@ async fn label_agreement(
     ok(kernel.research_label_agreement(&project, &run).await?)
 }
 
-/// What a run's program wrote to its output folder: the files, or one file's text.
+/// What a run's program wrote to its output folder: the files, one file's text, or all of it with `as=document`.
 async fn output(
     State(kernel): Shared,
     Path((project, run)): Path<(String, String)>,
     Query(query): Query<HashMap<String, String>>,
 ) -> Answer {
+    if query.get("as").is_some_and(|form| form == "document") {
+        let path = query.get("path").map_or("", String::as_str);
+        return ok(kernel.research_run_document(&project, &run, path).await?);
+    }
     ok(kernel
         .research_run_output(&project, &run, query.get("path").map(String::as_str), None)
         .await?)
@@ -458,6 +470,7 @@ async fn data_preview(
             number("cursor").unwrap_or(0),
             number("limit").map(|limit| limit as usize),
             query.get("split").map(String::as_str),
+            query.get("run").map(String::as_str),
         )
         .await?)
 }
@@ -802,6 +815,7 @@ pub(crate) fn router(kernel: Arc<Kernel>) -> Router {
         .route("/projects/{id}/research/runs/{run}/log", get(log))
         .route("/projects/{id}/research/runs/{run}/evidence", get(evidence))
         .route("/projects/{id}/research/runs", get(runs))
+        .route("/projects/{id}/research/tasks", get(tasks))
         .route("/projects/{id}/research/runs/{run}", get(run))
         .route("/projects/{id}/research/queue", get(queue).post(queue_add))
         .route(

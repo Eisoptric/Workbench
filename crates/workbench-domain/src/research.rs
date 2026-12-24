@@ -23,7 +23,7 @@ const VERDICTS: [&str; 4] = ["undecided", "supported", "refuted", "inconclusive"
 /// What a finding can be.
 const FINDING_KINDS: [&str; 3] = ["observation", "ai_suggestion", "conclusion"];
 /// Fields only the runtime sets.
-const RUNTIME_FIELDS: [&str; 7] = [
+const RUNTIME_FIELDS: [&str; 8] = [
     "id",
     "revision",
     "schemaVersion",
@@ -31,7 +31,54 @@ const RUNTIME_FIELDS: [&str; 7] = [
     "updatedAt",
     "floating",
     "expectedRevision",
+    "earlier",
 ];
+
+/// What a record says that others rely on. What it said before a change stays with it, in `earlier`: a prediction counts only
+/// as it was written before the result.
+fn relied_on(collection: &str) -> &'static [&'static str] {
+    match collection {
+        "questions" => &["title"],
+        "hypotheses" => &["title", "verdict", "verdictBy"],
+        "findings" => &["text", "kind"],
+        _ => &[],
+    }
+}
+
+/// How many earlier states a record keeps. The first one always stays.
+const EARLIER_KEPT: usize = 50;
+
+/// A record's earlier states with the one it leaves now, if what it says changes.
+fn with_earlier(
+    collection: &str,
+    record: &Value,
+    next: &Map<String, Value>,
+    now: &str,
+) -> Option<Value> {
+    let fields = relied_on(collection);
+    if fields
+        .iter()
+        .all(|field| record.get(*field) == next.get(*field))
+    {
+        return None;
+    }
+    let mut left = json!({ "revision": record["revision"], "until": now });
+    for field in fields {
+        if let Some(value) = record.get(*field) {
+            left[*field] = value.clone();
+        }
+    }
+    let by = ["titleBy", "changedBy", "by"];
+    if let Some(by) = by.iter().find_map(|field| record.get(*field)) {
+        left["by"] = by.clone();
+    }
+    let mut earlier = record["earlier"].as_array().cloned().unwrap_or_default();
+    earlier.push(left);
+    if earlier.len() > EARLIER_KEPT {
+        earlier.remove(1);
+    }
+    Some(Value::Array(earlier))
+}
 
 /// The start of a record's id in a collection, or nothing for a collection that does not exist.
 pub fn id_prefix(collection: &str) -> Option<&'static str> {
@@ -79,7 +126,7 @@ pub fn unusable(record: &Value) -> Option<String> {
     match record.get("schemaVersion").and_then(Value::as_u64) {
         None => Some("It has no schema version.".to_owned()),
         Some(version) if version > SCHEMA_VERSION => Some(format!(
-            "It was written by a newer the app (format {version})."
+            "It was written by a newer version of the app (format {version})."
         )),
         Some(_) => None,
     }
@@ -108,6 +155,9 @@ pub fn changed_record(
 ) -> Result<Value, String> {
     let mut fields = record.as_object().cloned().unwrap_or_default();
     fields.extend(requested_fields(changes));
+    if let Some(earlier) = with_earlier(collection, record, &fields, now) {
+        fields.insert("earlier".to_owned(), earlier);
+    }
     let revision = record.get("revision").and_then(Value::as_u64).unwrap_or(0);
     fields.insert("revision".to_owned(), json!(revision + 1));
     fields.insert("updatedAt".to_owned(), json!(now));
@@ -119,6 +169,15 @@ fn requested_fields(input: &Value) -> Map<String, Value> {
     let mut fields = input.as_object().cloned().unwrap_or_default();
     fields.retain(|key, _| !RUNTIME_FIELDS.contains(&key.as_str()));
     fields
+}
+
+/// Whether a version compiles a paper: `desktop/src/application/paper.ts` makes an experiment for that, whose runs give a
+/// PDF and measure nothing.
+pub fn is_paper_build(version: &Value) -> bool {
+    let command = version["command"].as_str().unwrap_or_default();
+    command
+        .strip_prefix("sh studio/compile-")
+        .is_some_and(|rest| rest.ends_with(" pdflatex") || rest.ends_with(" xelatex"))
 }
 
 /// Whether a revision names one fixed set of weights: a full git commit (40 hex digits) or a content hash (64). A
@@ -198,7 +257,7 @@ fn check(collection: &str, fields: &Map<String, Value>) -> Result<(), String> {
         "experiments" => {
             needs("title")?;
             if fields.contains_key("kind") {
-                one_of("kind", &["evaluation", "training"])?;
+                one_of("kind", &["evaluation", "training", "analysis"])?;
             }
             check_sandbox(fields)?;
             if let Some(aliases) = fields.get("labelAliases") {
@@ -396,7 +455,7 @@ pub fn compare_versions(left: &Value, right: &Value) -> Value {
         }
     }
     // The same names on changed files is not the same evaluation.
-    for role in ["data", "scorer"] {
+    for role in ["data", "scorer", "run"] {
         if input_hashes(left, role) != input_hashes(right, role) {
             differs.push(format!("{role} files"));
         }
@@ -524,8 +583,8 @@ pub const BY_ASSISTANT: &str = "assistant";
 /// The same, for what the person set in the app.
 pub const BY_PERSON: &str = "person";
 
-/// The fields an agent writes, marked as its own: a verdict it sets says so, and a finding says who wrote it. A finding
-/// with no kind is a suggestion.
+/// The fields an agent writes, marked as its own: a verdict it sets says so, a question and a hypothesis say who worded
+/// them, and a finding says who wrote it. A finding with no kind is a suggestion.
 fn agent_fields(collection: &str, fields: &Value, made: bool) -> Result<Value, String> {
     let mut fields = fields.clone();
     let Some(record) = fields.as_object_mut() else {
@@ -533,6 +592,9 @@ fn agent_fields(collection: &str, fields: &Value, made: bool) -> Result<Value, S
     };
     if collection == "hypotheses" && record.contains_key("verdict") {
         record.insert("verdictBy".to_owned(), json!(BY_ASSISTANT));
+    }
+    if matches!(collection, "questions" | "hypotheses") && record.contains_key("title") {
+        record.insert("titleBy".to_owned(), json!(BY_ASSISTANT));
     }
     if collection == "findings" {
         if made && !record.contains_key("kind") {
@@ -664,6 +726,48 @@ mod tests {
 
     fn evaluation() -> Value {
         json!({"dataset": "ioi", "split": "test", "sampleSet": "all", "scorer": "logit", "promptFormat": "continuation", "chatTemplate": null, "generation": {"top_k": 1}})
+    }
+
+    #[test]
+    fn what_a_hypothesis_or_a_finding_said_stays_with_it() {
+        let made = json!({ "title": "It reads names", "titleBy": "person", "earlier": [{ "title": "made up" }] });
+        let first = new_record("hypotheses", &made, "hypothesis_1", "t1").unwrap();
+        assert!(first.get("earlier").is_none(), "only the app writes these");
+        let judged = json!({ "verdict": "supported", "verdictBy": "assistant" });
+        let judged = changed_record("hypotheses", &first, &judged, "t2").unwrap();
+        let reworded = json!({ "title": "It copies names", "titleBy": "assistant", "earlier": [] });
+        let reworded = changed_record("hypotheses", &judged, &reworded, "t3").unwrap();
+        assert_eq!(
+            reworded["earlier"],
+            json!([
+                { "revision": 1, "until": "t2", "title": "It reads names", "verdict": "undecided", "by": "person" },
+                { "revision": 2, "until": "t3", "title": "It reads names", "verdict": "supported", "verdictBy": "assistant", "by": "person" },
+            ])
+        );
+        let linked = json!({ "questionId": "question_1" });
+        let linked = changed_record("hypotheses", &reworded, &linked, "t4").unwrap();
+        assert_eq!(
+            linked["earlier"], reworded["earlier"],
+            "nothing it says has changed"
+        );
+
+        let mut finding = new_record(
+            "findings",
+            &json!({ "text": "0", "kind": "observation", "by": "assistant" }),
+            "finding_1",
+            "t",
+        )
+        .unwrap();
+        for turn in 1..=60 {
+            let next = json!({ "text": turn.to_string(), "changedBy": "person" });
+            finding = changed_record("findings", &finding, &next, "t").unwrap();
+        }
+        let earlier = finding["earlier"].as_array().unwrap();
+        assert_eq!(
+            (earlier.len(), &earlier[0]["text"], &earlier[0]["by"]),
+            (EARLIER_KEPT, &json!("0"), &json!("assistant"))
+        );
+        assert_eq!(earlier.last().unwrap()["text"], "59");
     }
 
     #[test]

@@ -36,20 +36,37 @@ impl Default for Notices {
 /// How deep sub-agents of sub-agents are looked for.
 const MOST_DEEP: usize = 8;
 
-/// Whether a turn is this one, or a sub-agent's that it started, or that one of those did.
-fn started_by(turns: &[Value], turn: &Value, first: &str) -> bool {
+/// The turn of a chat that a sub-agent's turn is part of, or the turn itself.
+fn first_of<'a>(turns: &'a [Value], turn: &'a Value) -> &'a str {
     let mut at = turn;
     for _ in 0..MOST_DEEP {
-        if text(at, "id") == first {
-            return true;
-        }
         let parent = text(at, "parentRunId");
-        let Some(above) = by_id(turns, parent).filter(|_| !parent.is_empty()) else {
-            return false;
-        };
-        at = above;
+        match by_id(turns, parent).filter(|_| !parent.is_empty()) {
+            Some(above) => at = above,
+            None => break,
+        }
     }
-    false
+    text(at, "id")
+}
+
+/// What waits for the person in the turns that are going, by the chat's turn it holds up: its own steps, and those of the
+/// sub-agents it asked something.
+fn approvals(turns: &[Value]) -> HashMap<&str, Vec<Value>> {
+    let mut found: HashMap<&str, Vec<Value>> = HashMap::new();
+    for turn in turns.iter().filter(|turn| crate::records::active(turn)) {
+        let actions = turn["actions"].as_array().into_iter().flatten();
+        let waiting = actions.filter(|action| action["status"] == "waiting_approval");
+        for action in waiting {
+            found.entry(first_of(turns, turn)).or_default().push(json!({
+                "id": text(action, "id"),
+                "turnId": text(turn, "id"),
+                "tool": text(action, "toolId"),
+                "arguments": action["arguments"],
+                "reason": action["reason"],
+            }));
+        }
+    }
+    found
 }
 
 impl Kernel {
@@ -174,13 +191,32 @@ impl Kernel {
             "completed" | "failed" => "turn_ended",
             _ => return,
         };
-        let about = json!({
+        // One that waits for runs it started has not finished with what it was asked.
+        let rest = match &thread {
+            Some(thread) if status == "completed" => self.goes_on(thread).await,
+            _ => None,
+        };
+        let mut about = json!({
             "projectId": thread.map(|thread| text(&thread, "projectId").to_owned()).filter(|id| !id.is_empty()),
             "threadId": text(&run, "threadId"),
             "agentId": text(&run, "agentId"),
             "turnId": id,
         });
+        if let Some(rest) = rest {
+            about["goesOn"] = rest;
+        }
+        if run["cutShort"].is_string() {
+            about["cutShort"] = run["cutShort"].clone();
+        }
         self.notice(kind, status, &title, about).await;
+    }
+
+    /// What a chat's turn waits for the person for, in its own steps or in those of a sub-agent it asked something.
+    pub(crate) fn waiting_for_the_person(&self, turn: &Value) -> Vec<Value> {
+        self.store.read(|state| {
+            let mut waiting = approvals(&state.runs);
+            waiting.remove(text(turn, "id")).unwrap_or_default()
+        })
     }
 
     /// Everything that is going on, in every project, in one answer: the experiment runs and how far each is, the queue, the
@@ -194,33 +230,14 @@ impl Kernel {
         }
         runs.sort_by(|left, right| text(left, "startedAt").cmp(text(right, "startedAt")));
         let turns: Vec<Value> = self.store.read(|state| {
-            state
+            let mut waiting = approvals(&state.runs);
+            let going = state
                 .runs
                 .iter()
-                .filter(|run| text(run, "parentRunId").is_empty() && crate::records::active(run))
+                .filter(|run| text(run, "parentRunId").is_empty() && crate::records::active(run));
+            going
                 .map(|run| {
                     let chat = by_id(&state.threads, text(run, "threadId"));
-                    // Its own, and those of the sub-agents it waits for.
-                    let theirs = state
-                        .runs
-                        .iter()
-                        .filter(|other| started_by(&state.runs, other, text(run, "id")));
-                    let waiting: Vec<Value> = theirs
-                        .flat_map(|turn| {
-                            let actions = turn["actions"].as_array().into_iter().flatten();
-                            actions
-                                .filter(|action| action["status"] == "waiting_approval")
-                                .map(|action| {
-                                    json!({
-                                        "id": text(action, "id"),
-                                        "turnId": text(turn, "id"),
-                                        "tool": text(action, "toolId"),
-                                        "arguments": action["arguments"],
-                                        "reason": action["reason"],
-                                    })
-                                })
-                        })
-                        .collect();
                     json!({
                         "id": text(run, "id"),
                         "threadId": text(run, "threadId"),
@@ -228,7 +245,7 @@ impl Kernel {
                         "projectId": chat.map(|chat| chat["projectId"].clone()),
                         "title": chat.map(|chat| text(chat, "title")),
                         "status": text(run, "status"),
-                        "waitingFor": waiting,
+                        "waitingFor": waiting.remove(text(run, "id")).unwrap_or_default(),
                     })
                 })
                 .collect()
@@ -288,15 +305,22 @@ impl Kernel {
         format!("{} v{}", text(&experiment, "title"), version["number"])
     }
 
-    /// Gives notice that an experiment run has ended. One the person or the assistant stopped is no news, and the jobs of a
-    /// batch are told together, when the batch ends.
+    /// Gives notice that an experiment run has ended. One the person or the assistant stopped is no news, but one that its
+    /// host stopped at the time limit is. The jobs of a batch are told together, when the batch ends. Whoever compiles a
+    /// paper has the screen before them that shows it.
     pub(crate) async fn run_news(&self, project: &str, run: &Value) {
-        let status = text(run, "status");
+        let status = match text(run, "status") {
+            "stopped" if run["remoteStatus"] == "timed_out" => "timed_out",
+            status => status,
+        };
         if run.get("batch").is_some()
+            || run["build"] == "paper"
             || !matches!(
                 status,
-                "completed" | "failed" | "protocol_error" | "interrupted"
+                "completed" | "failed" | "protocol_error" | "interrupted" | "timed_out"
             )
+            // Its project was removed from the app meanwhile: there is nothing left to open.
+            || self.workdir(project).is_err()
         {
             return;
         }

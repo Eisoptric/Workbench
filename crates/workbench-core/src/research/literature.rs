@@ -100,6 +100,11 @@ fn arxiv_id(given: &str) -> Option<String> {
 /// The DOI in what is given, without an address before it or the marks of a sentence after it.
 fn doi_in(given: &str) -> Option<&str> {
     let mut doi = DOI.find(given)?.as_str();
+    // Chinese text goes on right after it, with marks and brackets of its own.
+    let foreign = |letter: char| matches!(letter, '\u{3000}'..='\u{303f}' | '\u{3400}'..='\u{9fff}' | '\u{ff00}'..='\u{ffef}');
+    if let Some(end) = doi.find(foreign) {
+        doi = &doi[..end];
+    }
     loop {
         let shorter = doi.trim_end_matches(['.', ',', ';', ':', '"', '\'', '/', '”', '。', '，']);
         // A bracket that closes one of its own is part of it: `10.1016/S0140-6736(05)`.
@@ -841,7 +846,12 @@ impl Kernel {
     async fn registered(&self, given: &str) -> Result<Option<Value>, CoreError> {
         if let Some(id) = arxiv_id(given) {
             let papers = self.preprints(std::slice::from_ref(&id)).await?;
-            return Ok(papers.into_iter().find(|paper| paper["arxivId"] == id));
+            let mut found = papers.into_iter().find(|paper| paper["arxivId"] == id);
+            // arXiv's entry has the journal's DOI or none. The one that was asked for is this preprint's own.
+            if let (Some(paper), Some(doi)) = (&mut found, doi_in(given)) {
+                paper["doi"] = json!(doi);
+            }
+            return Ok(found);
         }
         let doi = doi_in(given).unwrap_or(given);
         if let Some(found) = answer(doi_url("api.crossref.org", "/works", doi)?).await? {
@@ -981,6 +991,19 @@ async fn answer(url: url::Url) -> Result<Option<Vec<u8>>, CoreError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_doi_in_chinese_text_ends_where_the_text_goes_on() {
+        for given in [
+            "（10.1234/real）",
+            "「10.1234/real」",
+            "10.1234/real；",
+            "10.1234/real、",
+            "見 https://doi.org/10.1234/real）。",
+        ] {
+            assert_eq!(doi_in(given), Some("10.1234/real"), "{given}");
+        }
+    }
 
     #[test]
     fn throttling_is_bounded_and_does_not_shorten_server_waits() {

@@ -42,7 +42,7 @@ Leave out `id` to make a record. To change one, pass `id` and `expectedRevision`
 |---|---|
 | `questions` | `title` |
 | `hypotheses` | `title`, `questionId`, `verdict` (recorded as yours) |
-| `experiments` | `title`, `command`, `cwd`, `inputs` (`code`, `data`, `scorer`, `environment`: lists of paths), `evaluation`, `models` (`modelId`, `role`), `seeds`, `envNames`, `sandbox` (`isolated`, `network`), `questionId`, `hypothesisId`, `labels`, `labelAliases` |
+| `experiments` | `title`, `command`, `cwd`, `inputs` (`code`, `data`, `scorer`, `environment`: lists of paths; `runs`: ids of finished runs it reads, see `plots-and-analysis`), `kind` (`evaluation`, `training`, or `analysis`, which completes when it wrote a file), `evaluation`, `models` (`modelId`, `role`), `seeds`, `envNames`, `sandbox` (`isolated`, `network`), `questionId`, `hypothesisId`, `labels`, `labelAliases` |
 | `models` | `source`, `weightsRevision`, `name`, `parentId`, `referenceId`, `trainingData`, `producedBy`, `note` |
 | `findings` | `text`, `runIds`, `kind` (`ai_suggestion` when left out, `observation`, `conclusion`). Marked as yours |
 | `labels` | `runId`, `sampleId`, `modelId`, `trial`, `label` (one of the experiment's), `note`; with `rater`, a named rater's own label beside the adjudicated one. Marked as yours |
