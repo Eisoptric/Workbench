@@ -1,4 +1,5 @@
 //! The client against fake servers on a temporary data folder: OAuth 2.1 PKCE sign-in, token refresh, and transport errors.
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -287,6 +288,111 @@ async fn a_sign_in_page_that_is_not_a_web_address_is_never_opened() {
         "{error}"
     );
     assert_eq!(*opened.lock().expect("not poisoned"), 0);
+}
+
+#[tokio::test]
+async fn oauth_challenge_cannot_fetch_metadata_from_another_private_origin() {
+    let hits = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&hits);
+    let private = listen(Router::new().route(
+        "/metadata",
+        get(move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+            async { "{}" }
+        }),
+    ))
+    .await;
+    let challenge = format!("Bearer resource_metadata=\"{private}/metadata\"");
+    let target_base = listen(Router::new().route(
+        "/mcp",
+        post(move || {
+            let challenge = challenge.clone();
+            async move {
+                (
+                    StatusCode::UNAUTHORIZED,
+                    [(header::WWW_AUTHENTICATE, challenge)],
+                )
+            }
+        }),
+    ))
+    .await;
+    let (store, _data) = store().await;
+    let opened = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&opened);
+    let client = McpClient::new(
+        store,
+        "http://127.0.0.1:1/cb".to_owned(),
+        Arc::new(move |_: &str| {
+            counted.fetch_add(1, Ordering::SeqCst);
+        }),
+    )
+    .expect("a client");
+    let target = Target {
+        id: "private-metadata".to_owned(),
+        url: format!("{target_base}/mcp"),
+        auth: "oauth".to_owned(),
+        command: None,
+    };
+
+    let error = client.connect(&target).await.expect_err("refused");
+    assert!(
+        matches!(&error, McpError::Failed(message) if message.contains("MCP server's origin")),
+        "{error}"
+    );
+    assert_eq!(hits.load(Ordering::SeqCst), 0, "metadata was not fetched");
+    assert_eq!(opened.load(Ordering::SeqCst), 0, "no page was opened");
+}
+
+#[tokio::test]
+async fn oauth_metadata_redirect_does_not_reach_another_private_origin() {
+    let hits = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&hits);
+    let private = listen(Router::new().route(
+        "/metadata",
+        get(move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+            async { "{}" }
+        }),
+    ))
+    .await;
+    let state = Auth::default();
+    *state.valid_token.lock().expect("not poisoned") = "nothing".to_owned();
+    let location = format!("{private}/metadata");
+    let target_base = listen(
+        Router::new()
+            .route("/mcp", post(signed_server))
+            .route(
+                "/.well-known/oauth-protected-resource/mcp",
+                get(move || {
+                    let location = location.clone();
+                    async move { (StatusCode::FOUND, [(header::LOCATION, location)]) }
+                }),
+            )
+            .with_state(state.clone()),
+    )
+    .await;
+    *state.base.lock().expect("not poisoned") = target_base.clone();
+    let (store, _data) = store().await;
+    let opened = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&opened);
+    let client = McpClient::new(
+        store,
+        "http://127.0.0.1:1/cb".to_owned(),
+        Arc::new(move |_: &str| {
+            counted.fetch_add(1, Ordering::SeqCst);
+        }),
+    )
+    .expect("a client");
+    let target = Target {
+        id: "redirected-metadata".to_owned(),
+        url: format!("{target_base}/mcp"),
+        auth: "oauth".to_owned(),
+        command: None,
+    };
+
+    assert!(client.connect(&target).await.is_err(), "sign-in did not start");
+    assert_eq!(hits.load(Ordering::SeqCst), 0, "redirect was not followed");
+    assert_eq!(opened.load(Ordering::SeqCst), 0, "no page was opened");
 }
 
 /// A server that cannot be reached says which host, and why, without its full address.

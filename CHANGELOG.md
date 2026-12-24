@@ -2,6 +2,12 @@
 
 The major changes in each Eisoptric Workbench release, for deciding whether to upgrade and what changes when you do. Every release is on [GitHub Releases](https://github.com/eisoptric/Workbench/releases) with its downloads, checksums and build provenance; versions below 1.0.0 are previews. Security fixes are also published as [GitHub security advisories](https://github.com/eisoptric/Workbench/security/advisories).
 
+## Unreleased
+
+### Security
+
+- **An MCP server can no longer send OAuth discovery into another private service.** Protected-resource metadata stays on the configured server, all other discovered destinations must use their trusted origin or public HTTPS, and discovery, registration and token requests neither follow redirects nor accept private DNS answers. Explicitly configured local MCP servers continue to work.
+
 ## 0.7.2 (2026-12-13)
 
 ### Security
