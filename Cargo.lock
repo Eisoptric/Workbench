@@ -5887,7 +5887,6 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
- "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "url",
@@ -5973,7 +5972,6 @@ version = "0.7.2"
 dependencies = [
  "reqwest",
  "serde_json",
- "tempfile",
  "tokio",
  "url",
  "workbench-domain",

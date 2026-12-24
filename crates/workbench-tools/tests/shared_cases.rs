@@ -1,7 +1,9 @@
 //! The cases in `contract/cases`, recorded from the TypeScript runtime before it was removed.
 use std::ffi::OsString;
+use std::path::PathBuf;
 
 use serde_json::{Map, Value, json};
+use workbench_tools::public_address::{is_private_host, parse_public_address};
 use workbench_tools::sandbox::{
     Platform, SandboxMode, SandboxSettings, sandbox_hint, seatbelt_profile,
 };
@@ -30,6 +32,14 @@ fn env_of(value: &Value) -> Env {
         .collect()
 }
 
+/// An answer the way the cases write it: `{ ok }` or `{ error }`.
+fn answer<T: serde::Serialize>(result: Result<T, String>) -> Value {
+    match result {
+        Ok(value) => json!({ "ok": value }),
+        Err(message) => json!({ "error": message }),
+    }
+}
+
 fn mode_of(value: &Value) -> SandboxMode {
     SandboxMode::from_value(Some(value)).expect("a mode")
 }
@@ -51,6 +61,19 @@ fn answers_the_tool_cases() {
                     "{case}"
                 );
             }
+            "isPrivateHost" => assert_eq!(
+                is_private_host(case["host"].as_str().expect("a host")),
+                case["expect"] == true,
+                "{case}"
+            ),
+            "publicAddress" => assert_eq!(
+                answer(
+                    parse_public_address(case["url"].as_str().expect("a url"))
+                        .map(|url| url.to_string())
+                ),
+                case["expect"],
+                "{case}"
+            ),
             "clip" => {
                 let piece = case["text"].as_str().expect("text");
                 let times = usize::try_from(case["times"].as_u64().expect("a count"))
@@ -129,5 +152,25 @@ fn answers_the_tool_cases() {
         }
         answered += 1;
     }
-    assert!(answered > 50);
+    assert!(answered > 150);
+}
+
+#[test]
+fn a_long_path_spelling_becomes_the_plain_one_and_nothing_else_changes() {
+    let plain = |text: &str| {
+        workbench_tools::plain_path(PathBuf::from(text))
+            .to_string_lossy()
+            .into_owned()
+    };
+    assert_eq!(
+        plain(r"\\?\C:\Users\someone\study"),
+        r"C:\Users\someone\study"
+    );
+    assert_eq!(
+        plain(r"\\?\UNC\server\share\study"),
+        r"\\server\share\study"
+    );
+    assert_eq!(plain(r"\\?\Volume{1234}\study"), r"\\?\Volume{1234}\study");
+    assert_eq!(plain(r"C:\Users\someone"), r"C:\Users\someone");
+    assert_eq!(plain("/home/someone/study"), "/home/someone/study");
 }
