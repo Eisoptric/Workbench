@@ -85,6 +85,7 @@ test("a chat's mode says what the assistant may do, and a chat nobody has set on
 test("a message says what went with it, leaving out the screen that goes with every message", () => {
   const block = (name) => `<workbench_context sources="${name}">x</workbench_context>`;
   assert.equal(shownSources(`hi${block("the screen you are on")}`), "");
+  assert.equal(shownSources(`hi${block("selected research question")}${block("the screen you are on")}`), "", "the message box names the question already");
   assert.equal(shownSources(`hi${block("a.py; b.py")}${block("the screen you are on")}${block("sample s1")}`), "a.py; b.py, sample s1");
 });
 

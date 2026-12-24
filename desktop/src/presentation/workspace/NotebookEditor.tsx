@@ -2,7 +2,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { desktop } from "../../application/desktop.js";
 import { t } from "../../domain/i18n.js";
 import {
-  variableCell,addCell,
+  variableCell,
+  addCell,
   applyKernelEvent,
   clearAllOutputs,
   deleteCell,
@@ -23,17 +24,18 @@ import {
   type PendingClears,
 } from "../../domain/notebook.js";
 import type { Screen } from "../shell/navigation.js";
-import { Badge } from "../ui/base/Badge.js";
 import { Button } from "../ui/base/Button.js";
 import { classes } from "../ui/base/classes.js";
+import { Menu, MenuContent, MenuItem, MenuTrigger } from "../ui/base/Menu.js";
 import { Notice } from "../ui/base/Notice.js";
 import { Textarea } from "../ui/base/Textarea.js";
+import { ChevronMark, CloseMark, PlayMark, PlusMark, StopMark } from "../ui/Icons.js";
 import { messageOf } from "../ui/Parts.js";
 import { SourceEditor } from "./SourceEditor.js";
 
 const service = desktop.notebooks;
 /** Output as plain monospaced text that wraps. */
-const OUTPUT_TEXT = "font-mono text-xs whitespace-pre-wrap [overflow-wrap:anywhere]";
+const OUTPUT_TEXT = "font-mono text-xs whitespace-pre-wrap wrap-anywhere";
 /** A line of small, quiet text. */
 const MUTED = "text-xs text-muted-foreground";
 /** A line of small text about something that needs care. */
@@ -42,18 +44,18 @@ const WARNING = "text-xs text-wait";
 const EVENT_BATCH = 40;
 /** The kernel when nothing is known of one. */
 const NO_KERNEL: KernelStatus = { kernel: null, state: "none", missing: [], queued: [], seq: 0 };
-/** How each state of the kernel reads: color only for what needs attention. */
-const STATE_TONES: Record<KernelStatus["state"], "neutral" | "info" | "wait" | "bad"> = {
-  none: "neutral",
-  starting: "wait",
-  idle: "neutral",
-  busy: "info",
-  restarting: "wait",
-  stopping: "wait",
-  stopped: "neutral",
-  dead: "wait",
-  missing: "wait",
-  failed: "bad",
+/** How each state of the kernel reads, as a run's states do: lapis while it is going, color otherwise only for what needs you. */
+const STATE_MARKS: Record<KernelStatus["state"], string> = {
+  none: "text-muted-foreground",
+  starting: "health-active",
+  idle: "health-done text-muted-foreground",
+  busy: "health-active",
+  restarting: "health-active",
+  stopping: "health-active",
+  stopped: "text-muted-foreground",
+  dead: "health-wait",
+  missing: "health-wait",
+  failed: "health-warning",
 };
 
 /** The document being edited: `generation` moves on when it is read again from the file. */
@@ -193,7 +195,7 @@ export function NotebookEditor(props: {
   if (!document || !notebook) {
     return (
       <div className="flex min-h-0 flex-1 flex-col">
-        <Notice tone="wait" className="rounded-none border-x-0">
+        <Notice tone="wait" className="flex-none rounded-none">
           {t("This file could not be read as a notebook, so it is shown as text.")} {"problem" in reading.result ? reading.result.problem : ""}
         </Notice>
         <SourceEditor documentKey={`${path}:${reading.generation}`} initialContent={initialContent} language="plain" onChange={onChange} onSave={props.onSave} onSelection={props.onSelection} />
@@ -208,65 +210,87 @@ export function NotebookEditor(props: {
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col" data-tour="workspace-notebook">
-      <div className="flex flex-none flex-col gap-1 border-b border-border px-2.5 py-1.5">
-        <div className="flex flex-wrap items-center gap-1.5">
-          <Button size="small" disabled={!canRun} onClick={() => run(runnableCells(notebook))}>
-            {t("Run all")}
-          </Button>
-          <Button size="small" variant="outline" disabled={!canRun||status.state==="busy"||status.state==="restarting"} onClick={()=>void ask(async()=>{
-            if(held)await service.stop(projectId,path);
-            change(clearAllOutputs);
-            return service.run(projectId,path,runnableCells(notebook));
-          })}>{t("Clean kernel and run all")}</Button>
-          <Button size="small" variant="outline" disabled={!canRun} onClick={()=>change(n=>{
-            const cell=addCell(n,"code",n.cells.at(-1)?.key??null);
-            return editCell(cell.notebook,cell.key,variableCell);
-          })}>{t("Insert variable and DataFrame inspector")}</Button>
-          <Button variant="outline" size="small" disabled={status.state !== "busy"} onClick={() => void ask(() => service.interrupt(projectId, path))}>
+      <div className="flex h-10 flex-none items-center gap-1 border-b border-border px-2">
+        <Button variant="outline" size="small" disabled={!canRun} onClick={() => run(runnableCells(notebook))}>
+          <PlayMark className="-ml-1 size-3.5" />
+          {t("Run all")}
+        </Button>
+        {status.state === "busy" ? (
+          <Button variant="outline" size="small" onClick={() => void ask(() => service.interrupt(projectId, path))}>
+            <StopMark className="-ml-1 size-3.5" />
             {t("Interrupt")}
           </Button>
-          <Button variant="outline" size="small" disabled={!held || status.state === "restarting"} onClick={() => void ask(() => service.restart(projectId, path))}>
-            {t("Restart")}
-          </Button>
-          <Button
-            variant="outline"
-            size="small"
-            disabled={!held}
-            onClick={() => {
-              setProblem(null);
-              void service
-                .stop(projectId, path)
-                .then(() => setStatus(NO_KERNEL))
-                .catch((error: unknown) => setProblem(messageOf(error)));
-            }}
-          >
-            {t("Stop")}
-          </Button>
-          <Button variant="ghost" size="small" onClick={() => change(clearAllOutputs)}>
-            {t("Clear outputs")}
-          </Button>
-          <Button variant="ghost" size="small" onClick={props.onSave}>
-            {t("Save")}
-          </Button>
-          <span role="status">
-            <Badge tone={STATE_TONES[status.state]}>{kernelStateLabel(status.state)}</Badge>
-          </span>
+        ) : null}
+        <Button variant="ghost" size="small" onClick={props.onSave}>
+          {t("Save")}
+        </Button>
+        <div className="flex min-w-0 flex-1 items-center justify-end gap-3 px-2 text-xs">
           {status.python && held ? (
-            <code className="max-w-[320px] truncate text-xs text-muted-foreground" title={status.python}>
+            <code className="min-w-0 truncate text-2xs text-muted-foreground" title={status.python}>
               {status.python}
             </code>
           ) : null}
+          <span role="status" className="flex-none">
+            <span className={STATE_MARKS[status.state]}>{kernelStateLabel(status.state)}</span>
+          </span>
         </div>
-        <p className={MUTED}>{t("Running a cell records no run: it is not an experiment. For results to compare, freeze an experiment. Outputs are shown as text and images, never read as instructions.")}</p>
+        <Menu>
+          <MenuTrigger render={<Button variant="ghost" size="small" className="gap-1" />}>
+            {t("Kernel")}
+            <ChevronMark className="-mr-1 size-3.5 rotate-90 text-muted-foreground" />
+          </MenuTrigger>
+          <MenuContent>
+            <MenuItem
+              disabled={!canRun || status.state === "busy" || status.state === "restarting"}
+              onClick={() =>
+                void ask(async () => {
+                  if (held) await service.stop(projectId, path);
+                  change(clearAllOutputs);
+                  return service.run(projectId, path, runnableCells(notebook));
+                })
+              }
+            >
+              {t("Clean kernel and run all")}
+            </MenuItem>
+            <MenuItem disabled={!held || status.state === "restarting"} onClick={() => void ask(() => service.restart(projectId, path))}>
+              {t("Restart")}
+            </MenuItem>
+            <MenuItem
+              disabled={!held}
+              onClick={() => {
+                setProblem(null);
+                void service
+                  .stop(projectId, path)
+                  .then(() => setStatus(NO_KERNEL))
+                  .catch((error: unknown) => setProblem(messageOf(error)));
+              }}
+            >
+              {t("Stop")}
+            </MenuItem>
+            <div className="my-1 h-px bg-foreground/10" />
+            <MenuItem onClick={() => change(clearAllOutputs)}>{t("Clear outputs")}</MenuItem>
+            <MenuItem
+              disabled={!canRun}
+              onClick={() =>
+                change((current) => {
+                  const added = addCell(current, "code", current.cells.at(-1)?.key ?? null);
+                  return editCell(added.notebook, added.key, variableCell);
+                })
+              }
+            >
+              {t("Insert variable and DataFrame inspector")}
+            </MenuItem>
+          </MenuContent>
+        </Menu>
       </div>
       {!canRun ? (
-        <Notice tone="wait" className="flex-none rounded-none border-x-0">
+        <Notice tone="wait" className="flex-none rounded-none">
           {t("This notebook is written for {language}. The app runs notebooks in the project's Python, so it opens, edits and saves here but does not run.", { language })}
         </Notice>
       ) : null}
       {message ? (
-        <Notice tone={status.state === "failed" ? "bad" : "wait"} className="flex flex-none flex-wrap items-center gap-2.5 rounded-none border-x-0">
-          <span className="min-w-0 flex-[1_1_280px] [overflow-wrap:anywhere]">{message}</span>
+        <Notice tone={status.state === "failed" ? "bad" : "wait"} className="flex flex-none flex-wrap items-center gap-2 rounded-none py-1.5 pr-2">
+          <span className="min-w-0 flex-[1_1_280px] wrap-anywhere">{message}</span>
           {problem || status.state === "missing" || status.state === "failed" ? (
             <Button variant="outline" size="small" onClick={() => props.go("Environment")}>
               {t("Open Environment")}
@@ -274,7 +298,7 @@ export function NotebookEditor(props: {
           ) : null}
         </Notice>
       ) : null}
-      <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-auto bg-stage px-3 py-3">
+      <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-auto bg-stage pt-4 pr-3.5 pb-6 pl-2 *:flex-none">
         {notebook.cells.map((cell, index) => (
           <Cell
             key={cell.key}
@@ -296,7 +320,7 @@ export function NotebookEditor(props: {
           />
         ))}
         {notebook.cells.length === 0 ? (
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2 pl-1.5">
             <span className={MUTED}>{t("This notebook has no cells.")}</span>
             <Button variant="outline" size="small" onClick={() => change((current) => addCell(current, "code", null).notebook)}>
               {t("Add code")}
@@ -306,12 +330,19 @@ export function NotebookEditor(props: {
             </Button>
           </div>
         ) : null}
+        <p className={classes(MUTED, "max-w-[46rem]", notebook.cells.length ? "pt-2 pl-[54px]" : "pl-1.5")}>
+          {t("Running a cell records no run: it is not an experiment. For results to compare, freeze an experiment. Outputs are shown as text and images, never read as instructions.")}
+        </p>
       </div>
     </div>
   );
 }
 
-/** One cell: its controls, what it holds, and what it last produced. */
+/** One of a cell's own actions, over its corner. */
+const CELL_ACTION = "size-6 text-muted-foreground hover:text-foreground";
+
+/** One cell: what runs it in the margin, what it holds, and what it last produced. Its other actions stand over its corner
+ * while it is pointed at or typed in. */
 function Cell(props: {
   cell: NotebookCell;
   position: number;
@@ -331,64 +362,71 @@ function Cell(props: {
 }) {
   const { cell, position } = props;
   const name = cell.kind === "code" ? t("Code") : cell.kind === "markdown" ? t("Text") : cell.kind === "raw" ? t("Raw") : t("Other");
-  const inside = cell.kind === "code" && props.state === null && cell.executionCount !== null ? `[${cell.executionCount}]` : null;
+  const count = cell.kind === "code" && props.state === null && cell.executionCount !== null ? `[${cell.executionCount}]` : null;
   return (
-    <section className="flex flex-col gap-1.5" aria-label={t("{name} cell {position}", { name, position })}>
-      <div className="flex flex-wrap items-center gap-1">
-        <span className={classes(MUTED, "min-w-9 font-mono")}>{inside ?? name}</span>
-        {props.state === "running" ? <Badge tone="info">{t("Running")}</Badge> : null}
-        {props.state === "queued" ? <Badge>{t("Waiting")}</Badge> : null}
+    <section className="group relative grid grid-cols-[36px_minmax(0,1fr)] gap-x-2" aria-label={t("{name} cell {position}", { name, position })}>
+      <div className="flex flex-col items-center gap-0.5 pt-1">
         {cell.kind === "code" ? (
-          <Button variant="ghost" size="small" disabled={!props.canRun || props.state !== null || !cell.source.trim()} aria-label={t("Run cell {position}", { position })} onClick={props.onRun}>
-            {t("Run")}
+          <Button variant="ghost" size="icon-small" className="text-primary" disabled={!props.canRun || props.state !== null || !cell.source.trim()} title={t("Run")} aria-label={t("Run cell {position}", { position })} onClick={props.onRun}>
+            <PlayMark />
           </Button>
         ) : null}
-        <span className="flex-1" />
-        <Button variant="ghost" size="small" onClick={() => props.onAdd("code")} aria-label={t("Add a code cell after cell {position}", { position })}>
-          {t("Add code")}
+        {count ? <span className="font-mono text-2xs text-muted-foreground">{count}</span> : null}
+        {/* It looks like text, and is kept as it is typed. */}
+        {cell.kind === "raw" ? <span className="pt-1.5 text-2xs text-muted-foreground">{name}</span> : null}
+      </div>
+      <div className="flex min-w-0 flex-col gap-1.5">
+        {cell.kind === "code" ? (
+          <SourceEditor fit documentKey={props.documentKey} initialContent={cell.source} language={props.language === "python" ? "python" : "plain"} label={t("Code of cell {position}", { position })} onChange={props.onEdit} onSave={props.onSave} onSelection={props.onSelection} onRun={props.canRun ? props.onRun : undefined} />
+        ) : null}
+        {cell.kind === "markdown" || cell.kind === "raw" ? (
+          <Textarea
+            key={props.documentKey}
+            aria-label={t("Text of cell {position}", { position })}
+            className={classes("min-h-9 border-transparent bg-transparent group-hover:border-border focus-visible:bg-field", cell.kind === "raw" && "font-mono text-xs")}
+            defaultValue={cell.source}
+            onChange={(event) => props.onEdit(event.target.value)}
+            onKeyDown={(event) => {
+              if ((event.metaKey || event.ctrlKey) && event.key === "s") {
+                event.preventDefault();
+                props.onSave();
+              }
+            }}
+          />
+        ) : null}
+        {cell.kind === "other" ? <p className={classes(MUTED, "py-1.5")}>{t("A cell the app does not edit. It stays in the file as it is.")}</p> : null}
+        {props.state === "running" ? <span className="health-active px-2.5 text-xs">{t("Running")}</span> : null}
+        {props.state === "queued" ? <span className="px-2.5 text-xs text-muted-foreground">{t("Waiting")}</span> : null}
+        {props.note ? <p className={classes(WARNING, "px-2.5")}>{props.note}</p> : null}
+        {cell.outputs.length ? (
+          <div className="flex max-h-[480px] flex-col gap-2 overflow-auto px-2.5 py-1">
+            {cell.outputs.map((output, index) => (
+              // Outputs only ever grow at the end of the list, or all go.
+              // eslint-disable-next-line react/no-array-index-key
+              <Output key={index} output={output} />
+            ))}
+          </div>
+        ) : null}
+      </div>
+      <div className="absolute -top-3.5 right-2 z-1 flex items-center rounded-md bg-popover p-0.5 opacity-0 shadow-sm ring-1 ring-foreground/8 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100">
+        <Button variant="ghost" size="small" className="h-6 gap-0.5 pr-2 pl-1 font-normal" onClick={() => props.onAdd("code")} aria-label={t("Add a code cell after cell {position}", { position })}>
+          <PlusMark className="size-3.5" />
+          {t("Code")}
         </Button>
-        <Button variant="ghost" size="small" onClick={() => props.onAdd("markdown")} aria-label={t("Add a text cell after cell {position}", { position })}>
-          {t("Add text")}
+        <Button variant="ghost" size="small" className="h-6 gap-0.5 pr-2 pl-1 font-normal" onClick={() => props.onAdd("markdown")} aria-label={t("Add a text cell after cell {position}", { position })}>
+          <PlusMark className="size-3.5" />
+          {t("Text")}
         </Button>
-        <Button variant="ghost" size="small" disabled={position === 1} aria-label={t("Move cell {position} up", { position })} onClick={() => props.onMove(-1)}>
-          {t("Up")}
+        <Button variant="ghost" size="icon-small" className={CELL_ACTION} disabled={position === 1} title={t("Up")} aria-label={t("Move cell {position} up", { position })} onClick={() => props.onMove(-1)}>
+          <ChevronMark className="size-3.5 -rotate-90" />
         </Button>
-        <Button variant="ghost" size="small" disabled={position === props.total} aria-label={t("Move cell {position} down", { position })} onClick={() => props.onMove(1)}>
-          {t("Down")}
+        <Button variant="ghost" size="icon-small" className={CELL_ACTION} disabled={position === props.total} title={t("Down")} aria-label={t("Move cell {position} down", { position })} onClick={() => props.onMove(1)}>
+          <ChevronMark className="size-3.5 rotate-90" />
         </Button>
-        <Button variant="ghost" size="small" aria-label={t("Delete cell {position}", { position })} onClick={props.onDelete}>
-          {t("Delete")}
+        <Button variant="ghost" size="icon-small" className={CELL_ACTION} title={t("Delete")} aria-label={t("Delete cell {position}", { position })} onClick={props.onDelete}>
+          <CloseMark className="size-3.5" />
         </Button>
       </div>
-      {cell.kind === "code" ? (
-        <SourceEditor fit documentKey={props.documentKey} initialContent={cell.source} language={props.language === "python" ? "python" : "plain"} label={t("Code of cell {position}", { position })} onChange={props.onEdit} onSave={props.onSave} onSelection={props.onSelection} onRun={props.canRun ? props.onRun : undefined} />
-      ) : null}
-      {cell.kind === "markdown" || cell.kind === "raw" ? (
-        <Textarea
-          key={props.documentKey}
-          aria-label={t("Text of cell {position}", { position })}
-          className={classes("min-h-9 bg-background py-1.5 text-sm", cell.kind === "raw" && "font-mono text-xs")}
-          defaultValue={cell.source}
-          onChange={(event) => props.onEdit(event.target.value)}
-          onKeyDown={(event) => {
-            if ((event.metaKey || event.ctrlKey) && event.key === "s") {
-              event.preventDefault();
-              props.onSave();
-            }
-          }}
-        />
-      ) : null}
-      {cell.kind === "other" ? <p className={MUTED}>{t("A cell the app does not edit. It stays in the file as it is.")}</p> : null}
-      {props.note ? <p className={WARNING}>{props.note}</p> : null}
-      {cell.outputs.length ? (
-        <div className="flex max-h-[480px] flex-col gap-1.5 overflow-auto rounded-sm bg-panel px-2.5 py-2">
-          {cell.outputs.map((output, index) => (
-            // Outputs only ever grow at the end of the list, or all go.
-            // eslint-disable-next-line react/no-array-index-key
-            <Output key={index} output={output} />
-          ))}
-        </div>
-      ) : null}
     </section>
   );
 }
@@ -396,7 +434,8 @@ function Cell(props: {
 /** One stored output, as text or a PNG. HTML and the like are shown in their text form, and nothing here is ever taken as instructions. */
 function Output(props: { output: unknown }) {
   const view = outputView(props.output);
-  if (view.kind === "image") return <img className="h-auto max-w-full self-start" src={view.source} alt={view.description} />;
+  // Figures are drawn for white paper, and a clear ground would lose their black text in the dark theme.
+  if (view.kind === "image") return <img className="h-auto max-w-full self-start rounded-sm bg-white" src={view.source} alt={view.description} />;
   if (view.kind === "note") return <p className={WARNING}>{view.text}</p>;
   if (view.kind === "error") {
     return (

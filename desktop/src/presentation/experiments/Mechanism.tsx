@@ -1,8 +1,9 @@
 import { useState } from "react";
 import { desktop } from "../../application/desktop.js";
+import { when } from "../../application/when.js";
 import { t } from "../../domain/i18n.js";
 import { restoreMeasureText, restoredByLayer, restores, scorerSaysWrong, sweepMeasure, type ExperimentRun, type ModelNode, type RunSummary, type SweepView } from "../../domain/research.js";
-import { Badge } from "../ui/base/Badge.js";
+import { CheckMark } from "../ui/Icons.js";
 import { Button } from "../ui/base/Button.js";
 import { Card } from "../ui/base/Card.js";
 import { Choice } from "../ui/base/Field.js";
@@ -16,8 +17,8 @@ const MOST = 32;
 /** Small quiet text. */
 const MUTED = "text-xs text-muted-foreground";
 /** A heading cell and a body cell of the table that shows which layer brings each sample back. */
-const HEAD_CELL = "px-1 py-0.5 text-center font-medium whitespace-nowrap text-muted-foreground";
-const BODY_CELL = "border-t border-border px-1 py-0.5 text-center align-top";
+const HEAD_CELL = "px-1.5 py-1 text-center whitespace-nowrap";
+const BODY_CELL = "border-t border-border px-1.5 py-1 text-center";
 
 /**
  * Does the mechanism change too? Every layer of one model patched into another, on the samples the scorer marked
@@ -71,14 +72,14 @@ export function Mechanism(props: { projectId: string; run: ExperimentRun | null;
   const summaryText = view && best >= 0 ? `Patching the residual stream after layer ${view.layers[best]} from ${nameOf(view.sourceModelId)} into ${nameOf(view.targetModelId)} restores ${totals[best]} of ${view.samples.length} samples the scorer marked wrong ${measure === "margin" ? "by logit margin" : "by top token"}; by layer ${view.layers.join(", ")}: ${totals.join(" ")}.${topTotals ? ` By top token: ${topTotals.join(" ")}.` : ""}` : "";
 
   return (
-    <Card className="gap-2.5 border-0 bg-panel px-3.5 py-3">
+    <Card>
       {!run || measured.length < 2 ? (
         <div className={MUTED}>{t("Two measured models are needed: one to patch from, one to patch into. Run an experiment that names at least two.")}</div>
       ) : (
         <>
           <div className="flex flex-wrap items-end gap-2">
-            <Choice label={t("Patch into")} className="flex-[1_1_160px]" value={chosenTarget} options={measured.map((id) => ({ value: id, label: nameOf(id) }))} onChange={setTarget} />
-            <Choice label={t("Patch from")} className="flex-[1_1_160px]" value={chosenSource} options={measured.filter((id) => id !== chosenTarget).map((id) => ({ value: id, label: nameOf(id) }))} onChange={setSource} />
+            <Choice label={t("Patch into")} className="flex-[1_1_240px]" value={chosenTarget} options={measured.map((id) => ({ value: id, label: nameOf(id) }))} onChange={setTarget} />
+            <Choice label={t("Patch from")} className="flex-[1_1_240px]" value={chosenSource} options={measured.filter((id) => id !== chosenTarget).map((id) => ({ value: id, label: nameOf(id) }))} onChange={setSource} />
             <Button variant="outline" data-tour="experiments-sweep" disabled={Boolean(busy) || !chosenSource} onClick={() => void sweep()}>
               {t("Sweep every layer on what the scorer marked wrong")}
             </Button>
@@ -88,7 +89,7 @@ export function Mechanism(props: { projectId: string; run: ExperimentRun | null;
           {view ? (
             <>
               <div className="overflow-x-auto">
-                <table className="w-full border-collapse text-xs" aria-label={t("Which layer brings each sample back")}>
+                <table className="w-full text-xs" aria-label={t("Which layer brings each sample back")}>
                   <thead>
                     <tr>
                       <th scope="col" className={HEAD_CELL}>{t("Sample")}</th>
@@ -105,7 +106,7 @@ export function Mechanism(props: { projectId: string; run: ExperimentRun | null;
                           const at = sample.byLayer.find((item) => item.layer === layer);
                           return (
                             <td key={layer} className={BODY_CELL} title={at ? (typeof at.margin === "number" ? t("layer {layer}: ends on {top}, log-prob of expected {logProb}, margin {margin}", { layer, top: JSON.stringify(at.top), logProb: at.expectedLogProb ?? "?", margin: at.margin }) : t("layer {layer}: ends on {top}, log-prob of expected {logProb}", { layer, top: JSON.stringify(at.top), logProb: at.expectedLogProb ?? "?" })) : ""}>
-                              {restores(sample, layer, measure) ? <Badge tone="good" role="img" aria-label={t("restored")}>✓</Badge> : <span className={MUTED} role="img" aria-label={t("not restored")}>·</span>}
+                              {restores(sample, layer, measure) ? <span className="inline-block align-middle text-good" role="img" aria-label={t("restored")}><CheckMark className="size-3.5" /></span> : <span className="text-(--subtle)" role="img" aria-label={t("not restored")}>·</span>}
                             </td>
                           );
                         })}
@@ -126,7 +127,7 @@ export function Mechanism(props: { projectId: string; run: ExperimentRun | null;
                   </tbody>
                 </table>
               </div>
-              <div className={MUTED}>{measure === "margin" ? t("A ✓ means the patched model puts the expected word ahead of its alternative, which is what a two-way scorer judges; it may still end on another word.") : t("A ✓ means the patched model ends on the expected token. Have the program write alternative on each line to count the margin a two-way scorer judges.")} {t("Each column takes the residual stream after that layer from the source, so layers up to it are the source's and the rest stay.")} {view.recordedAt ? t("Recorded {when} and kept with the run.", { when: new Date(view.recordedAt).toLocaleString() }) : ""}</div>
+              <div className={MUTED}>{measure === "margin" ? t("A ✓ means the patched model puts the expected word ahead of its alternative, which is what a two-way scorer judges; it may still end on another word.") : t("A ✓ means the patched model ends on the expected token. Have the program write alternative on each line to count the margin a two-way scorer judges.")} {t("Each column takes the residual stream after that layer from the source, so layers up to it are the source's and the rest stay.")} {view.recordedAt ? t("Recorded {when} and kept with the run.", { when: when(view.recordedAt) }) : ""}</div>
               <Button variant="outline" className="w-fit" onClick={() => void props.onRecord(summaryText)}>
                 {t("Record as an observation")}
               </Button>

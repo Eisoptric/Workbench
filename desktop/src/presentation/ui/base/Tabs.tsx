@@ -1,17 +1,18 @@
 import { Tabs as TabsPrimitive } from "@base-ui/react/tabs";
 import { classes } from "./classes.js";
+import { SEGMENT, SEGMENTS } from "./Segmented.js";
 
 /** Tabs: what holds a list of them and says which is chosen. */
 export function Tabs({ className, ...props }: TabsPrimitive.Root.Props) {
   return <TabsPrimitive.Root data-slot="tabs" className={classes("flex min-w-0 max-w-full flex-col gap-2", className)} {...props} />;
 }
 
-/** The row of tabs. */
+/** The row of tabs. Its own scroll bar would take half its height, so there is none: arrow keys and the wheel move it. */
 export function TabsList({ className, ...props }: TabsPrimitive.List.Props) {
-  return <TabsPrimitive.List data-slot="tabs-list" className={classes("inline-flex h-8 w-fit max-w-full items-center overflow-x-auto rounded-lg bg-muted p-[3px] text-muted-foreground", className)} {...props} />;
+  return <TabsPrimitive.List data-slot="tabs-list" className={classes(SEGMENTS, "flex-none overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden", className)} {...props} />;
 }
 
 /** One tab. */
 export function TabsTrigger({ className, ...props }: TabsPrimitive.Tab.Props) {
-  return <TabsPrimitive.Tab data-slot="tabs-trigger" className={classes("relative inline-flex h-[calc(100%-1px)] shrink-0 items-center justify-center gap-1.5 rounded-md border border-transparent px-2 py-1 text-sm font-medium whitespace-nowrap text-foreground/60 transition-colors group-data-vertical/tabs:w-full group-data-vertical/tabs:justify-start hover:text-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-1 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-50 has-data-[icon=inline-end]:pr-1.5 has-data-[icon=inline-start]:pl-1.5 aria-disabled:pointer-events-none aria-disabled:opacity-50 dark:text-muted-foreground dark:hover:text-foreground group-data-[variant=default]/tabs-list:data-active:shadow-sm [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 data-active:bg-card data-active:text-foreground dark:data-active:border-input dark:data-active:bg-input/30 dark:data-active:text-foreground", className)} {...props} />;
+  return <TabsPrimitive.Tab data-slot="tabs-trigger" className={classes(SEGMENT, "focus-visible:-outline-offset-2 aria-disabled:pointer-events-none aria-disabled:opacity-50 data-active:bg-raised data-active:text-foreground data-active:shadow-sm", className)} {...props} />;
 }

@@ -73,7 +73,7 @@ export function storeChoice(key: string, value: string) {
 export function questionChoice(questions: Question[], choice: string) {
   return choice === "all" ? "" : (questions.find((q) => q.id === choice)?.id ?? questions.at(-1)?.id ?? "");
 }
-export function runHealth(r: ExperimentRun) {
+export function runHealth(r: Pick<ExperimentRun, "status"> & Partial<ExperimentRun>) {
   if (r.sealIntact === false || r.inputsChanged?.length || r.analysisCheck?.state === "mismatch") return "warning";
   if (r.status === "completed") return "done";
   if (["starting", "running", "paused", "stopping"].includes(r.status)) return "active";

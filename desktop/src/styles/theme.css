@@ -28,9 +28,12 @@
   --color-wait: var(--wait);
   --color-info: var(--blue);
   --color-violet: var(--violet);
-  --color-glass: var(--glass);
   --color-stage: var(--stage);
   --color-panel: var(--panel);
+  --color-track: var(--track);
+  --color-raised: var(--raised);
+  --color-field: var(--input);
+  --color-selected: var(--selected);
   --color-series-1: var(--series-1);
   --color-series-2: var(--series-2);
   --color-series-3: var(--series-3);
@@ -39,10 +42,22 @@
   --color-series-6: var(--series-6);
   --color-border: var(--line);
   --color-input: var(--line-strong);
-  --color-ring: var(--subtle);
+  --color-ring: var(--accent);
+  --radius-sm: var(--radius-small);
   --radius-md: var(--radius);
-  --text-sm: var(--text-body);
+  --radius-lg: var(--radius-card);
+  --radius-xl: var(--radius-dialog);
+  --shadow-sm: var(--shadow-chip);
+  --shadow-md: var(--shadow-float);
+  --shadow-lg: var(--shadow-dialog);
+  --text-2xs: var(--text-micro);
+  --text-2xs--line-height: var(--leading-body);
   --text-xs: var(--text-small);
+  --text-xs--line-height: var(--leading-body);
+  --text-sm: var(--text-body);
+  --text-sm--line-height: var(--leading-body);
+  --text-base: var(--text-large);
+  --text-base--line-height: 1.4;
 }
 
 /* What preflight would have done for these elements. In a layer, so any utility wins. */
@@ -64,13 +79,36 @@
     font: inherit;
     color: inherit;
   }
+
+  /* Text for screen readers alone is placed against the pane it scrolls in. Against the window, a long list of samples made
+     the window itself as tall as the list, and showing one of them pushed the title bar out of it. */
+  :is(.overflow-auto, .overflow-y-auto) {
+    position: relative;
+  }
+
+  /* No collapsed borders: WebKit paints one once for each of the two cells that share it, which shows in a line that is a veil. */
+  table {
+    border-collapse: separate;
+    border-spacing: 0;
+  }
+
+  /* A box that grows with its text needs no grip; where a height is set on purpose, or cannot grow, it has one. */
+  [data-slot="textarea"] {
+    resize: vertical;
+  }
+  @supports (field-sizing: content) {
+    [data-slot="textarea"].field-sizing-content {
+      resize: none;
+    }
+  }
 }
 
-/* Floats over the page and blurs what is behind it. For small things that come and go: a blur costs every frame under it, so nothing large or scrolling wears it. */
-@utility glass {
-  background: var(--glass);
-  -webkit-backdrop-filter: blur(24px) saturate(1.3);
-  backdrop-filter: blur(24px) saturate(1.3);
+/* How a dialog arrives. An animation and not a transition: the palette and Settings are mounted already open. */
+@keyframes float-in {
+  from { opacity: 0; scale: 0.985; }
+}
+@keyframes scrim-in {
+  from { opacity: 0; }
 }
 
 /* The assistant's pointer: a ring that spreads and fades where it clicks. */
@@ -82,30 +120,115 @@
   animation: workbench-pointer-ripple 600ms ease-out forwards;
 }
 
-/* The glyph needs a quarter of its width clear on all sides, including in the collapsed rail. */
-.brand-header {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 9px;
+/* ---- What the browser would draw ------------------------------------------------------------------------------------ */
+
+/* The same box as ui/base/Checkbox, for the plain ones. */
+input[type="checkbox"] {
+  -webkit-appearance: none;
+  appearance: none;
   flex: none;
-  padding: 17px 0;
-  margin: 0 4px 10px;
-  border-bottom: 1px solid var(--line);
-  font: 700 22px/1 var(--font-title);
+  width: 16px;
+  height: 16px;
+  margin: 0 4px 0 0;
+  border: 1px solid var(--line-strong);
+  border-radius: 4px;
+  background: var(--input) center / 12px no-repeat;
+  vertical-align: -3px;
+  cursor: pointer;
 }
-[data-platform="darwin"] .brand-header { padding-top: 32px; }
-.brand-header > span > span {
+input[type="checkbox"]:checked {
+  border-color: var(--accent);
+  background-color: var(--accent);
+  background-image: var(--check);
+}
+input[type="checkbox"]:disabled { opacity: 0.5; cursor: default; }
+
+/* `--at` is how far along it is, set beside its value: only then can the part behind the thumb be filled. */
+input[type="range"] {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 16px;
+  margin: 0;
+  background: none;
+  cursor: pointer;
+}
+input[type="range"]::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 2px;
+  background: linear-gradient(var(--accent), var(--accent)) 0 0 / var(--at, 0%) 100% no-repeat, var(--line-strong);
+}
+input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 14px;
+  height: 14px;
+  margin-top: -5px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+/* A number is typed, or changed with the arrow keys: the web view's own steppers are gray blocks in every field. */
+input[type="number"] { appearance: textfield; }
+input[type="number"]::-webkit-inner-spin-button,
+input[type="number"]::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+
+progress {
+  -webkit-appearance: none;
+  appearance: none;
   display: block;
-  margin-top: 3px;
-  font: 500 13px/1.1 var(--font-sans);
-  color: var(--muted);
-  letter-spacing: 0.035em;
+  height: 4px;
+  border: 0;
+  border-radius: 2px;
+  overflow: hidden;
+  background: var(--hover);
 }
-[data-tour="rail"] [aria-current="page"] { box-shadow: inset 3px 0 var(--accent); }
-[data-tour="rail"] [data-group="start"] { margin-top: 14px; }
+progress::-webkit-progress-bar { background: var(--hover); }
+progress::-webkit-progress-value { border-radius: 2px; background: var(--accent); }
+
+input[type="color"] {
+  -webkit-appearance: none;
+  appearance: none;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  padding: 3px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--input);
+  cursor: pointer;
+}
+input[type="color"]::-webkit-color-swatch-wrapper { padding: 0; }
+input[type="color"]::-webkit-color-swatch { border: 0; border-radius: 5px; }
+
+/* What opens in place says so with the menus' own arrow, turned as it opens. */
+summary {
+  list-style: none;
+  cursor: pointer;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+summary::-webkit-details-marker { display: none; }
+summary::before {
+  content: "";
+  display: inline-block;
+  flex: none;
+  width: 14px;
+  height: 14px;
+  margin-right: 6px;
+  vertical-align: -2.5px;
+  background: var(--subtle);
+  -webkit-mask: var(--chevron) center / 14px no-repeat;
+  mask: var(--chevron) center / 14px no-repeat;
+  transition: transform 160ms var(--ease);
+}
+summary:hover::before { background: var(--fg); }
+details[open] > summary::before { transform: rotate(90deg); }
+
+/* ---- Type ----------------------------------------------------------------------------------------------------------- */
+
+/* The brand's titles: Cormorant at a medium weight, drawn in a little, with figures that stand on the line. */
 .page-heading {
-  font: 650 34px/1.14 var(--font-title);
+  font: 500 32px/1.15 var(--font-title);
+  letter-spacing: -0.01em;
   text-wrap: balance;
   overflow-wrap: anywhere;
 }
@@ -113,234 +236,509 @@
   font: 400 18px/1.45 var(--font-reading);
   overflow-wrap: anywhere;
 }
-.section-heading, .study-heading { font: 650 22px/1.3 var(--font-title); }
-.section-heading {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
+.section-heading,
+.study-heading {
+  font: 600 22px/1.25 var(--font-title);
   overflow-wrap: anywhere;
 }
-.section-heading::before { content: "§" / ""; color: var(--off); }
-.section-heading::after {
-  content: "";
-  align-self: center;
-  margin-left: 6px;
-  height: 1px;
-  flex: 1;
-  background: var(--line);
+.page-heading,
+.page-lead,
+.section-heading,
+.study-heading { font-variant-numeric: lining-nums; }
+
+/* A section of a page. Its sign hangs in the margin, so the words, the caption and the rows under them share one edge. */
+.section-heading {
+  position: relative;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+  margin: 40px 0 10px;
 }
-:lang(zh-Hant).page-heading { font-size: 26px; line-height: 1.45; }
-:lang(zh-Hant).page-lead { font-size: 15px; line-height: 1.75; }
-:lang(zh-Hant):is(.section-heading, .study-heading) { font-size: 17px; line-height: 1.6; }
-.research-page { container-type: inline-size; }
-.home-tools {
+.section-heading::before {
+  /* An older web view does not read the second line, which keeps the sign out of what is read aloud. */
+  content: "§";
+  content: "§" / "";
+  position: absolute;
+  right: 100%;
+  margin-right: 8px;
+  font-weight: 500;
+  color: var(--vermilion);
+}
+.section-heading h2 { font: inherit; margin: 0; }
+.section-heading > button { flex: none; }
+.section-heading + :is(p, div.text-xs) { margin-bottom: 8px; }
+
+/* A label in small capitals over a column of facts. */
+.eyebrow {
+  font: 500 var(--text-micro)/1.45 var(--font-sans);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+:lang(zh-Hant).page-heading { font-size: 26px; line-height: 1.4; font-weight: 600; letter-spacing: 0; }
+:lang(zh-Hant).page-lead { font-family: "Noto Serif TC Variable", var(--font-reading); font-size: 15px; line-height: 1.75; }
+:lang(zh-Hant):is(.section-heading, .study-heading) { font-size: 18px; line-height: 1.5; }
+:lang(zh-Hant).section-heading::before { font-size: 21px; line-height: 1.28; }
+:lang(zh-Hant).eyebrow { letter-spacing: 0.04em; text-transform: none; }
+
+/* ---- The frame: the rail and the title bar ------------------------------------------------------------------------------ */
+
+.app-frame > nav { background: var(--rail-wash); }
+.app-frame > .bg-stage { background: var(--stage-wash), var(--stage); }
+
+/* The glyph needs a quarter of its width clear on all sides, including in the collapsed rail. */
+.brand-header {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  flex: none;
+  padding: 8px 6px;
+  margin-bottom: 8px;
+  font: 600 21px/1 var(--font-title);
+}
+/* Under the window's own buttons. */
+[data-platform="darwin"] .brand-header { padding-top: 42px; }
+.brand-header > span > span {
+  display: block;
+  margin-top: 2px;
+  font: 500 11.5px/1.1 var(--font-sans);
+  color: var(--muted);
+  letter-spacing: 0.02em;
+}
+
+/* The pages of the area you are in, under its name. A page's name starts where its area's does: 10px of padding, the
+   18px icon and 10px between. */
+.area-links { display: grid; gap: 1px; margin: 1px 0 8px; }
+.area-links button { padding: 0 10px 0 38px; }
+.area-links button,
+.area-mobile button {
+  height: 28px;
+  border-radius: var(--radius);
+  color: var(--muted);
+  font-size: var(--text-body);
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+}
+.area-links button:not([aria-current]):hover,
+.area-mobile button:not([aria-current]):hover { background: var(--hover); color: var(--fg); }
+.area-links button[aria-current],
+.area-mobile button[aria-current] { font-weight: 600; color: var(--fg); background: var(--selected); }
+
+/* The same pages in a row, when the rail shows only icons. */
+.area-mobile {
+  display: none;
+  align-items: center;
+  gap: 2px;
+  height: 38px;
+  flex: none;
+  overflow-x: auto;
+  padding: 0 14px;
+  border-bottom: 1px solid var(--line);
+  scrollbar-width: none;
+}
+.area-mobile button { flex: none; padding: 0 10px; }
+.area-mobile > span {
+  display: flex;
+  align-items: center;
+  flex: none;
+  height: 14px;
+  margin-right: 6px;
+  padding: 0 12px 0 10px;
+  border-right: 1px solid var(--line-strong);
+  color: var(--muted);
+}
+
+/* A drawing that is a button of its own, in the title bar. */
+.bar-icon {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
-  margin-top: 18px;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  flex: none;
+  border-radius: var(--radius);
+  color: var(--muted);
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
 }
-.home-tools > details { margin: 0; min-width: 0; }
-.home-tools > details[open] { grid-column: 1 / -1; }
-.home-tools summary { color: var(--accent); }
-.home-tools summary::marker { color: var(--gilt); }
-@container (max-width: 570px) {
-  .home-tools { grid-template-columns: 1fr; }
-  .page-heading { font-size: 24px; }
+.bar-icon:hover { background: var(--hover); color: var(--fg); }
+
+/* The question every screen works on, after the project in the title bar. On a screen it does not narrow, it steps back. */
+.study-scope { display: flex; align-items: center; min-width: 0; max-width: 620px; }
+.study-scope > div { min-width: 0; }
+.study-scope[data-shared] [data-slot="select-trigger"] { color: var(--muted); }
+.scope-mark { flex: none; padding: 0 0 2px 8px; font: 600 16px/1 var(--font-title); color: var(--vermilion); }
+
+.app-frame[data-collapsed="true"] [data-tour="rail"] { width: 72px; }
+.app-frame[data-collapsed="true"] [data-tour="rail"] :is(.brand-header > span, button > span, .area-links) { display: none; }
+.app-frame[data-collapsed="true"] [data-tour="rail"] button { justify-content: center; padding-inline: 0; }
+.app-frame[data-collapsed="true"] .brand-header { justify-content: center; padding-inline: 0; }
+.app-frame[data-collapsed="true"] .area-set > [aria-current] { background: var(--selected); }
+.app-frame[data-collapsed="true"] .area-mobile { display: flex; }
+@media (max-width: 1080px) {
+  .area-links,
+  .rail-toggle { display: none; }
+  .area-mobile { display: flex; }
+  .brand-header { justify-content: center; padding-inline: 0; }
+  .area-set > [aria-current] { background: var(--selected); }
 }
+
+/* ---- Pages ----------------------------------------------------------------------------------------------------------- */
+
+/* One width and one left edge for every page, so that nothing moves sideways from one to the next. */
+.research-page {
+  container-type: inline-size;
+  width: 100%;
+  max-width: 1120px;
+  margin-inline: auto;
+  padding: 28px 24px 56px;
+  overflow-wrap: anywhere;
+}
+/* A line of text is read, not scanned: it stops well before the page does. */
+.research-page p:not(.page-lead, .record-line, .home-status) { max-width: 46rem; text-wrap: pretty; }
+.research-page [data-slot="select-trigger"] { min-width: 0; max-width: 100%; }
+
+/* A button's words wrap in a narrow pane instead of running out of it. Its height is then a least height. */
+:is(.task-detail, .research-page) button[data-slot="button"]:is(.h-8, .h-7) {
+  max-width: 100%;
+  height: auto;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  padding-block: 3px;
+}
+:is(.task-detail, .research-page) button[data-slot="button"].h-8 { min-height: 32px; }
+:is(.task-detail, .research-page) button[data-slot="button"].h-7 { min-height: 28px; }
+
+/* Words that lead somewhere, on the page or in a row. */
+.scope-link,
+.run-evidence,
+.run-link,
+.run-name,
+.run-title,
+.study-table button {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  border-radius: var(--radius-small);
+  outline-offset: 3px;
+}
+/* They are pressed a little above and below themselves as well: the words alone are 18px high. */
+:is(.run-evidence, .run-link, .run-title, .study-table button) { position: relative; }
+:is(.run-evidence, .run-link, .run-title, .study-table button)::after { content: ""; position: absolute; inset: -5px 0; }
+.scope-link { min-height: 24px; color: var(--accent); font: 500 var(--text-body)/1.5 var(--font-sans); }
+.run-link { color: var(--accent); font: var(--text-small)/1.5 var(--font-mono); }
+/* The one that is shown already leads nowhere. */
+.scope-link[aria-current="true"] { color: var(--fg); cursor: default; }
+.scope-link:not([aria-current]):hover,
+.run-link:hover,
+.study-table td button:hover { text-decoration: underline; text-underline-offset: 3px; }
+/* What every row of a list offers: there, but quiet until its row is pointed at. */
+.run-evidence { flex: none; color: var(--muted); font-size: var(--text-body); }
+:is(tr, .run-line):hover .run-evidence,
+.run-evidence:is(:hover, :focus-visible, [aria-pressed="true"]) { color: var(--accent); }
+
+/* How a run went, or how a model, a file or a job stands: a dot in the color of the state, and the word. A word is colored
+   as well while something is going on, went wrong or wants you; a gray dot is only a fact. */
+.health-done,
+.health-warning,
+.health-active,
+.health-wait,
+.health-none { display: inline-flex; align-items: baseline; gap: 6px; white-space: nowrap; }
+.health-done::before,
+.health-warning::before,
+.health-active::before,
+.health-wait::before,
+.health-none::before { content: ""; flex: none; align-self: center; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.health-done { color: inherit; }
+.health-done::before { background: var(--ok); }
+.health-active { color: var(--blue); }
+.health-warning { color: var(--off); }
+.health-wait { color: var(--wait); }
+.health-none { color: var(--muted); }
+.health-none::before { background: var(--subtle); }
+
+/* Tables: a hairline between rows and nothing else, figures that line up, and headings quieter than what is under them. */
+.research-page table { font-variant-numeric: tabular-nums lining-nums; }
+.research-page table :is(th, th button) { font: 500 var(--text-small)/1.5 var(--font-sans); color: var(--muted); }
+.study-table { width: 100%; font-size: var(--text-body); text-align: right; }
+.study-table :is(th, td) { padding: var(--cell-y) 10px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+.study-table :is(th, td):first-child { text-align: left; }
+.study-table small { display: block; color: var(--muted); font: var(--text-small)/1.5 var(--font-sans); }
+.study-table td button[aria-pressed="true"]:not(.run-evidence) { margin: -2px -6px; padding: 2px 6px; border-radius: var(--radius-small); background: var(--accent); color: var(--on-accent); }
+.study-table tr:hover > td { background: var(--hover); }
+.study-table tr[data-selected="true"] > td { border-color: transparent; background: var(--selected); }
+.study-table tr[data-selected="true"] > td:first-child { border-radius: var(--radius-small) 0 0 var(--radius-small); }
+.study-table tr[data-selected="true"] > td:last-child { border-radius: 0 var(--radius-small) var(--radius-small) 0; }
+/* Two of them together are one piece, and the line over it goes as well. */
+.study-table tr[data-selected="true"] + tr[data-selected="true"] > td { border-top-left-radius: 0; border-top-right-radius: 0; }
+.study-table tr[data-selected="true"]:has(+ [data-selected="true"]) > td { border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
+.study-table tr:has(+ [data-selected="true"]) > td,
+.study-table thead:has(+ tbody > tr:first-child[data-selected="true"]) th { border-color: transparent; }
+/* A long table of its own, in a box that scrolls, with its headings in view. */
+.results-scroll { max-height: min(60vh, 440px); overflow: auto; margin-bottom: 10px; }
+.results-scroll .study-table th { position: sticky; top: 0; z-index: 1; background: var(--stage); }
+
+.study-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.study-actions > small { color: var(--muted); }
+
+/* Things to open one at a time: closed lines with a hairline between them, what each holds said at its end. */
+.setup { border-top: 1px solid var(--line); }
+.setup > details { border-bottom: 1px solid var(--line); font-size: var(--text-body); }
+.setup > details > summary { display: flex; align-items: center; min-height: 42px; }
+.setup > details > summary small { margin-left: auto; padding-left: 24px; font-weight: 400; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.setup > details[open] { padding-bottom: 20px; }
+
+/* ---- Home --------------------------------------------------------------------------------------------------------------- */
+
+/* Where the work stands, in one line under the question. */
+.home-status { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; margin-top: 10px; color: var(--muted); }
+/* Runs beside results, then what is claimed beside what was found. */
+.home-pair { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0 48px; }
+.home-pair > section { min-width: 0; }
+.run-strip { border-top: 1px solid var(--line); }
+/* The row reaches a little past its words, so they and the line under them keep the page's edge. */
+.run-line { position: relative; display: flex; align-items: center; gap: 12px; margin-inline: -10px; padding: var(--cell-y) 10px; border-radius: var(--radius-small); }
+.run-line::after { content: ""; position: absolute; inset: auto 10px 0; border-bottom: 1px solid var(--line); }
+.run-line:hover { background: var(--hover); }
+.run-line[data-selected="true"] { background: var(--selected); }
+.run-line[data-selected="true"]::after,
+.run-line:has(+ [data-selected="true"])::after { border-color: transparent; }
+.run-strip:has(> .run-line:first-child[data-selected="true"]) { border-color: transparent; }
+.run-name { flex: 1; min-width: 0; font-size: var(--text-body); }
+.run-name strong { font-weight: 500; }
+.run-name small { display: flex; flex-wrap: wrap; gap: 0 4px; color: var(--muted); font: var(--text-small)/1.5 var(--font-sans); }
+.home-pair .study-table { border-top: 1px solid var(--line); }
+.home-pair .study-table :is(th, td):first-child { padding-left: 0; }
+.home-pair .study-table :is(th, td):last-child { padding-right: 0; }
+.preview-foot { margin-top: 10px; font-size: var(--text-small); color: var(--muted); }
+.finding { padding: 10px 0; border-bottom: 1px solid var(--line); }
+.section-heading + .finding { border-top: 1px solid var(--line); }
+.finding-source { display: flex; flex-wrap: wrap; gap: 0 10px; margin-top: 2px; color: var(--muted); font-size: var(--text-small); }
+.finding-source .run-evidence { font: var(--text-small)/1.6 var(--font-mono); }
+/* A verdict is read far more often than it is changed: a word with an arrow until it is pointed at. */
+.verdict { width: auto; min-width: 118px; border-color: transparent; background: none; }
+.verdict:hover { background: var(--hover); }
+@container (max-width: 790px) {
+  .home-pair { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* ---- Experiments ----------------------------------------------------------------------------------------------------------- */
+
+/* The index of runs: one line a run, names in ink, color only for a state. */
+.run-explorer { display: grid; min-width: 0; gap: 12px; margin-top: 20px; }
+.run-index { overflow-x: auto; margin-inline: -10px; }
+.run-index .study-table :is(th, td):first-child { width: 16px; }
+.run-index .study-table :is(th, td):is([data-column="name"], [data-column="status"]) { text-align: left; }
+/* The record under the list starts with a line of its own. */
+.run-index tbody tr:last-child > td { border-bottom-color: transparent; }
+.run-explorer .setup > details:last-child { border-bottom: 0; }
+.run-title { display: inline-flex; align-items: baseline; gap: 9px; font-weight: 500; }
+.run-title small { display: inline; font: var(--text-small)/1 var(--font-mono); }
+.pick-bar { padding: 6px 10px; border-radius: 10px; background: var(--card); }
+.run-explorer.expanded,
+.chart-focus { position: fixed; z-index: 45; inset: 0; margin: 0; padding: 30px; overflow: auto; background: var(--stage); }
+.run-explorer.expanded { align-content: start; grid-auto-rows: max-content; }
+.run-explorer.expanded .run-index { max-height: calc(100vh - 180px); margin-inline: 0; overflow: auto; }
+/* They cover the whole window, so they start under its buttons. */
+[data-platform="darwin"] :is(.run-explorer.expanded, .chart-focus) { padding-top: 48px; }
+
+/* One experiment's record, under its own name. */
+.record-header { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 12px 24px; margin-top: 44px; padding-top: 28px; border-top: 1px solid var(--line); }
+.record-name { flex: 1 1 320px; min-width: 0; }
+.record-title { width: auto; height: auto; min-height: 0; padding: 0; border: 0; background: none; white-space: normal; }
+.record-title [data-slot="select-value"] { font: 600 26px/1.25 var(--font-title); font-variant-numeric: lining-nums; white-space: normal; }
+/* Its arrow follows its last word, also where the name takes two lines. */
+.record-title { display: block; text-align: left; }
+.record-title [data-slot="select-value"] { display: inline; }
+.record-title [data-slot="select-value"] + * { display: inline-flex; margin-left: 8px; vertical-align: 2px; }
+.record-line { margin-top: 4px; color: var(--muted); }
+.record-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.record-links { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1.4fr) 170px; gap: 12px; margin: 18px 0 4px; }
+.experiment-settings { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); align-items: start; gap: 12px; max-width: 46rem; }
+.experiment-settings form { min-width: 0; margin-top: 0; }
+/* Beside another pane a run's id goes under its name and a long state takes two lines, so that the row's last button stays in view. */
+@container (max-width: 840px) {
+  .run-title { flex-direction: column; gap: 0; }
+  .run-title small { line-height: 1.5; }
+  .run-index [data-column="status"] > span { white-space: normal; overflow-wrap: normal; }
+  .run-index .study-table :is(th, td) { padding-inline: 7px; }
+  .run-index .study-table :is(th, td):first-child { padding-left: 10px; }
+  .run-index .study-table :is(th, td):last-child { padding-right: 10px; }
+}
+/* With less still, the time goes, and then the version: both stand in the evidence that the last button opens. */
+@container (max-width: 640px) {
+  .run-index [data-column="updatedAt"] { display: none; }
+}
+@container (max-width: 540px) {
+  .run-index [data-column="version"] { display: none; }
+  .run-index .study-table [data-column="name"] { white-space: normal; overflow-wrap: normal; }
+}
+@container (max-width: 680px) {
+  .record-links,
+  .experiment-settings { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* ---- Lineage ------------------------------------------------------------------------------------------------------------------ */
+
+/* The tree: names on a drawn line, one level in for each branch. A row is as tall as its piece of the line, at every density. */
+.lineage-row { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) 72px 150px; align-items: center; column-gap: 24px; }
+.lineage-tree { display: flex; flex-direction: column; margin-inline: -10px; }
+.lineage-tree > * { position: relative; flex: none; padding-inline: 10px; text-align: left; }
+.lineage-tree > *::after { content: ""; position: absolute; inset: auto 10px 0; border-bottom: 1px solid var(--line); }
+.lineage-tree > button { height: 40px; border-radius: var(--radius-small); }
+.lineage-tree > button:hover { background: var(--hover); }
+.lineage-tree > button:focus-visible { outline-offset: -2px; }
+.lineage-tree > button[aria-pressed="true"] { background: var(--selected); }
+.lineage-tree > button[aria-pressed="true"]::after { border-color: transparent; }
+.lineage-tree > :has(+ [aria-pressed="true"])::after { border-color: transparent; }
+/* Over the hairlines, so that the line goes on from one row to the next. */
+.lineage-track { position: relative; z-index: 1; flex: none; fill: none; stroke: var(--line-strong); }
+.lineage-track circle { fill: var(--bg); stroke: var(--subtle); }
+.lineage-track circle[data-measured] { fill: var(--accent); stroke: var(--accent); }
+/* Without the room, the name comes first: the other columns are in the details as well. */
+@container (max-width: 640px) {
+  .lineage-row { grid-template-columns: minmax(0, 1fr) 72px 140px; column-gap: 16px; }
+  .lineage-row > :nth-child(2) { display: none; }
+}
+@container (max-width: 440px) {
+  /* A state keeps its dot, and its word is in the row's title. */
+  .lineage-row { grid-template-columns: minmax(0, 1fr) 72px 6px; }
+  .lineage-row > :nth-child(4),
+  .lineage-row > :nth-child(4) > span { gap: 0; overflow: hidden; font-size: 0; }
+}
+
+/* ---- Tasks -------------------------------------------------------------------------------------------------------------------------- */
 
 /* Reserve the centre for the task conversation. On small panes the overview scrolls above it. */
 .task-detail { container-type: inline-size; }
-.task-body {
-  display: flex;
-  flex: 1;
-  min-height: 0;
-  overflow-wrap: anywhere;
-}
-.task-overview {
-  flex: none;
-  width: clamp(235px, 31%, 315px);
-  background: var(--panel);
-  border-left: 1px solid var(--line);
-  padding: 16px;
-  overflow: auto;
-}
-.task-body [role="log"] {
-  padding: 20px clamp(14px, 3cqw, 40px);
-}
-.task-detail button[data-slot="button"], .research-page button[data-slot="button"] {
-  max-width: 100%;
-  white-space: normal;
-  overflow-wrap: anywhere;
-  height: auto;
-  min-height: 30px;
-  padding-block: 4px;
-}
+.task-body { display: flex; flex: 1; min-height: 0; overflow-wrap: anywhere; }
+.task-overview { flex: none; width: clamp(240px, 31%, 320px); padding: 14px 16px 24px; overflow: auto; border-left: 1px solid var(--line); background: var(--panel); font-size: var(--text-small); }
+.task-facts { display: grid; gap: 12px; margin-top: 10px; }
+.task-overview > section { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line); }
+.task-overview h3 { margin-bottom: 6px; font-size: var(--text-small); font-weight: 600; }
 @container (max-width: 725px) {
+  /* The task and its state, then a row with what shows at one end and what can be done at the other. */
+  .task-header { flex-wrap: wrap; padding-block: 6px; }
+  .task-header > * { flex: 1 0 100%; }
+  .task-header > :last-child { flex-wrap: wrap; }
+  .task-header > :last-child > :first-child { margin-left: -10px; }
+  .task-header > :last-child > span { display: none; }
   .task-body { flex-direction: column; }
-  .task-overview {
-    order: -1;
-    width: 100%;
-    max-height: 34%;
-    border-left: 0;
-    border-bottom: 1px solid var(--line);
-    padding: 12px;
-  }
-  .task-overview > .grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 145px), 1fr)); }
+  .task-overview { order: -1; width: 100%; max-height: 45%; border-left: 0; border-bottom: 1px solid var(--line); }
+  .task-facts { grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr)); gap: 12px 24px; }
+  .task-facts > :last-child { grid-column: 1 / -1; }
 }
 
-/* Keep tools close to the experiment without separating its name from its results. */
-.experiment-tools {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: start;
-  gap: 6px;
-  margin: 16px 0;
-}
-.experiment-tools > details {
-  min-width: 0;
-  max-width: 100%;
-  margin: 0;
-  padding: 7px 10px;
-  background: var(--card);
-}
-.experiment-tools > details[open] { flex-basis: 100%; padding: 14px; }
-.experiment-tools summary, .remote-settings summary { color: var(--accent); overflow-wrap: anywhere; }
-.experiment-tools > details > summary::marker, .remote-settings > summary::marker { color: var(--gilt); }
-.remote-settings[open] > summary { margin-bottom: 12px; }
-.experiment-settings { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); align-items: end; gap: 12px; }
-.experiment-settings form { margin-top: 0; min-width: 0; }
-.experiment-facts { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-.experiment-facts > :nth-child(-n+2) { grid-column: span 2; }
-.research-page { overflow-wrap: anywhere; }
-.research-page table th { background: var(--panel); color: var(--muted); }
-.research-page table tbody tr:hover { background: var(--hover); }
-.research-page [data-slot="select-trigger"] { min-width: 0; max-width: 100%; }
-@container (max-width: 600px) {
-  .experiment-settings { grid-template-columns: minmax(0, 1fr); }
-  .experiment-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-}
+/* ---- Workspace -------------------------------------------------------------------------------------------------------------------- */
+
+/* The results' head: what to look at, as tall as the other panes' heads, and under it the experiment and what runs it. In a
+   wide pane they share the line. */
 [data-tour="workspace-panels"] { container-type: inline-size; }
-[data-tour="workspace-panels"] > :first-child { max-height: 55%; overflow-y: auto; }
-@container (max-width: 460px) {
-  [data-tour="workspace-panels"] [role="group"] { flex-wrap: wrap; }
-  [data-tour="workspace-panels"] [role="group"] > :first-child { flex-basis: 100%; }
+.results-head { flex: none; max-height: calc(100% - 40px); overflow-y: auto; }
+.results-tabs { gap: clamp(12px, 2.6cqw, 20px); height: 40px; padding: 0 14px; box-shadow: inset 0 -1px var(--line); }
+.results-run { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding: 8px 14px; }
+/* Too narrow for all seven: the row scrolls, and fades where there is more of it. */
+@container (max-width: 440px) {
+  .results-tabs { padding-right: 0; }
+  .results-tabs > * { padding-right: 32px; -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 32px), transparent); mask-image: linear-gradient(90deg, #000 calc(100% - 32px), transparent); }
+}
+@container (min-width: 1040px) {
+  .results-head { display: flex; box-shadow: inset 0 -1px var(--line); }
+  .results-tabs { flex: none; box-shadow: none; }
+  .results-run { flex: 1; flex-wrap: nowrap; justify-content: flex-end; min-width: 0; padding: 0 8px 0 28px; }
+  /* The line under both of them is the head's own, and what is shown starts clear of it. */
+  .results-head + [role="tabpanel"] { border-top-width: 0; }
+  .results-head + [role="tabpanel"]:not(.overflow-hidden) { padding-top: 12px; }
 }
 
-/* Studio has independent panes for reading evidence and editing a working copy. */
-.studio-stack { display: grid; gap: 14px; grid-template-columns: minmax(0,1fr); }
-.studio-grid { display: grid; gap: 14px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
-.studio-grid > *, .studio-row > * { min-width: 0; }
-.studio-row { display: flex; gap: 10px; align-items: end; flex-wrap: wrap; }
-.studio-row > label, .studio-row > div { flex: 1 1 150px; }
+/* ---- Studio ------------------------------------------------------------------------------------------------------------------------- */
+
+/* What is worked on, and narrower beside it what is set about it. */
+.studio-grid { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); gap: 28px 32px; }
+/* Fields share a row; a number and a button take what they need. */
+.studio-row { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; }
+.studio-row > * { min-width: 0; }
+:where(.studio-row) > :is(label, div) { flex: 1 1 150px; }
+.studio-row > label:has(> input[type="number"]) { flex: 0 1 160px; }
 .studio-note { font-size: var(--text-small); color: var(--muted); line-height: 1.6; }
-.studio summary { color: var(--accent); cursor: pointer; font-weight: 600; }
-.studio summary::marker { color: var(--gilt); }
-.studio [data-slot="card"] { min-width: 0; }
-.studio [role="tablist"] { height: auto; flex-wrap: wrap; }
-.studio input[type="checkbox"], .studio input[type="range"] { accent-color: var(--accent); }
-@container (max-width: 690px) {
-  .studio-grid { grid-template-columns: minmax(0,1fr); }
-}
-
-/* Keep workflow tools reachable in the system web view, including when the assistant is open. */
-.studio [data-slot="tabs-list"] {
-  height: auto;
-  flex-wrap: wrap;
-  gap: 3px;
-  padding: 4px;
-  width: 100%;
-}
-.studio [data-slot="tabs-trigger"] { height: 30px; }
-.studio summary { cursor: pointer; overflow-wrap: anywhere; }
-.studio table small { color: var(--muted-foreground); line-height: 1.5; }
 .studio pre { overflow-wrap: anywhere; }
+@container (max-width: 690px) {
+  .studio-grid { grid-template-columns: minmax(0, 1fr); }
+}
 
-/* Research navigation and data density. The editor keeps its own independent font metrics. */
-.app-frame{--cell-y:9px;--study-gap:16px;--table-size:13px;--rail-width:192px}
-.app-frame[data-density=comfortable]{--cell-y:14px;--study-gap:22px;--table-size:14px;--text-body:14px;--text-small:13px}
-.app-frame[data-density=compact]{--cell-y:5px;--study-gap:10px;--table-size:12px;--text-body:12px;--text-small:11px}
-.app-frame button:focus-visible,.app-frame summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-.area-set{margin-top:3px}
-.area-links{display:grid;margin:3px 0 8px 19px;padding-left:10px;border-left:1px solid var(--line-strong);gap:2px}
-.area-links button,.area-mobile button,.rail-toggle,.switch-theme,.scope-link,.run-name,.study-table button,.reader-papers>button:not([data-slot]){font:inherit;border:none;background:transparent;color:inherit;text-align:left;cursor:pointer}
-.area-links button,.area-mobile button,.rail-toggle{border-radius:5px;padding:6px 9px;color:var(--muted);font-size:12px}
-.area-links button[aria-current],.area-mobile button[aria-current]{font-weight:650;color:var(--accent);background:var(--card)}
-.area-mobile{display:none}
-.switch-theme{font-size:19px;padding:0 6px}
-.scope-link,.study-table button{color:var(--accent);font-size:var(--table-size);font-weight:550}
-.scope-link:hover,.study-table button:hover{text-decoration:underline}
-.area-links button:hover,.rail-toggle:hover,.switch-theme:hover,.area-mobile button:hover,.reader-papers button:hover{background:var(--hover)}
-.study-scope{display:flex;align-items:center;gap:12px;padding:7px 20px;border-bottom:1px solid var(--line);font-size:12px}
-.study-scope>div{flex:1;max-width:760px}
-.study-scope [data-slot=select-trigger]{background:var(--card);height:32px}
-.study-scope [data-slot=select-trigger] span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.scope-tag,.scope-status{color:var(--muted);white-space:nowrap}
-.study-scope .scope-link{margin-left:auto;flex:none}
-.study-caption{padding:7px 12px;font-size:12px;background:var(--selected);text-overflow:ellipsis;overflow:hidden;white-space:nowrap;flex:none}
-.app-frame[data-collapsed=true] [data-tour=rail]{width:68px}
-.app-frame[data-collapsed=true] [data-tour=rail] :is(.brand-header>span,button>span,.area-links){display:none}
-.app-frame[data-collapsed=true] [data-tour=rail] button{justify-content:center;padding-inline:0}
-.app-frame[data-collapsed=true] .area-mobile{display:flex;gap:5px;flex-wrap:wrap;padding:5px 12px}
-@media(max-width:1080px){.area-links,.rail-toggle{display:none}.area-mobile{display:flex;gap:5px;flex-wrap:wrap;padding:5px 12px}}
-@media(max-width:920px){.density-switch,.scope-tag,.scope-status{display:none}.study-scope{padding:6px 9px}}
-.study-actions{display:flex;gap:9px;align-items:center;flex-wrap:wrap}
-.study-actions>small{color:var(--muted)}
-.overview,.run-explorer{display:grid;min-width:0;gap:var(--study-gap);margin:var(--study-gap) 0}
-.study-totals{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
-.study-totals>div{display:flex;flex-wrap:wrap;align-items:baseline;gap:10px;border-top:1px solid var(--line-strong);padding:10px 0;color:var(--muted);font-size:var(--table-size)}
-.study-totals strong{font:600 28px/1 var(--font-title);color:var(--accent)}
-.overview-columns{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.2fr);gap:24px}
-.overview-columns h2,.reader-page h2,.proof-panel h2{font:600 22px/1.35 var(--font-title);margin:0 0 10px}
-.overview-columns section{min-width:0}
-.overview-columns p,.study-note,.reader-page p{font-size:var(--table-size);line-height:1.65;margin:6px 0 12px;white-space:pre-wrap;overflow-wrap:anywhere}
-.study-note{border-left:2px solid var(--gilt);background:var(--panel);padding:10px 14px}
-.run-strip{max-height:344px;overflow:auto;margin-bottom:10px}
-.run-line{display:flex;gap:9px;align-items:center;padding:var(--cell-y) 9px;border-bottom:1px solid var(--line)}
-.run-line[data-selected=true],.study-table tr[data-selected=true]{background:var(--selected)}
-.run-line .scope-link{flex:none;margin-left:auto}
-.run-name{overflow-wrap:anywhere;font-size:var(--table-size)}
-.study-table small,.run-name small,.reader-papers small{display:block;color:var(--muted);font:var(--text-small)/1.5 var(--font-sans)}
-.results-scroll{max-height:365px;overflow:auto;margin-bottom:10px}
-.study-table{width:100%;font-size:var(--table-size);border-collapse:collapse;text-align:right;font-variant-numeric:tabular-nums}
-.study-table th{position:sticky;top:0;z-index:1;font-weight:500;background:var(--panel)}
-.study-table :is(th,td){padding:var(--cell-y) 9px;border-bottom:1px solid var(--line);white-space:nowrap}
-.study-table td:first-child,.study-table th:first-child,.run-explorer .study-table :is(th,td):nth-child(2){text-align:left}
-.study-table td button{font-variant-numeric:tabular-nums;border-radius:4px;padding:2px 5px}
-.study-table td button[aria-pressed=true]{background:var(--accent);color:var(--on-accent)}
-.study-table th button{color:var(--muted);font-size:var(--text-small)}
-.field-options{position:relative}
-.field-options>div{position:absolute;display:grid;gap:8px;top:28px;z-index:6;padding:12px;min-width:150px;background:var(--elevated);box-shadow:var(--shadow-md);border:1px solid var(--line);border-radius:7px}
-.field-options summary{cursor:pointer}
-.health-done{color:var(--ok)}.health-warning{color:var(--off)}.health-active{color:var(--wait)}
-.run-explorer.expanded,.chart-focus{position:fixed;inset:0;z-index:45;background:var(--stage);padding:30px;display:block;overflow:auto;margin:0}
-.run-explorer.expanded .results-scroll{max-height:calc(100vh - 180px);margin:20px 0}
-.chart-focus .studio-grid{display:block}.chart-focus .studio-grid>div:nth-child(2){display:none}
-.proof-panel{width:min(385px,42%);flex:none;overflow:auto;background:var(--panel);padding:15px 17px;overflow-wrap:anywhere;border-left:1px solid var(--line)}
-.proof-panel header{display:flex;align-items:center;justify-content:space-between;margin-bottom:15px;color:var(--accent)}
-.proof-panel header button{border:none;background:none;font-size:22px;cursor:pointer;color:var(--fg)}
-.proof-panel .proof-number{font:500 26px/1.4 var(--font-mono);display:block;color:var(--accent)}
-.proof-panel [aria-label] {min-width:0}
-.proof-panel details{margin:12px 0}
-.proof-panel [role=region] .grid{grid-template-columns:1fr}
-@media(max-width:1100px){.proof-panel{position:absolute;inset:0 0 0 auto;z-index:30;width:min(420px,96%);box-shadow:var(--shadow-md)}}
-.reading-room{display:grid;grid-template-columns:minmax(165px,.75fr) minmax(310px,1.65fr) minmax(240px,1fr);gap:var(--study-gap);align-items:start}
-.reader-papers,.reader-page,.reader-notes{overflow:auto;max-height:72vh;min-width:0;border:1px solid var(--line);border-radius:8px;padding:13px;background:var(--card)}
-.reader-papers{grid-column:1;grid-row:1/3;display:grid;gap:8px}
-.reader-papers>button:not([data-slot]){padding:9px;border-bottom:1px solid var(--line);font-size:var(--table-size);overflow-wrap:anywhere}
-.reader-papers>button[data-current=true]{background:var(--selected);border-radius:5px}
-.reader-tools{grid-column:2/4;max-height:32vh;overflow:auto}
-.reader-page{grid-row:2;grid-column:2}
-.reader-notes{grid-row:2;grid-column:3}
-.reader-notes details label{margin:8px 0}
-.reader-page textarea{min-height:120px}
-@container(max-width:790px){.overview-columns{grid-template-columns:1fr}.study-totals{grid-template-columns:1fr 1fr}.reading-room{display:flex;flex-direction:column}.reading-room>*{width:100%;max-height:none}.reader-papers,.reader-tools{max-height:250px}}
-.research-page:has(.overview) {max-width:1120px}
-.research-page:has(.overview)>.page-heading {font-size:clamp(23px,2vw,31px);line-height:1.38}
-.overview .study-totals strong,.study-table,.proof-number{font-variant-numeric:tabular-nums lining-nums}
-.overview .study-totals strong{font-family:var(--font-mono);font-size:23px}
-.research-page:has(.run-explorer){max-width:1280px}
-.reader-papers button[data-current=true]{box-shadow:inset 3px 0 var(--accent)}
+/* LaTeX: the source and what it became, side by side in one frame, down to the foot of the window. Its panes scroll and its page
+   does not, unless the window is too low for them. A web view that does not know :has() gives them a height of their own. */
+.paper-desk { display: flex; flex-direction: column; gap: 14px; }
+.paper-panes { display: grid; grid-template: minmax(0, 1fr) / repeat(2, minmax(0, 1fr)); height: 62vh; min-height: 340px; overflow: hidden; border: 1px solid var(--line); border-radius: var(--radius-card); }
+.paper-panes > :last-child { border-left: 1px solid var(--line); }
+.paper-bar { display: flex; flex-wrap: wrap; align-items: center; flex: none; gap: 4px 16px; min-height: 40px; padding: 4px 12px; border-bottom: 1px solid var(--line); font-size: var(--text-small); }
+.studio:has(.paper-desk) { display: flex; flex-direction: column; min-height: 100%; padding-bottom: 22px; }
+.studio:has(.paper-desk) > div,
+.studio:has(.paper-desk) .paper-desk { flex: 1; display: flex; flex-direction: column; }
+.studio:has(.paper-desk) .paper-panes { flex: 1 1 0; height: auto; }
+@container (max-width: 690px) {
+  .paper-panes { grid-template: repeat(2, minmax(320px, 1fr)) / minmax(0, 1fr); min-height: 680px; }
+  .paper-panes > :last-child { border-top: 1px solid var(--line); border-left: 0; }
+}
 
-/* The warm wash: a faint gradient behind the work area and down the rail, over the theme's plain gray. */
-.app-frame>nav{background:var(--rail-wash)}
-.app-frame>.bg-stage{background:var(--stage-wash),var(--stage)}
+/* A few counts across the top of a page. */
+.study-totals { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; }
+.study-totals > div { display: flex; flex-wrap: wrap; align-items: baseline; gap: 10px; padding: 12px 0; border-top: 1px solid var(--line-strong); color: var(--muted); }
+.study-totals strong { font: 500 30px/1 var(--font-title); font-variant-numeric: lining-nums tabular-nums; color: var(--fg); }
+/* The figure alone, as large as leaves its controls in the window. */
+.chart-focus .studio-grid { display: block; width: min(100%, calc((100vh - 360px) * 1.778)); margin-inline: auto; }
+
+/* A paper: the list, the page, and what you make of it, side by side with nothing drawn around them. */
+.reading-room { display: grid; grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.75fr) minmax(0, 1fr); align-items: start; gap: 28px 40px; margin-top: 20px; padding-top: 24px; border-top: 1px solid var(--line); }
+.reader-list,
+.reader-notes { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+/* The list stays beside a long paper, and scrolls by itself. */
+.reader-list { position: sticky; top: 20px; }
+.reader-papers { display: flex; flex-direction: column; gap: 1px; max-height: calc(100vh - 230px); margin-inline: -10px; padding-inline: 10px; overflow: auto; }
+.reader-papers > * { flex: none; }
+/* Until a paper is open there are no notes, and what to do next has their room too. */
+.reader-page:last-child { grid-column: 2 / 4; }
+@container (max-width: 900px) {
+  .reading-room { grid-template-columns: 210px minmax(0, 1fr); column-gap: 32px; }
+  .reader-list { grid-row: 1 / 3; }
+  .reader-page:last-child { grid-column: 2; }
+}
+@container (max-width: 790px) {
+  .study-totals { grid-template-columns: 1fr 1fr; }
+}
+@container (max-width: 640px) {
+  .reading-room { grid-template-columns: minmax(0, 1fr); }
+  .reader-list { position: static; grid-row: auto; }
+  .reader-page:last-child { grid-column: 1; }
+  .reader-papers { max-height: 250px; }
+}
+
+/* A list that scrolls inside the page fades at its foot where there is more of it; at its end it is all there. */
+.fades { padding-bottom: 20px; -webkit-mask-image: linear-gradient(#000 calc(100% - 20px), transparent); mask-image: linear-gradient(#000 calc(100% - 20px), transparent); }
+
+/* A box as tall as its words in every web view: a copy of them that is not drawn holds the room. */
+.grows { display: grid; grid-template-columns: minmax(0, 1fr); }
+.grows > *,
+.grows::after { grid-area: 1 / 1; }
+.grows::after { content: attr(data-text) " "; visibility: hidden; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* ---- The evidence inspector, beside whatever it is opened from --------------------------------------------------------------- */
+
+.proof-panel { flex: none; width: min(385px, 42%); padding: 14px 18px 24px; overflow: auto; overflow-wrap: anywhere; border-left: 1px solid var(--line); background: var(--panel); }
+.proof-panel header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; color: var(--muted); font-size: var(--text-small); }
+.proof-panel .proof-number { display: block; font: 500 26px/1.4 var(--font-mono); font-variant-numeric: tabular-nums lining-nums; }
+.proof-panel [aria-label] { min-width: 0; }
+.proof-panel > [role="region"] { margin-top: 14px; }
+.proof-panel details { margin: 12px 0; }
+.proof-scrim { display: none; }
+@media (max-width: 900px) {
+  .proof-panel { position: absolute; inset: 0 0 0 auto; z-index: 30; width: min(420px, 96%); box-shadow: var(--shadow-dialog); }
+  .proof-scrim { position: absolute; inset: 0; z-index: 29; display: block; background: var(--scrim); }
+}
+/* In the assistant's place it is as wide as that is. */
+[data-split="assistant"] .proof-panel { position: static; flex: 1; width: auto; min-height: 0; border-left: 0; box-shadow: none; }

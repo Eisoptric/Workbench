@@ -2,6 +2,19 @@ import type { TrainingMetric, TrainingMetricsPage } from "./research.js";
 
 type Point = { step: number; value: number; index: number };
 
+/** Round numbers for an axis, about `count` steps of them: the first is not above `low`, the last not below `high`. */
+export function axisTicks(low: number, high: number, count = 4): number[] {
+  // A range that twelve digits cannot show is only rounding: the axis is then the one of the value itself.
+  const size = Math.max(Math.abs(low), Math.abs(high));
+  const rough = (high - low > size * 1e-9 ? high - low : size || 1) / count;
+  const unit = 10 ** Math.floor(Math.log10(rough));
+  const step = unit * ([1, 2, 2.5, 5].find((times) => unit * times >= rough) ?? 10);
+  const first = Math.floor(low / step);
+  const last = Math.max(Math.ceil(high / step), first + 1);
+  // Twelve digits: a multiple of a step such as 0.2 is not left as 0.6000000000000001.
+  return Array.from({ length: last - first + 1 }, (_, index) => Number(((first + index) * step).toPrecision(12)));
+}
+
 /** Keep both extremes of each consecutive bucket in source order. Doubling the bucket size
  * merges old buckets without rereading events. The endpoints stay visible even in a flat series. */
 export class MetricSeries {

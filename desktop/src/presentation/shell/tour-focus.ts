@@ -6,6 +6,15 @@ export interface TourBox {
   height: number;
 }
 
+/**
+ * The element marked as a place, among those on the screen now. The last one marked: a page's own row in the rail comes
+ * after its area's, and its tab after both when the rail shows only icons.
+ */
+export function markedPlace(id: string): HTMLElement | null {
+  const marked = [...document.querySelectorAll<HTMLElement>(`[data-tour="${id}"]`)].filter((element) => element.getClientRects().length > 0);
+  return marked.at(-1) ?? null;
+}
+
 /** How long a window out of sight waits between measurements: the system stops animation frames for it. */
 const OUT_OF_SIGHT_MS = 250;
 

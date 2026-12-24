@@ -19,7 +19,7 @@ export function formatBytes(bytes: number): string {
 }
 
 /**
- * Settings → Storage: the private snapshots the app keeps of project folders outside git (to review and revert what
+ * Settings → General → Storage: the private snapshots the app keeps of project folders outside git (to review and revert what
  * shell commands change there), with their size; each can be deleted, or all, after a confirmation.
  */
 export function SnapshotStorage(props: { onError: (message: string) => void }) {
@@ -77,7 +77,7 @@ export function SnapshotStorage(props: { onError: (message: string) => void }) {
       {storage?.folders.map((item) => (
         <SettingsRow key={item.id}>
           <RowText>
-            <RowLabel className="font-mono text-xs break-words" title={item.folder ?? item.id}>{item.folder ?? t("Unknown folder ({id})", { id: item.id })}</RowLabel>
+            <RowLabel className="font-mono text-xs font-normal" title={item.folder ?? item.id}>{item.folder ?? t("Unknown folder ({id})", { id: item.id })}</RowLabel>
             <RowDescription>{formatBytes(item.bytes)}</RowDescription>
           </RowText>
           <Button type="button" variant="outline" size="small" disabled={busy} onClick={() => void remove(item.id, item.folder)}>{t("Delete")}</Button>

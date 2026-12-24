@@ -8,11 +8,12 @@ import { Button } from "../ui/base/Button.js";
 import { Choice } from "../ui/base/Field.js";
 import { Input } from "../ui/base/Input.js";
 import { Switch } from "../ui/base/Switch.js";
-import { InlineForm, Pills, RowDescription, RowLabel, RowText, SectionTitle, SettingsCard, SettingsRow } from "./Parts";
+import { CheckMark, MoonIcon, SunIcon } from "../ui/Icons.js";
+import { Pills, RowDescription, RowLabel, RowText, Section, SettingsCard, SettingsRow, Status } from "./Parts";
 import { chooseLanguage, languageChoice } from "../../application/language";
 import { t } from "../../domain/i18n";
 import { sandboxReason } from "../../domain/sandbox";
-import { MoonIcon, SunIcon } from "./SettingsIcons";
+import type { Density } from "../../domain/study-scope.js";
 import { ClaudeCodeLogin, CodexLogin, ProgramGate } from "./ProgramAccess";
 
 /** Settings → General → Command line: install the `workbench` command, which runs this app's own CLI. */
@@ -33,8 +34,7 @@ function CommandLine(props: { onError: (message: string) => void }) {
     },
   });
   return (
-    <div>
-      <SectionTitle>{t("Command Line")}</SectionTitle>
+    <Section title={t("Command Line")}>
       <SettingsCard>
         <SettingsRow>
           <RowText>
@@ -45,12 +45,16 @@ function CommandLine(props: { onError: (message: string) => void }) {
               {status?.installed && !status.onPath ? " " + t('Add {folder} to your PATH to type just "workbench".', { folder: status.folder ?? "" }) : ""}
             </RowDescription>
           </RowText>
-          <Button type="button" variant="default" size="small" disabled={install.isPending || status?.current === true} onClick={() => install.mutate()}>
-            {status?.current ? t("Installed") : status?.installed ? t("Reinstall") : install.isPending ? t("Installing…") : t("Install")}
-          </Button>
+          {status?.current ? (
+            <Status state="good">{t("Installed")}</Status>
+          ) : (
+            <Button type="button" variant="outline" size="small" disabled={install.isPending} onClick={() => install.mutate()}>
+              {status?.installed ? t("Reinstall") : install.isPending ? t("Installing…") : t("Install")}
+            </Button>
+          )}
         </SettingsRow>
       </SettingsCard>
-    </div>
+    </Section>
   );
 }
 
@@ -87,13 +91,20 @@ function SandboxSetup(props: { onError: (message: string) => void }) {
         </RowDescription>
       </RowText>
       {status.setup ? (
-        <Button type="button" variant="default" size="small" disabled={setUp.isPending} onClick={() => setUp.mutate()}>
+        <Button type="button" variant="outline" size="small" disabled={setUp.isPending} onClick={() => setUp.mutate()}>
           {setUp.isPending ? t("Setting up…") : t("Set up")}
         </Button>
       ) : null}
     </SettingsRow>
   );
 }
+
+/** The sandbox's choices for a command, each with what it lets one write. */
+const SANDBOX_MODES: { value: SandboxMode; label: string; hint: string }[] = [
+  { value: "workspace-write", label: t("Workspace"), hint: t("Only in the project folder, plus temp and cache folders, so a stray rm or script can't touch anything else.") },
+  { value: "read-only", label: t("Read-only"), hint: t("Nowhere.") },
+  { value: "off", label: t("Off"), hint: t("Anywhere you can: commands run as you.") },
+];
 
 /** The background model choice for letting the agent's own model do the work, since a choice cannot be empty. */
 const AUTOMATIC_MODEL = "automatic";
@@ -105,6 +116,8 @@ export function General(props: {
   onError: (message: string) => void;
   theme?: "light" | "dark";
   onSetTheme?: (theme: "light" | "dark") => void;
+  density?: Density;
+  onSetDensity?: (density: Density) => void;
   onToggleTheme?: () => void;
 }) {
   const [name, setName] = useState(props.profile.name);
@@ -194,22 +207,55 @@ export function General(props: {
     }
   }
 
-  const themeButtons = (
-    <Pills
-      label={t("Theme")}
-      value={props.theme}
-      options={[["light", t("Light"), <SunIcon key="sun" />], ["dark", t("Dark"), <MoonIcon key="moon" />]] as const}
-      onChoose={(value) => {
-        if (props.onSetTheme) props.onSetTheme(value);
-        else if (props.theme !== value) props.onToggleTheme?.();
-      }}
-    />
-  );
-
   return (
-    <div className="flex max-w-[760px] flex-col gap-5">
-      <div>
-        <SectionTitle>{t("General")}</SectionTitle>
+    <>
+      <Section title={t("Appearance")}>
+        <SettingsCard>
+          <SettingsRow>
+            <RowText>
+              <RowLabel>{t("Theme")}</RowLabel>
+              <RowDescription>{t("Light or dark appearance.")}</RowDescription>
+            </RowText>
+            <Pills
+              label={t("Theme")}
+              value={props.theme}
+              options={[["light", t("Light"), <SunIcon key="sun" />], ["dark", t("Dark"), <MoonIcon key="moon" />]] as const}
+              onChoose={(value) => {
+                if (props.onSetTheme) props.onSetTheme(value);
+                else if (props.theme !== value) props.onToggleTheme?.();
+              }}
+            />
+          </SettingsRow>
+          <SettingsRow>
+            <RowText>
+              <RowLabel>{t("Display density")}</RowLabel>
+              <RowDescription>{t("How much fits on the screen: text size and the height of rows.")}</RowDescription>
+            </RowText>
+            <Pills
+              label={t("Display density")}
+              value={props.density}
+              options={[["comfortable", t("Comfortable")], ["standard", t("Standard")], ["compact", t("Compact")]] as const}
+              onChoose={(value) => props.onSetDensity?.(value)}
+            />
+          </SettingsRow>
+          <SettingsRow>
+            <RowText>
+              <RowLabel>{t("Language")}</RowLabel>
+              <RowDescription>{t("The interface's language. The app reloads to show it.")}</RowDescription>
+            </RowText>
+            <Pills
+              label={t("Language")}
+              value={languageChoice()}
+              options={[["auto", t("System")], ["en", "English"], ["zh-Hant", "繁體中文"]] as const}
+              onChoose={(value) => {
+                if (value !== languageChoice()) chooseLanguage(value);
+              }}
+            />
+          </SettingsRow>
+        </SettingsCard>
+      </Section>
+
+      <Section title={t("Agents")}>
         <SettingsCard>
           <SettingsRow>
             <RowText>
@@ -231,70 +277,11 @@ export function General(props: {
           </SettingsRow>
           <SettingsRow>
             <RowText>
-              <RowLabel>{t("Theme")}</RowLabel>
-              <RowDescription>{t("Light or dark appearance.")}</RowDescription>
+              <RowLabel>{t("Memory")}</RowLabel>
+              <RowDescription>{t("Every few turns, the app notes durable facts from the chat (how you like to work, a project's conventions) and gives them to agents in later chats. Read and edit the notes under Memory.")}</RowDescription>
             </RowText>
-            {themeButtons}
+            <Switch checked={memory} aria-label={t("Memory")} onCheckedChange={(next) => void chooseFlag("memory", next)} />
           </SettingsRow>
-          <SettingsRow>
-            <RowText>
-              <RowLabel>{t("Language")}</RowLabel>
-              <RowDescription>{t("The interface's language. The app reloads to show it.")}</RowDescription>
-            </RowText>
-            <Pills
-              label={t("Language")}
-              value={languageChoice()}
-              options={[["auto", t("System")], ["en", "English"], ["zh-Hant", "繁體中文"]] as const}
-              onChoose={(value) => {
-                if (value !== languageChoice()) chooseLanguage(value);
-              }}
-            />
-          </SettingsRow>
-        </SettingsCard>
-      </div>
-
-      <div>
-        <SectionTitle>{t("Computer use")}</SectionTitle>
-        <SettingsCard>
-          <ComputerPermissions />
-        </SettingsCard>
-      </div>
-
-      <div>
-        <SectionTitle>{t("Storage")}</SectionTitle>
-        <SettingsCard>
-          <SnapshotStorage onError={props.onError} />
-        </SettingsCard>
-      </div>
-
-      <div>
-        <SectionTitle>Claude Code</SectionTitle>
-        <SettingsCard>
-          <ProgramGate id="claude-code">
-            <ClaudeCodeLogin />
-          </ProgramGate>
-          <SettingsRow>
-            <RowText>
-              <RowLabel>{t("Use the project's Claude Code settings")}</RowLabel>
-              <RowDescription>{t("Claude Code loads the chat's project")} <code>.claude/settings.json</code>{t(": its hooks, permission rules and settings, as it would in a terminal there. Your own Claude settings are never loaded. Off by default, since a project's hooks run commands.")}</RowDescription>
-            </RowText>
-            <Switch checked={claudeProjectSettings} aria-label={t("Use the project's Claude Code settings")} onCheckedChange={(next) => void chooseClaudeProjectSettings(next)} />
-          </SettingsRow>
-        </SettingsCard>
-      </div>
-
-      <div>
-        <SectionTitle>Codex</SectionTitle>
-        <SettingsCard>
-          <ProgramGate id="codex">
-            <CodexLogin />
-          </ProgramGate>
-        </SettingsCard>
-      </div>
-
-      <div>
-        <SectionTitle>{t("Models")}</SectionTitle>
-        <SettingsCard>
           <SettingsRow>
             <RowText>
               <RowLabel>{t("Background Model")}</RowLabel>
@@ -303,26 +290,13 @@ export function General(props: {
               </RowDescription>
             </RowText>
             <Choice
-              className="w-45"
+              className="w-48"
               ariaLabel={t("Background model")}
               value={backgroundModelId || AUTOMATIC_MODEL}
               disabled={!backgroundChoices.length && !backgroundModelId}
               options={[{ value: AUTOMATIC_MODEL, label: t("Automatic") }, ...backgroundChoices.map((item) => ({ value: item.id, label: item.name }))]}
               onChange={(next) => void chooseBackgroundModel(next === AUTOMATIC_MODEL ? "" : next)}
             />
-          </SettingsRow>
-        </SettingsCard>
-      </div>
-
-      <div>
-        <SectionTitle>{t("Agents")}</SectionTitle>
-        <SettingsCard>
-          <SettingsRow>
-            <RowText>
-              <RowLabel>{t("Memory")}</RowLabel>
-              <RowDescription>{t("Every few turns, the app notes durable facts from the chat (how you like to work, a project's conventions) and gives them to agents in later chats. Read and edit the notes under Memory.")}</RowDescription>
-            </RowText>
-            <Switch checked={memory} aria-label={t("Memory")} onCheckedChange={(next) => void chooseFlag("memory", next)} />
           </SettingsRow>
           <SettingsRow>
             <RowText>
@@ -339,29 +313,23 @@ export function General(props: {
             <Switch checked={planApproval} aria-label={t("Plan approval")} onCheckedChange={(next) => void chooseFlag("planApproval", next)} />
           </SettingsRow>
         </SettingsCard>
-      </div>
+      </Section>
 
-      <CommandLine onError={props.onError} />
-
-      <div>
-        <SectionTitle>{t("Sandbox")}</SectionTitle>
+      <Section title={t("Sandbox")}>
         <SettingsCard>
           <SettingsRow>
             <RowText>
               <RowLabel>{t("Commands")}</RowLabel>
               <RowDescription>
                 {t("Where a shell command run by an agent may write. ")}
-                <strong>{t("Workspace")}</strong>
-                {t(" confines it to the project folder (plus temp and cache folders) with the operating system's sandbox, so a stray ")}
-                <code>rm</code>
-                {t(" or a script cannot touch anything else; ")}
-                <strong>{t("Read-only")}</strong>
-                {t(" lets it write nowhere; ")}
-                <strong>{t("Off")}</strong>
-                {t(" runs it as you. An agent can ask to run one command outside the sandbox, which shows an approval card. macOS and Linux (with bubblewrap) sandbox; Windows does after a one-time setup. A project can override this.")}
+                {SANDBOX_MODES.find((mode) => mode.value === sandbox.mode)?.hint}
               </RowDescription>
+              <details className="mt-1 text-xs text-muted-foreground">
+                <summary>{t("How it works")}</summary>
+                <p className="mt-1.5 max-w-[34rem] text-pretty">{t("An agent can ask to run a single command outside the sandbox, which shows an approval card. Sandboxing works on macOS and Linux (with bubblewrap), and on Windows after a one-time setup by an administrator (a row below offers it), where a sandboxed command cannot reach servers on this computer (localhost). A project can override this.")}</p>
+              </details>
             </RowText>
-            <Choice ariaLabel={t("Sandbox mode")} value={sandbox.mode} options={[{ value: "workspace-write", label: t("Workspace") }, { value: "read-only", label: t("Read-only") }, { value: "off", label: t("Off") }]} onChange={(next) => void chooseSandbox({ ...sandbox, mode: next as SandboxMode })} />
+            <Choice className="w-36 self-start" ariaLabel={t("Sandbox mode")} value={sandbox.mode} options={SANDBOX_MODES} onChange={(next) => void chooseSandbox({ ...sandbox, mode: next as SandboxMode })} />
           </SettingsRow>
           <SettingsRow>
             <RowText>
@@ -372,34 +340,77 @@ export function General(props: {
           </SettingsRow>
           <SandboxSetup onError={props.onError} />
         </SettingsCard>
-      </div>
+      </Section>
 
-      <div>
-        <SectionTitle>{t("Workspace")}</SectionTitle>
+      <Section title={t("Computer use")}>
+        <SettingsCard>
+          <ComputerPermissions />
+        </SettingsCard>
+      </Section>
+
+      <Section title="Claude Code">
+        <SettingsCard>
+          <ProgramGate id="claude-code">
+            <ClaudeCodeLogin />
+          </ProgramGate>
+          <SettingsRow>
+            <RowText>
+              <RowLabel>{t("Use the project's Claude Code settings")}</RowLabel>
+              <RowDescription>{t("Claude Code loads the chat's project")} <code>.claude/settings.json</code>{t(": its hooks, permission rules and settings, as it would in a terminal there. Your own Claude settings are never loaded. Off by default, since a project's hooks run commands.")}</RowDescription>
+            </RowText>
+            <Switch checked={claudeProjectSettings} aria-label={t("Use the project's Claude Code settings")} onCheckedChange={(next) => void chooseClaudeProjectSettings(next)} />
+          </SettingsRow>
+        </SettingsCard>
+      </Section>
+
+      <Section title="Codex">
+        <SettingsCard>
+          <ProgramGate id="codex">
+            <CodexLogin />
+          </ProgramGate>
+        </SettingsCard>
+      </Section>
+
+      <CommandLine onError={props.onError} />
+
+      <Section title={t("Storage")}>
+        <SettingsCard>
+          <SnapshotStorage onError={props.onError} />
+          <SettingsRow>
+            <RowText>
+              <RowLabel>{t("API Keys")}</RowLabel>
+              <RowDescription>{t("Kept on this Mac in a file only your user account can read.")}</RowDescription>
+            </RowText>
+            <code className="text-xs text-muted-foreground">~/.workbench-app/secrets.json</code>
+          </SettingsRow>
+        </SettingsCard>
+      </Section>
+
+      <Section title={t("Workspace")}>
         <SettingsCard>
           <SettingsRow>
             <RowText>
               <RowLabel>{t("Workspace Name")}</RowLabel>
               <RowDescription>{t("Shown in the title bar and settings.")}</RowDescription>
             </RowText>
-            <InlineForm
+            <form
+              className="flex items-center gap-2"
               onSubmit={(event) => {
                 event.preventDefault();
                 void save();
               }}
             >
               <Input
-                className="w-45"
+                className="w-48"
                 aria-label={t("Workspace name")}
                 value={name}
                 onChange={(event) => { setName(event.target.value); setSaved(false); }}
               />
-              <Button type="submit" variant="default" size="small" disabled={!name.trim() || name === props.profile.name}>
-                {saved ? t("Saved ✓") : t("Save")}
+              <Button type="submit" variant="outline" disabled={!name.trim() || name === props.profile.name}>
+                {saved ? <><CheckMark />{t("Saved")}</> : t("Save")}
               </Button>
-            </InlineForm>
+            </form>
           </SettingsRow>
-
           <SettingsRow>
             <RowText>
               <RowLabel>{t("Log Level")}</RowLabel>
@@ -419,16 +430,8 @@ export function General(props: {
               }}
             />
           </SettingsRow>
-
-          <SettingsRow>
-            <RowText>
-              <RowLabel>{t("API Keys")}</RowLabel>
-              <RowDescription>{t("Kept on this Mac in a file only your user account can read.")}</RowDescription>
-            </RowText>
-            <code className="rounded-md bg-muted px-2 py-0.5 text-[11.5px] whitespace-nowrap text-muted-foreground">~/.workbench-app/secrets.json</code>
-          </SettingsRow>
         </SettingsCard>
-      </div>
-    </div>
+      </Section>
+    </>
   );
 }

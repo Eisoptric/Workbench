@@ -479,11 +479,41 @@ export function comparisonFactors(spec: EvaluationSpec | null | undefined, compa
   });
 }
 
+/** What each part of how a run measured is called; the records name them in code. */
+export const EVALUATION_FIELD_LABELS: Record<string, string> = {
+  dataset: t("Dataset"),
+  split: t("Split"),
+  sampleSet: t("Sample set"),
+  scorer: t("Scorer"),
+  promptFormat: t("Prompt format"),
+  chatTemplate: t("Chat template"),
+  generation: t("Generation settings"),
+  "data files": t("The data files"),
+  "scorer files": t("Scorer files"),
+};
+
+/** What several comparisons with one run come to: a part that differs from any of them differs. */
+export function everyComparison(comparisons: Comparison[]): Comparison | null {
+  if (!comparisons.length) return null;
+  const differs = [...new Set(comparisons.flatMap((comparison) => comparison.differs))];
+  const missing = [...new Set(comparisons.flatMap((comparison) => comparison.missing))];
+  return { result: differs.length ? "not_comparable" : missing.length ? "unknown" : "comparable", differs, missing };
+}
+
+/** Which of a sample's failures count: what went wrong, in words. */
+export function sampleErrorText(error: { kind: string; message?: string | null }): string {
+  const kinds: Record<string, string> = { infrastructure: t("Infrastructure error"), model: t("Model error"), scorer: t("Scorer error") };
+  const kind = kinds[error.kind] ?? t("{kind} error", { kind: error.kind });
+  return error.message ? t("{kind}: {message}", { kind, message: error.message }) : kind;
+}
+
 /** Why two runs cannot be compared, in words. */
 export function comparisonText(comparison: Comparison): string {
+  // Inside a sentence, so without the capital each has as a heading.
+  const named = (fields: string[]) => fields.map((field) => EVALUATION_FIELD_LABELS[field]?.toLowerCase() ?? field).join(t(", "));
   if (comparison.result === "comparable") return t("Measured the same way");
-  if (comparison.result === "not_comparable") return t("Not comparable, these differ: {fields}", { fields: comparison.differs.join(", ") });
-  return t("Cannot tell: {fields} not stated", { fields: comparison.missing.join(", ") });
+  if (comparison.result === "not_comparable") return t("Not comparable, these differ: {fields}", { fields: named(comparison.differs) });
+  return t("Cannot tell: {fields} not stated", { fields: named(comparison.missing) });
 }
 
 /** Models as a forest: each with its depth, parents before their children. */
@@ -550,9 +580,18 @@ export function runHasResults(status: RunStatus): boolean {
   return status === "completed" || status === "stopped" || status === "interrupted" || status === "protocol_error";
 }
 
+/** What each kind of finding is called. */
+export const FINDING_LABELS: Record<FindingKind, string> = { observation: t("Observation"), ai_suggestion: t("AI suggestion"), conclusion: t("Conclusion") };
+
 /** A score for showing: enough digits to tell runs apart. */
 export function scoreText(value: number | null | undefined): string {
   return value === null || value === undefined ? t("No score") : Number(Math.abs(value)<0.1?value.toPrecision(4):value.toFixed(3)).toString();
+}
+
+/** A score in a column of them: always as many decimals, so that the points line up; a small one keeps its digits. */
+export function scoreCell(value: number | null | undefined): string {
+  if (value === null || value === undefined) return "—";
+  return value === 0 || Math.abs(value) >= 0.1 ? value.toFixed(3) : scoreText(value);
 }
 
 /**

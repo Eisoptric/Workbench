@@ -129,7 +129,7 @@ function sourceExtensions(content: string, language: EditorLanguage, extensions:
     indentUnit.of(unit), EditorState.tabSize.of(unit === "\t" ? 4 : unit.length),
     EditorState.lineSeparator.of(content.includes("\r\n") ? "\r\n" : "\n"),
     grammar(language),
-    autocompletion({ activateOnTypingDelay: 100, interactionDelay: 0 }),
+    autocompletion({ activateOnTypingDelay: 100, interactionDelay: 0, icons: false }),
     EditorState.languageData.of(() => [{ autocomplete: completions }]),
     extensions,
   ];

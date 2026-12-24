@@ -2,8 +2,13 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { desktop } from "../../application/desktop.js";
 import { t } from "../../domain/i18n.js";
 import { emptyHistory, navigateHistory, rememberCommand } from "../../domain/terminal.js";
+import { Button } from "../ui/base/Button.js";
+import { classes } from "../ui/base/classes.js";
 import { Input } from "../ui/base/Input.js";
 import { messageOf } from "../ui/Parts.js";
+
+/** What a command wrote, line for line. */
+const WRITTEN = "font-mono text-xs leading-[1.5] whitespace-pre-wrap wrap-anywhere";
 
 interface Entry {
   id: number;
@@ -70,6 +75,8 @@ export function Terminal(props: { folder: string; active?: boolean }) {
     if (typed === "clear") { clear(); return; }
     setRunning(true);
     follow.current = true;
+    // The prompt goes while the command runs, and the keys that clear the output stay with the terminal.
+    scroll.current?.focus({ preventScroll: true });
     const id = (counter.current += 1);
     const startedIn = generation.current;
     setEntries((list) => [...list, { id, folder, command: typed, stdout: "", stderr: "", exitCode: null, pending: true }]);
@@ -89,29 +96,28 @@ export function Terminal(props: { folder: string; active?: boolean }) {
   const prompt = (path: string) => <span title={path} className="flex-none text-(--term-prompt)">{path.split(/[/\\]/).filter(Boolean).at(-1) || path} $</span>;
 
   return (
-    <div className="relative flex h-full min-h-0 flex-col bg-(--term-bg) font-mono text-xs leading-[1.45] text-(--term-fg)" onKeyDown={(event) => {
+    <div className="flex h-full min-h-0 flex-col bg-(--term-bg) font-mono text-xs leading-[1.5] text-(--term-fg)" onKeyDown={(event) => {
       if (event.ctrlKey && event.key.toLowerCase() === "l") { event.preventDefault(); clear(); }
     }}>
-      {/* Over the scrollback's corner rather than on a row of its own, so every line goes to output. */}
-      <button type="button" className="absolute top-1 right-3.5 z-10 cursor-pointer rounded bg-(--term-bg) px-1.5 text-[11px] leading-5 text-muted-foreground hover:bg-muted hover:text-foreground" onClick={clear}>{t("Clear terminal")}</button>
-      <div ref={scroll} className="min-h-0 flex-1 cursor-text overflow-auto px-3 py-1.5" onScroll={() => {
+      <div ref={scroll} tabIndex={-1} className="min-h-0 flex-1 cursor-text overflow-auto px-3.5 py-2 outline-none" onScroll={() => {
         const pane = scroll.current;
         if (pane) follow.current = pane.scrollHeight - pane.scrollTop - pane.clientHeight < 48;
       }} onClick={(event) => {
         if (!(event.target as HTMLElement).closest("button,input") && window.getSelection()?.isCollapsed !== false) input.current?.focus({ preventScroll: true });
       }}>
         <div role="log" aria-label={t("Terminal output")} aria-live="polite" aria-relevant="additions text">
-          {entries.map((entry) => <div key={entry.id} className="mb-1.5">
-            <div className="flex items-start gap-2">{prompt(entry.folder)}<span className="min-w-0 whitespace-pre-wrap [overflow-wrap:anywhere]">{entry.command}</span></div>
-            {entry.stdout ? <pre className="m-0 font-mono text-xs leading-[1.45] whitespace-pre-wrap [overflow-wrap:anywhere]">{entry.stdout}</pre> : null}
-            {entry.stderr ? <pre className="m-0 font-mono text-xs leading-[1.45] whitespace-pre-wrap text-(--term-stderr) [overflow-wrap:anywhere]">{entry.stderr}</pre> : null}
+          {entries.map((entry) => <div key={entry.id} className="mb-2">
+            <div className="flex items-start gap-2">{prompt(entry.folder)}<span className="min-w-0 whitespace-pre-wrap wrap-anywhere">{entry.command}</span></div>
+            {entry.stdout ? <pre className={WRITTEN}>{entry.stdout}</pre> : null}
+            {entry.stderr ? <pre className={classes(WRITTEN, "text-destructive")}>{entry.stderr}</pre> : null}
             {entry.pending ? <div className="text-muted-foreground">{t("Running…")}</div> : null}
-            {entry.exitCode !== null && entry.exitCode !== 0 ? <div className="text-wait">{t("Exit code {code}", { code: entry.exitCode })}</div> : null}
+            {entry.exitCode !== null && entry.exitCode !== 0 ? <div className="text-muted-foreground">{t("Exit code {code}", { code: entry.exitCode })}</div> : null}
           </div>)}
         </div>
-        <form className={running ? "hidden" : "flex items-center gap-2"} onSubmit={(event) => { event.preventDefault(); void run(); }}>
+        <div className="flex items-center gap-2">
+        <form className={running ? "hidden" : "flex min-w-0 flex-1 items-center gap-2"} onSubmit={(event) => { event.preventDefault(); void run(); }}>
           {prompt(folder)}
-          <Input ref={input} aria-label={t("Command")} className="h-[1.45em] min-w-0 flex-1 rounded-none border-0 bg-transparent px-0 py-0 font-mono text-xs leading-[1.45] shadow-none focus-visible:ring-0 dark:bg-transparent" value={command} onChange={(event) => { setCommand(event.target.value); setHistory((current) => ({ ...current, index: null, draft: "" })); }} onKeyDown={(event) => {
+          <Input ref={input} aria-label={t("Command")} className="h-[1.5em] min-w-0 flex-1 rounded-none border-0 bg-transparent px-0 py-0 font-mono text-xs leading-[1.5] focus-visible:ring-0" value={command} onChange={(event) => { setCommand(event.target.value); setHistory((current) => ({ ...current, index: null, draft: "" })); }} onKeyDown={(event) => {
             if (event.key === "ArrowUp" || event.key === "ArrowDown") {
               event.preventDefault();
               const moved = navigateHistory(history, event.key === "ArrowUp" ? "up" : "down", command);
@@ -119,6 +125,9 @@ export function Terminal(props: { folder: string; active?: boolean }) {
             }
           }} spellCheck={false} autoComplete="off" autoCapitalize="off" disabled={running} />
         </form>
+          {/* At the end of the last line, also while a command runs: over the output it would cover words. */}
+          {entries.some((entry) => !entry.pending) ? <Button type="button" variant="ghost" size="small" className="-my-1 -mr-2 ml-auto h-6 px-2 font-sans text-muted-foreground" onClick={clear}>{t("Clear terminal")}</Button> : null}
+        </div>
       </div>
     </div>
   );

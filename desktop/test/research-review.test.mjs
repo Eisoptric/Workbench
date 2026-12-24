@@ -26,6 +26,10 @@ test("corrections remain visible in reports with the original discrepancy, seal 
   assert.doesNotMatch(analysisStatus({ ...run, versionId: "v2" }, [review]), /Reviewer/);
   assert.match(analysisStatus({ id: "other" }, []), /not checked/);
 });
+test("on screen the check's figures are rounded and its interval is said in words; a report has them in full", () => {
+  assert.match(analysisStatus(run, []), /delta = 0\.002922 .*95% interval 0\.002433 to 0\.003476/);
+  assert.match(analysisStatus(run, [], true), /delta = 0\.002921576 .*\[0\.002432946, 0\.003476262\]/);
+});
 test("a design suggestion, missing run or incomplete result cannot finish the observation milestone", () => {
   assert.deepEqual(observations([{ kind: "ai_suggestion", runIds: ["r"] }, { kind: "observation", runIds: ["missing"] }, review], [run]), [
     review,

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { desktop } from "../../application/desktop.js";
 import {
   isRunActive,
@@ -20,11 +20,13 @@ import { isNotebookPath, NOTEBOOK_SIZE_LIMIT } from "../../domain/notebook.js";
 import { LookInside } from "../samples/LookInside.js";
 import type { ScreenProps } from "../shell/ScreenSwitch.js";
 import { Button } from "../ui/base/Button.js";
-import { classes } from "../ui/base/classes.js";
+import { CHOSEN_ROW, classes } from "../ui/base/classes.js";
 import { Choice } from "../ui/base/Field.js";
 import { Input } from "../ui/base/Input.js";
 import { Notice } from "../ui/base/Notice.js";
-import { messageOf, Tabs } from "../ui/Parts.js";
+import { Tabs, TabsList, TabsTrigger } from "../ui/base/Tabs.js";
+import { ChevronMark, CloseMark, OpenMark, PencilMark, PlayMark, PlusMark } from "../ui/Icons.js";
+import { messageOf } from "../ui/Parts.js";
 import { useResearchLists } from "../ui/useRecords.js";
 import { Split } from "../ui/Split.js";
 import { NotebookEditor } from "./NotebookEditor.js";
@@ -43,6 +45,7 @@ import { RunControls } from "../experiments/RunControls.js";
 import { AgentBrowserView, useAgentBrowser } from "../assistant/AgentBrowser.js";
 import { askToConfirm } from "../../infrastructure/confirm.js";
 import { browserHost } from "../../domain/model.js";
+import { runHealth } from "../../domain/study-scope.js";
 
 const service = desktop.research;
 const SIDEBAR_LISTS = ["questions", "models", "experiments", "versions", "findings"] as const;
@@ -50,11 +53,19 @@ const SIDEBAR_LISTS = ["questions", "models", "experiments", "versions", "findin
 const PANEL = { run: t("Run"), resources: t("Resources"), samples: t("Samples"), findings: t("Findings"), activations: t("Activations"), artifacts: t("Artifacts"), terminal: t("Terminal") };
 const PANELS = Object.values(PANEL);
 type Panel = string;
-/** One row of the file tree: indented by depth, the open file marked. */
-const TREE_ROW = "group flex min-h-[26px] w-full cursor-default items-center gap-1.5 rounded-md pr-2 text-left font-mono text-xs text-muted-foreground outline-none select-none hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring";
-/** A question in the sidebar: up to three lines behind a rule of its own, so one question never runs into the next. */
-const QUESTION_ENTRY = "group flex w-full cursor-pointer gap-2 rounded-md border-0 bg-transparent px-1.5 py-1.5 text-left text-foreground hover:bg-muted";
-const ENTRY = "h-auto min-h-7 w-full flex-wrap justify-start gap-x-2 gap-y-0.5 px-2 py-[3px] text-left font-mono text-xs font-normal whitespace-normal [overflow-wrap:anywhere]";
+/** The head of a pane. One height for all of them, so that the line under it runs on from pane to pane. */
+const HEAD = "flex h-10 flex-none items-center border-b border-border";
+/** One row of the file tree, or of the files found: a file's name as code, indented by depth. */
+const TREE_ROW = "group flex min-h-[26px] w-full cursor-default items-center gap-1 rounded-sm pr-1 pl-2 text-left font-mono text-xs select-none focus-visible:-outline-offset-2";
+/** A name in the side pane that leads to another screen: up to three lines of it, with the whole in its title. */
+const ENTRY = "flex min-h-7 w-full cursor-pointer items-center rounded-sm border-0 bg-transparent px-2 py-1 text-left text-xs text-foreground focus-visible:-outline-offset-2";
+/** One of the tabs over the editor: an open file, or the assistant's browser. */
+const TAB = "group flex h-7 min-w-0 flex-none items-center rounded-md pr-0.5 pl-2.5 text-xs";
+const TAB_NAME = "flex min-w-0 cursor-pointer items-center gap-1.5 self-stretch border-0 bg-transparent text-inherit";
+/** What closes a tab: there on the one shown, and on another once it is pointed at. */
+const TAB_CLOSE = "ml-0.5 grid size-6 flex-none cursor-pointer place-items-center rounded-sm border-0 bg-transparent text-muted-foreground hover:bg-muted hover:text-foreground";
+/** The results' tabs are the head of their pane and not a control in it: plain words, with a lapis line under the one shown. */
+const RESULT_TAB = "min-h-0 rounded-none px-0 focus-visible:-outline-offset-4 data-active:bg-transparent data-active:shadow-[inset_0_-2px_0_var(--accent)]";
 /** A line of small, quiet text. */
 const MUTED = "text-xs text-muted-foreground";
 /** The experiment bar's choice for an experiment not made yet: the next run makes it. */
@@ -86,6 +97,19 @@ export interface WorkspaceFocus {
 
 function isConflict(error: unknown): boolean {
   return /changed since/i.test(messageOf(error));
+}
+
+/** What the side pane holds besides files, under a small name of its own. */
+function SideSection(props: { title: string; count?: number; children: ReactNode }) {
+  return (
+    <section className="flex flex-col gap-px">
+      <h3 className="mb-1 flex items-baseline justify-between gap-2 px-2 text-xs font-medium text-muted-foreground">
+        {props.title}
+        {props.count === undefined ? null : <span className="font-normal tabular-nums">{props.count}</span>}
+      </h3>
+      {props.children}
+    </section>
+  );
 }
 
 /** Files, the editor, and what a run produced under them. The assistant sits beside all of it. */
@@ -248,6 +272,11 @@ export function Workspace(props: ScreenProps & { onFocus: (focus: WorkspaceFocus
       window.clearTimeout(timer);
     };
   }, [fileQuery, projectId, readShownFolders]);
+
+  /** The chosen panel's tab stands clear of the fade at the end of a row that is too narrow for all of them. */
+  const showPanelTab = useCallback((tab: HTMLElement | null) => tab?.scrollIntoView({ block: "nearest", inline: "center" }), []);
+  /** Keeps the tab of the file one is on in view, however many are open; again when it grows by the dot of what is not saved. */
+  const showTab = useCallback((tab: HTMLElement | null) => tab?.scrollIntoView({ block: "nearest", inline: "nearest" }), [dirty]);
 
   const openFile = useCallback(
     async (path: string, background?: SourceView, discard = false) => {
@@ -694,8 +723,8 @@ export function Workspace(props: ScreenProps & { onFocus: (focus: WorkspaceFocus
             aria-selected={current}
             tabIndex={index === focused ? 0 : -1}
             title={row.entry.path}
-            className={classes(TREE_ROW, current && "bg-muted text-foreground", row.generated && "opacity-55")}
-            style={{ paddingLeft: 6 + (row.depth - 1) * 12 }}
+            className={classes(TREE_ROW, row.generated && "text-muted-foreground", current ? CHOSEN_ROW : "hover:bg-muted")}
+            style={{ paddingLeft: 5 + (row.depth - 1) * 14 }}
             onFocus={() => { setFocusedRow(index); setSelectedPath(row.entry.path); }}
             onClick={() => {
               setFocusedRow(index);
@@ -704,12 +733,16 @@ export function Workspace(props: ScreenProps & { onFocus: (focus: WorkspaceFocus
               else void openFile(row.entry.path);
             }}
           >
-            <span aria-hidden="true" className="w-3 flex-none text-center text-muted-foreground">
-              {isFolder ? (row.expanded ? "▾" : "▸") : ""}
+            <span aria-hidden="true" className="size-3.5 flex-none text-(--subtle)">
+              {isFolder ? <ChevronMark className={classes("size-3.5 transition-transform", row.expanded && "rotate-90")} /> : null}
             </span>
             <span className="min-w-0 truncate">{row.entry.name}</span>
-            {!isFolder ? <button type="button" className="ml-auto flex-none cursor-pointer rounded px-1 text-muted-foreground opacity-0 hover:bg-muted focus-visible:opacity-100 group-hover:opacity-100" aria-label={t("Rename {file}", { file: row.entry.path })} title={t("Rename file")} disabled={saving} onClick={(event) => { event.stopPropagation(); beginRename(row.entry.path); }}>✎</button> : null}
-            {row.loading ? <span className="ml-auto flex-none text-[10px] text-muted-foreground">{t("Loading…")}</span> : null}
+            {!isFolder ? (
+              <button type="button" className="ml-auto hidden size-6 flex-none cursor-pointer place-items-center rounded-sm text-muted-foreground group-focus-within:grid group-hover:grid hover:bg-muted hover:text-foreground" aria-label={t("Rename {file}", { file: row.entry.path })} title={t("Rename file")} disabled={saving} onClick={(event) => { event.stopPropagation(); beginRename(row.entry.path); }}>
+                <PencilMark className="size-3.5" />
+              </button>
+            ) : null}
+            {row.loading ? <span className="ml-auto flex-none font-sans text-2xs text-muted-foreground">{t("Loading…")}</span> : null}
           </div>
         );
       })}
@@ -724,67 +757,67 @@ export function Workspace(props: ScreenProps & { onFocus: (focus: WorkspaceFocus
   }
 
   const files = (
-    <nav className="flex min-h-0 flex-1 flex-col gap-px overflow-auto bg-panel px-2 py-2.5 [&>*]:shrink-0" aria-label={t("Project")} data-tour="workspace-files">
-      {sidebar.questions.length ? (
-        <section className="mb-3 flex flex-col gap-0.5">
-          <div className="mb-1 flex items-baseline justify-between gap-2 px-1.5 text-[11px] font-semibold text-muted-foreground">
-            <span>{t("Questions")}</span>
-            <span className="font-normal tabular-nums">{sidebar.questions.length}</span>
-          </div>
-          {[...sidebar.questions].reverse().slice(0, 3).map((item) => (
-            <button type="button" key={item.id} className={QUESTION_ENTRY} title={item.title} onClick={() => props.go("Home")}>
-              <span className="w-0.5 flex-none self-stretch rounded-full bg-muted-foreground/30 group-hover:bg-primary" aria-hidden="true" />
-              <span className="line-clamp-3 min-w-0 text-[12px] leading-normal [overflow-wrap:anywhere]">{item.title}</span>
-            </button>
-          ))}
-          {sidebar.questions.length > 3 ? (
-            <button type="button" className="cursor-pointer self-start border-0 bg-transparent px-1.5 text-[11px] text-muted-foreground hover:text-foreground" onClick={() => props.go("Home")}>
-              {t("All {count} questions", { count: sidebar.questions.length })}
-            </button>
-          ) : null}
-        </section>
-      ) : null}
-      <section className="mb-3 flex flex-col gap-px">
-        <div className="mb-1.5 px-1.5 text-[11px] font-semibold text-muted-foreground [overflow-wrap:anywhere]">{t("Models")}</div>
-        <Button variant="ghost" size="small" className={ENTRY} onClick={() => props.go("Lineage")}>
-          {sidebar.models.length === 1 ? t("Lineage · 1 node") : t("Lineage · {count} nodes", { count: sidebar.models.length })}
-        </Button>
-      </section>
-      <section className="mb-3 flex flex-col gap-1">
-        <div className="mb-0.5 flex items-center justify-between gap-1 px-1.5 text-[11px] font-semibold text-muted-foreground">
-          <span>{t("Files")}</span>
-          <div className="flex items-center gap-1">
-            <Button variant="ghost" size="small" className="h-6 px-1.5" title={t("New file")} aria-label={t("New file")} disabled={saving} onClick={newFile}>＋</Button>
-            <Button variant="ghost" size="small" className="h-6 px-1.5" title={t("Rename file")} aria-label={t("Rename file")} disabled={saving || !selectedPath || rows.some((row) => row.entry.path === selectedPath && row.entry.kind === "directory")} onClick={() => { if (selectedPath) beginRename(selectedPath); }}>✎</Button>
-          </div>
+    <nav className="flex min-h-0 flex-1 flex-col bg-panel" aria-label={t("Project")} data-tour="workspace-files">
+      <div className={classes(HEAD, "justify-between gap-2 pr-2 pl-3.5")}>
+        <h2 className="text-sm font-semibold">{t("Files")}</h2>
+        <div className="flex">
+          <Button variant="ghost" size="icon-small" className="text-muted-foreground" title={t("New file")} aria-label={t("New file")} disabled={saving} onClick={newFile}><PlusMark /></Button>
+          <Button variant="ghost" size="icon-small" className="text-muted-foreground" title={t("Rename file")} aria-label={t("Rename file")} disabled={saving || !selectedPath || rows.some((row) => row.entry.path === selectedPath && row.entry.kind === "directory")} onClick={() => { if (selectedPath) beginRename(selectedPath); }}><PencilMark /></Button>
         </div>
-        <Input ref={searchBox} className="h-7 text-xs" value={fileQuery} placeholder={t("Find a file")} aria-label={t("Find a file")} onChange={(event) => setFileQuery(event.target.value)} />
-        {foundFiles ? (
-          foundFiles.length ? (
-            <div className="flex flex-col gap-px" role="list" aria-label={t("Files found")}>
-              {foundFiles.map((path) => (
-                <button type="button" role="listitem" key={path} title={path} className={classes(TREE_ROW, open?.path === path && "bg-muted text-foreground")} onClick={() => void openFile(path)}>
-                  <span className="min-w-0 truncate">{path}</span>
-                </button>
-              ))}
-            </div>
+      </div>
+      <div className="flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto px-1.5 pt-2 pb-4 [&>*]:shrink-0">
+        <section className="flex flex-col gap-2">
+          <Input ref={searchBox} className="mx-0.5 h-7 w-auto px-2 text-xs" value={fileQuery} placeholder={t("Find a file")} aria-label={t("Find a file")} onChange={(event) => setFileQuery(event.target.value)} />
+          {foundFiles ? (
+            foundFiles.length ? (
+              <div className="flex flex-col" role="list" aria-label={t("Files found")}>
+                {foundFiles.map((path) => {
+                  const folder = parentOf(path);
+                  return (
+                    // The name first: at the end of a long path it would be what is cut off.
+                    <button type="button" role="listitem" key={path} title={path} aria-label={path} className={classes(TREE_ROW, "cursor-pointer gap-2", open?.path === path ? CHOSEN_ROW : "hover:bg-muted")} onClick={() => void openFile(path)}>
+                      <span className="max-w-full flex-none truncate">{path.split("/").pop()}</span>
+                      {folder !== "." ? <span className="min-w-0 truncate text-muted-foreground">{folder}</span> : null}
+                    </button>
+                  );
+                })}
+              </div>
+            ) : (
+              <p className={classes(MUTED, "px-2")}>{t("No file matches.")}</p>
+            )
           ) : (
-            <div className="px-1.5 text-xs text-muted-foreground">{t("No file matches.")}</div>
-          )
-        ) : (
-          fileTree
-        )}
-      </section>
-      {sidebar.drafts.length ? (
-        <section className="mb-3 flex flex-col gap-px">
-          <div className="mb-1.5 px-1.5 text-[11px] font-semibold text-muted-foreground [overflow-wrap:anywhere]">{t("Experiments")}</div>
-          {[...sidebar.drafts].reverse().slice(0, 4).map((item) => (
-            <Button variant="ghost" size="small" key={item.id} className={classes(ENTRY, item.id === experiment?.id && "bg-muted")} title={item.title} onClick={() => { service.open(projectId, { kind: "experiment", experimentId: item.id }); props.go("Experiments"); }}>
-              {item.title}
-            </Button>
-          ))}
+            fileTree
+          )}
         </section>
-      ) : null}
+        {sidebar.drafts.length ? (
+          <SideSection title={t("Experiments")}>
+            {[...sidebar.drafts].reverse().slice(0, 4).map((item) => (
+              <button type="button" key={item.id} className={classes(ENTRY, item.id === experiment?.id ? CHOSEN_ROW : "hover:bg-muted")} title={item.title} onClick={() => { service.open(projectId, { kind: "experiment", experimentId: item.id }); props.go("Experiments"); }}>
+                <span className="line-clamp-3 min-w-0 wrap-anywhere">{item.title}</span>
+              </button>
+            ))}
+          </SideSection>
+        ) : null}
+        {sidebar.questions.length ? (
+          <SideSection title={t("Questions")} count={sidebar.questions.length}>
+            {[...sidebar.questions].reverse().slice(0, 3).map((item) => (
+              <button type="button" key={item.id} className={classes(ENTRY, "hover:bg-muted")} title={item.title} onClick={() => props.go("Home")}>
+                <span className="line-clamp-3 min-w-0 wrap-anywhere">{item.title}</span>
+              </button>
+            ))}
+            {sidebar.questions.length > 3 ? (
+              <button type="button" className={classes(ENTRY, "text-muted-foreground hover:bg-muted hover:text-foreground")} onClick={() => props.go("Home")}>
+                {t("All {count} questions", { count: sidebar.questions.length })}
+              </button>
+            ) : null}
+          </SideSection>
+        ) : null}
+        <SideSection title={t("Models")}>
+          <button type="button" className={classes(ENTRY, "hover:bg-muted")} onClick={() => props.go("Lineage")}>
+            {sidebar.models.length === 1 ? t("Lineage · 1 node") : t("Lineage · {count} nodes", { count: sidebar.models.length })}
+          </button>
+        </SideSection>
+      </div>
     </nav>
   );
 
@@ -795,50 +828,55 @@ export function Workspace(props: ScreenProps & { onFocus: (focus: WorkspaceFocus
 
   const lower = (
     <div className="flex min-h-0 flex-1 flex-col bg-panel" data-tour="workspace-panels">
-      {/* One row: the results' tabs, then the experiment bar beside them (which experiment, its command, the button that
-          freezes and runs it), which wraps under the tabs when the pane is narrow. */}
-      <div className="flex flex-none flex-wrap items-center gap-x-3 gap-y-1.5 border-b border-border px-2 py-1.5">
-        <Tabs label={t("Results")} tabs={PANELS} current={panel} onChoose={setPanel} />
-        <div className="ml-auto flex min-w-0 flex-[1_1_390px] items-center justify-end gap-1.5" role="group" aria-label={t("Run an experiment")}>
-          <Choice
-            ariaLabel={t("Experiment")}
-            className="w-auto min-w-0 flex-[0_1_auto]"
-            triggerClassName="h-7 w-32 max-w-full"
-            value={experiment?.id ?? NEW_EXPERIMENT}
-            options={[...[...sidebar.drafts].reverse().map((item) => ({ value: item.id, label: item.title })), { value: NEW_EXPERIMENT, label: t("New experiment") }]}
-            onChange={(id) => void chooseExperiment(id === NEW_EXPERIMENT ? null : id)}
-          />
+      {/* What to look at, then the experiment it is of and what runs it: one row where the pane is wide enough for both, two where it is not. */}
+      <div className="results-head">
+        <Tabs value={panel} onValueChange={(next) => setPanel(String(next))} className="results-tabs">
+          <TabsList aria-label={t("Results")} className="h-full items-stretch gap-[inherit] rounded-none bg-transparent p-0">
+            {PANELS.map((name) => <TabsTrigger key={name} value={name} ref={name === panel ? showPanelTab : undefined} className={RESULT_TAB}>{name}</TabsTrigger>)}
+          </TabsList>
+        </Tabs>
+        <div className="results-run" role="group" aria-label={t("Run an experiment")}>
+          {/* The name's box reaches past its words by its own padding, so that they keep the pane's edge. */}
+          <div className="-ml-2 flex max-w-[22rem] min-w-0 items-center">
+            <Choice
+              ariaLabel={t("Experiment")}
+              triggerClassName="h-7 w-auto max-w-full border-transparent bg-transparent pr-1.5 pl-2 font-medium hover:bg-muted"
+              value={experiment?.id ?? NEW_EXPERIMENT}
+              options={[...[...sidebar.drafts].reverse().map((item) => ({ value: item.id, label: item.title })), { value: NEW_EXPERIMENT, label: t("New experiment"), separated: sidebar.drafts.length > 0 }]}
+              onChange={(id) => void chooseExperiment(id === NEW_EXPERIMENT ? null : id)}
+            />
+            {experiment ? (
+              <Button variant="ghost" size="icon-small" className="text-muted-foreground" title={t("Open in Experiments")} aria-label={t("Open in Experiments")} onClick={() => { service.open(projectId, { kind: "experiment", experimentId: experiment.id }); props.go("Experiments"); }}>
+                <OpenMark />
+              </Button>
+            ) : null}
+          </div>
           {shown && isRunActive(shown.status) ? (
-            <div className="flex min-w-0 flex-1 items-center justify-end gap-2" aria-live="polite">
+            <div className="ml-auto flex flex-none items-center gap-3 text-xs" aria-live="polite" title={command}>
               {/* The samples so far are in the Run tab; the bar keeps to what fits beside the tabs. */}
-              <span className="flex min-w-0 items-center gap-1.5 text-xs whitespace-nowrap" title={command}>
-                <span className={classes("size-2 flex-none rounded-full", shown.status === "paused" ? "bg-wait" : "animate-pulse bg-good")} aria-hidden="true" />
-                {runStatusLabel(shown.status)}
-                {shownVersion ? <span className="text-muted-foreground">· v{shownVersion.number}</span> : null}
+              <span className="flex items-center gap-2">
+                <span className={"health-" + runHealth(shown)}>{runStatusLabel(shown.status)}</span>
+                {shownVersion ? <span className="text-muted-foreground">v{shownVersion.number}</span> : null}
               </span>
               <RunControls compact projectId={projectId} run={shown} changed={() => void refreshRun(shown.id)} notify={notify} />
             </div>
           ) : (
-            <>
-              <label className="flex h-7 min-w-[100px] flex-1 items-center gap-1.5 rounded-md border border-input bg-background px-2 focus-within:ring-2 focus-within:ring-ring/40">
+            <div className="flex min-w-0 flex-[1_1_300px] items-center gap-2">
+              <label className="flex h-7 min-w-0 flex-1 items-center gap-1.5 rounded-md border border-input bg-field px-2 focus-within:border-primary focus-within:ring-3 focus-within:ring-(--focus)">
                 <span aria-hidden="true" className="font-mono text-xs text-muted-foreground select-none">$</span>
                 <input className="h-full min-w-0 flex-1 border-0 bg-transparent font-mono text-xs text-foreground outline-none placeholder:text-muted-foreground" aria-label={t("Command that runs the experiment")} data-tour="workspace-command" placeholder="python probe.py" title={command} value={command} spellCheck={false} onChange={(event) => { restoredExperiment.current = true; setCommand(event.target.value); }} onKeyDown={(event) => { if (event.key === "Enter" && !busy && !event.nativeEvent.isComposing && event.keyCode !== 229) void startRun(); }} />
               </label>
-              <Button size="small" className="flex-none" data-tour="workspace-run" disabled={busy} title={t("Freezes the code and settings as a version (the last one, when nothing changed) and runs it once.")} onClick={() => void startRun()}>
-                <span aria-hidden="true">▶</span> {busy ? t("Starting…") : t("Freeze and run")}
+              <Button size="small" data-tour="workspace-run" disabled={busy} title={t("Freezes the code and settings as a version (the last one, when nothing changed) and runs it once.")} onClick={() => void startRun()}>
+                <PlayMark className="-ml-1 size-3.5" />
+                {busy ? t("Starting…") : t("Freeze and run")}
               </Button>
-            </>
+            </div>
           )}
-          {experiment ? (
-            <Button variant="ghost" size="small" className="flex-none px-1.5 text-muted-foreground" title={t("Open in Experiments")} aria-label={t("Open in Experiments")} onClick={() => { service.open(projectId, { kind: "experiment", experimentId: experiment.id }); props.go("Experiments"); }}>
-              <span aria-hidden="true">↗</span>
-            </Button>
-          ) : null}
         </div>
       </div>
       {/* The samples tab scrolls its list and its preview apart, so it fills the panel instead of scrolling it. */}
-      <div className={classes("min-h-0 flex-1", panel === PANEL.samples || panel === PANEL.terminal ? "overflow-hidden" : "overflow-auto px-3 py-2.5")} role="tabpanel" aria-label={panel}>
-        {panel === PANEL.run ? <WorkspaceRunSummary run={run} runVersion={runVersion ?? null} sampleCount={samples.length} errorOutput={errorOutput} /> : null}
+      <div className={classes("min-h-0 flex-1", panel === PANEL.samples || panel === PANEL.terminal ? "overflow-hidden border-t border-border" : "overflow-auto px-3.5 pt-0.5 pb-4")} role="tabpanel" aria-label={panel}>
+        {panel === PANEL.run ? <WorkspaceRunSummary run={run} runVersion={runVersion ?? null} stated={Boolean(shown && isRunActive(shown.status))} sampleCount={samples.length} errorOutput={errorOutput} /> : null}
         {panel === PANEL.samples ? (
           <WorkspaceSamplesPanel
             run={run}
@@ -880,62 +918,62 @@ export function Workspace(props: ScreenProps & { onFocus: (focus: WorkspaceFocus
     <div className="flex min-h-0 min-w-0 flex-1">
       {fileAction ? <FileActionDialog key={`${fileAction.kind}:${fileAction.path}`} action={fileAction} onSubmit={applyFileAction} onClose={() => setFileAction(null)} /> : null}
       <h1 className="sr-only">{open ? t("Workspace: {path}", { path: open.path }) : t("Workspace")}</h1>
-      <Split id="files" side="left" size={210} minimum={140} label={t("Files")} pane={files}>
+      <Split id="files" side="left" size={224} minimum={140} label={t("Files")} pane={files}>
         {/* The centre's tabs: each open file, then the assistant's browser; the saved state of the file shown on the right. */}
-        <div className="flex min-h-8 flex-none items-stretch border-b border-border">
-          <div className="flex min-w-0 flex-1 items-stretch overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden" role="tablist" aria-label={t("Open files")}>
+        <div className={HEAD}>
+          <div className="flex min-w-0 flex-1 scroll-px-6 items-center gap-0.5 self-stretch overflow-x-auto pr-6 pl-1.5 [scrollbar-width:none] [-webkit-mask-image:linear-gradient(90deg,#000_calc(100%-24px),transparent)] [mask-image:linear-gradient(90deg,#000_calc(100%-24px),transparent)] [&::-webkit-scrollbar]:hidden" role="tablist" aria-label={t("Open files")}>
             {tabs.map((path) => {
               const current = centre === "editor" && open?.path === path;
               const changed = current ? dirty : unsaved.current.has(path);
               return (
-                <div key={path} className={classes("group flex max-w-[200px] min-w-0 flex-none items-center border-r border-border text-xs", current ? "bg-background text-foreground" : "text-muted-foreground hover:bg-muted/60 hover:text-foreground")}>
-                  <button type="button" role="tab" aria-selected={current} title={isLibraryPath(path) ? path.slice(LIBRARY_PREFIX.length) : path} className="flex min-w-0 cursor-pointer items-center gap-1.5 self-stretch border-0 bg-transparent py-1 pr-1 pl-2.5 font-mono text-inherit" onClick={() => void openFile(path)}>
+                <div key={path} ref={current ? showTab : undefined} className={classes(TAB, "max-w-[220px]", current ? CHOSEN_ROW : "text-muted-foreground hover:bg-muted hover:text-foreground")}>
+                  <button type="button" role="tab" aria-selected={current} title={isLibraryPath(path) ? path.slice(LIBRARY_PREFIX.length) : path} className={classes(TAB_NAME, "font-mono")} onClick={() => void openFile(path)}>
                     <span className="truncate">{path.split("/").pop()}</span>
-                    {isLibraryPath(path) ? <span className="flex-none text-[10px] text-muted-foreground">{t("read-only")}</span> : null}
+                    {isLibraryPath(path) ? <span className="flex-none font-sans text-2xs text-muted-foreground">{t("read-only")}</span> : null}
                     {changed ? <span className="size-1.5 flex-none rounded-full bg-wait" aria-label={t("Not saved")} /> : null}
                   </button>
-                  <button type="button" className="mr-1 flex size-4 flex-none cursor-pointer items-center justify-center rounded border-0 bg-transparent text-[11px] text-muted-foreground opacity-60 group-hover:opacity-100 hover:bg-muted hover:text-foreground" aria-label={t("Close {file}", { file: path })} onClick={() => void closeTab(path)}>
-                    ×
+                  <button type="button" className={classes(TAB_CLOSE, !current && "opacity-0 group-hover:opacity-100 focus-visible:opacity-100")} aria-label={t("Close {file}", { file: path })} onClick={() => void closeTab(path)}>
+                    <CloseMark className="size-3.5" />
                   </button>
                 </div>
               );
             })}
             {browserTab ? (
-              <div className={classes("group flex flex-none items-center border-r border-border text-xs", centre === "browser" ? "bg-background text-foreground" : "text-muted-foreground hover:bg-muted/60 hover:text-foreground")}>
-                <button type="button" role="tab" aria-selected={centre === "browser"} title={browser.frame?.url ?? browser.state?.url} className="flex cursor-pointer items-center gap-1.5 self-stretch border-0 bg-transparent py-1 pr-1 pl-2.5 text-inherit" onClick={() => setCentre("browser")}>
-                  {browsing ? <span className="size-1.5 flex-none animate-pulse rounded-full bg-good" aria-hidden="true" /> : null}
+              <div className={classes(TAB, centre === "browser" ? CHOSEN_ROW : "text-muted-foreground hover:bg-muted hover:text-foreground")}>
+                <button type="button" role="tab" aria-selected={centre === "browser"} title={browser.frame?.url ?? browser.state?.url} className={TAB_NAME} onClick={() => setCentre("browser")}>
+                  {browsing ? <span className="size-1.5 flex-none animate-pulse rounded-full bg-info" aria-hidden="true" /> : null}
                   {t("Browser")}
-                  {browserHost(browser.frame?.url ?? browser.state?.url) ? <span className="max-w-[120px] truncate text-muted-foreground">· {browserHost(browser.frame?.url ?? browser.state?.url)}</span> : null}
+                  {browserHost(browser.frame?.url ?? browser.state?.url) ? <span className="max-w-[120px] truncate text-muted-foreground">{browserHost(browser.frame?.url ?? browser.state?.url)}</span> : null}
                 </button>
-                <button type="button" className="mr-1 flex size-4 flex-none cursor-pointer items-center justify-center rounded border-0 bg-transparent text-[11px] text-muted-foreground opacity-60 group-hover:opacity-100 hover:bg-muted hover:text-foreground" aria-label={t("Close the browser tab")} title={browsing ? t("Hides the tab; the assistant keeps browsing. Browser, on the right, shows it again.") : undefined} onClick={() => { setBrowserTab(false); setCentre("editor"); }}>
-                  ×
+                <button type="button" className={classes(TAB_CLOSE, centre !== "browser" && "opacity-0 group-hover:opacity-100 focus-visible:opacity-100")} aria-label={t("Close the browser tab")} title={browsing ? t("Hides the tab; the assistant keeps browsing. Browser, on the right, shows it again.") : undefined} onClick={() => { setBrowserTab(false); setCentre("editor"); }}>
+                  <CloseMark className="size-3.5" />
                 </button>
               </div>
             ) : null}
-            {!tabs.length && !browserTab ? <span className="self-center px-2.5 text-xs text-muted-foreground">{t("No file open")}</span> : null}
+            {!tabs.length && !browserTab ? <span className={classes(MUTED, "px-2")}>{t("No file open")}</span> : null}
           </div>
-          <div className="flex flex-none items-center gap-2 px-2.5">
-            {centre === "editor" && open ? <span className={MUTED}>{open.document ? t("Read only") : saving ? t("Saving…") : dirty ? t("Not saved") : t("Saved")}</span> : null}
+          <div className="flex flex-none items-center gap-1 pr-2 pl-3">
+            {centre === "editor" && open ? <span className={classes(MUTED, "px-1")}>{open.document ? t("Read only") : saving ? t("Saving…") : dirty ? t("Not saved") : t("Saved")}</span> : null}
             {!browserTab ? (
-              <button type="button" className="flex cursor-pointer items-center gap-1.5 rounded border-0 bg-transparent px-1 text-[11px] text-muted-foreground hover:text-foreground" title={t("Show the assistant's browser here")} onClick={() => { setBrowserTab(true); setCentre("browser"); }}>
-                {browsing ? <span className="size-1.5 animate-pulse rounded-full bg-good" aria-hidden="true" /> : null}
+              <Button variant="ghost" size="small" className="px-2 text-muted-foreground" title={t("Show the assistant's browser here")} onClick={() => { setBrowserTab(true); setCentre("browser"); }}>
+                {browsing ? <span className="size-1.5 animate-pulse rounded-full bg-info" aria-hidden="true" /> : null}
                 {t("Browser")}
-              </button>
+              </Button>
             ) : null}
           </div>
         </div>
         {conflict && open ? (
-          <Notice tone="wait" role="alert" className="flex flex-wrap items-center gap-2.5 rounded-none border-x-0 whitespace-normal">
-            {t("This file changed since you opened it.")}
-            <Button variant="ghost" size="small" className="text-info" onClick={() => void openFile(open.path, undefined, true)}>
+          <Notice tone="wait" role="alert" className="flex flex-none flex-wrap items-center gap-2 rounded-none py-1.5 pr-2 whitespace-normal">
+            <span className="min-w-0 flex-[1_1_200px]">{t("This file changed since you opened it.")}</span>
+            <Button variant="outline" size="small" onClick={() => void openFile(open.path, undefined, true)}>
               {t("Reload theirs")}
             </Button>
-            <Button variant="ghost" size="small" className="text-info" onClick={() => void save(true)}>
+            <Button variant="outline" size="small" onClick={() => void save(true)}>
               {t("Keep mine")}
             </Button>
           </Notice>
         ) : null}
-        <Split id="lower" side="bottom" size={220} minimum={100} label={t("Results")} pane={lower}>
+        <Split id="lower" side="bottom" size={250} minimum={124} label={t("Results")} pane={lower}>
           {centre === "browser" ? <AgentBrowserView state={browser.state} frame={browser.frame} back={{ label: t("Back to the editor"), onClick: () => setCentre("editor") }} /> : null}
           {/* The editor stays mounted behind the browser, so its text, place and undo history are kept. */}
           <div className={classes("min-h-0 flex-1 flex-col", centre === "editor" ? "flex" : "hidden")}>
@@ -971,11 +1009,11 @@ export function Workspace(props: ScreenProps & { onFocus: (focus: WorkspaceFocus
               onSelection={setSelection}
             />
           ) : (
-            <div className="m-auto flex min-h-0 flex-col items-center gap-3 overflow-y-auto p-5 text-center">
+            <div className="m-auto flex min-h-0 flex-col items-center gap-1 overflow-y-auto p-5 text-center">
               <h2 className="study-heading">{t("Workspace")}</h2>
               <p className="text-muted-foreground">{t("Open a file to write it yourself.")}</p>
-              <div className="flex flex-wrap justify-center gap-2">
-                <Button onClick={newFile} disabled={saving}>{t("New file")}</Button>
+              <div className="mt-3 flex flex-wrap justify-center gap-2">
+                <Button variant="outline" onClick={newFile} disabled={saving}>{t("New file")}</Button>
                 <Button variant="outline" onClick={() => searchBox.current?.focus()}>{t("Find a file")}</Button>
               </div>
             </div>

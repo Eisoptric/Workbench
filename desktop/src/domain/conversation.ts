@@ -333,7 +333,7 @@ export function actionLine(action: RunAction): ActionLine {
       const more = applied.length > 1 ? ` +${applied.length - 1}` : "";
       return { verb: t("Edited"), target: first ? `${shortPath(first)}${more}` : t("files"), badge: fileBadge(first) };
     }
-    return { verb: t("Listed"), target: target || t("workspace") };
+    return { verb: t("Listed"), target: target && target !== "." ? target : t("workspace") };
   }
   if (action.toolId === "code") return { verb: args.background === true ? t("Started") : t("Ran"), target: str(args.command) || t("command"), mono: true };
   if (action.toolId === "code_output") return { verb: t("Read output of"), target: str(args.jobId) || t("background command"), mono: true };

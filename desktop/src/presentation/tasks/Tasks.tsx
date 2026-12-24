@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { filterTasks } from "../../domain/research-lists.js";
 import { Input } from "../ui/base/Input.js";
 import { desktop } from "../../application/desktop.js";
@@ -9,23 +9,30 @@ import { t } from "../../domain/i18n.js";
 import type { Agent, Conversation } from "../../domain/model.js";
 import { lockedPathOf, type ResearchEvent, type ResearchPolicy } from "../../domain/research.js";
 import { askToConfirm } from "../../infrastructure/confirm.js";
-import { Turn } from "../assistant/Turn.js";
+import { CONVERSATION, MessageBox, Turn, TURNS } from "../assistant/Turn.js";
 import { useConversation } from "../assistant/useConversation.js";
+import { FilePath } from "../RunChanges.js";
+import { turnState } from "../RunSteps.js";
 import type { ScreenProps } from "../shell/ScreenSwitch.js";
 import { Badge } from "../ui/base/Badge.js";
 import { Button } from "../ui/base/Button.js";
-import { Card } from "../ui/base/Card.js";
 import { Field } from "../ui/base/Field.js";
 import { Textarea } from "../ui/base/Textarea.js";
-import { classes } from "../ui/base/classes.js";
+import { CHOSEN_ROW, classes } from "../ui/base/classes.js";
 import { Empty, messageOf } from "../ui/Parts.js";
 import { useFollow } from "../ui/useFollow.js";
 import { Split } from "../ui/Split.js";
 
 const research = desktop.research;
-const PANE_TITLE = "mb-1.5 px-1.5 text-[11px] font-semibold text-muted-foreground [overflow-wrap:anywhere]";
 const STATES = ["decision", "running", "review", "open", "finished"] as const;
 const MUTED = "text-xs text-muted-foreground";
+/** The dot before the tasks that want something, and before those at work. The rest stand still, and have none. */
+const STATE_DOTS: Partial<Record<(typeof STATES)[number], string>> = { decision: "bg-wait", running: "bg-info" };
+/** Up to this width a task's overview stands above its conversation and not beside it, as styles/theme.css has it. */
+const NARROW = 725;
+
+/** What shows or hides a part of a task: marked while that part shows. */
+const TOGGLE = "text-muted-foreground aria-pressed:bg-muted aria-pressed:text-foreground";
 
 /** Work handed to an agent in its own worktree: nothing reaches the project until it is merged here. */
 export function Tasks(props: ScreenProps & { onOpenSettings: () => void }) {
@@ -91,44 +98,55 @@ export function Tasks(props: ScreenProps & { onOpenSettings: () => void }) {
   }
 
   const list = (
-    <div className="flex min-h-0 flex-1 flex-col gap-1 overflow-auto bg-panel p-3 [&>*]:shrink-0">
-      <div className="mb-2 flex items-center justify-between">
+    <div className="flex min-h-0 flex-1 flex-col bg-panel">
+      {/* As high as the task's own header beside it, so that one line runs under both. */}
+      <div className="flex h-10 flex-none items-center justify-between border-b border-border px-4">
         <h2 className="study-heading">{t("Tasks")}</h2>
-        <span className="font-mono text-xs text-muted-foreground">{tasks.length}</span>
+        <span className={classes(MUTED, "tabular-nums")}>{tasks.length}</span>
       </div>
-      <form
-        className="mb-2.5 flex flex-col gap-2 border-b border-border pb-3"
-        data-tour="tasks-new"
-        onSubmit={(event) => {
-          event.preventDefault();
-          void start();
-        }}
-      >
-        <Field label={t("New task")}>
-          <Textarea rows={3} value={prompt} placeholder={t("Clean up load_data.py and the data splits")} onChange={(event) => setPrompt(event.target.value)} />
-        </Field>
-        <Button type="submit" className="h-auto min-h-8 whitespace-normal" disabled={!prompt.trim() || starting}>
-          {starting ? t("Starting…") : t("Start in its own worktree")}
-        </Button>
-        <p className={MUTED}>{t("Locked files are refused, and nothing reaches the project until you merge it.")}</p>
-      </form>
-      {tasks.length ? <Input type="search" aria-label={t("Search tasks or branches")} placeholder={t("Search tasks or branches")} value={query} onChange={(event) => setQuery(event.target.value)} /> : null}
-      {tasks.length && !visible.length ? <p className={MUTED}>{t("Nothing matches.")}</p> : null}
-      {STATES.map((state) => {
-        const group = visible.filter((task) => stateOf(task) === state);
-        if (!group.length) return null;
-        return (
-          <section key={state} className="mt-2.5 flex flex-col gap-0.5">
-            <div className={PANE_TITLE}>{state === "open" ? t("Open tasks") : TASK_STATE_LABELS[state]} · {group.length}</div>
-            {group.map((task) => (
-              <Button variant="ghost" key={task.id} aria-pressed={task.id === current?.id} className={classes("h-auto min-h-10 w-full flex-col items-start justify-start px-2.5 py-1.5 text-left whitespace-normal [overflow-wrap:anywhere]", task.id === current?.id && "bg-(--selected) text-primary")} onClick={() => setSelected(task.id)}>
-                {task.title?.slice(TASK_PREFIX.length)}
-                <div className={classes(MUTED, "max-w-full truncate font-mono font-normal")}>{task.worktree ? t("Worktree {branch}", { branch: task.worktree.branch }) : t("Worktree closed")}</div>
-              </Button>
-            ))}
-          </section>
-        );
-      })}
+      <div className="flex min-h-0 flex-1 flex-col overflow-auto px-2 pt-3 pb-4 *:shrink-0">
+        <form
+          className={classes("mx-2 mb-4 flex flex-col items-start gap-2", tasks.length && "border-b border-border pb-4")}
+          data-tour="tasks-new"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void start();
+          }}
+        >
+          <Field label={t("New task")} className="w-full">
+            <Textarea rows={3} value={prompt} placeholder={t("Clean up load_data.py and the data splits")} onChange={(event) => setPrompt(event.target.value)} />
+          </Field>
+          {/* With a task open, what the screen is for is that task: its Merge is the filled button. */}
+          <Button type="submit" variant={current ? "outline" : "default"} className="h-auto min-h-8 max-w-full whitespace-normal" disabled={!prompt.trim() || starting}>
+            {starting ? t("Starting…") : t("Start in its own worktree")}
+          </Button>
+          <p className={classes(MUTED, "text-pretty")}>{t("Locked files are refused, and nothing reaches the project until you merge it.")}</p>
+        </form>
+        {tasks.length ? <Input type="search" className="mx-2 w-auto" aria-label={t("Search tasks or branches")} placeholder={t("Search tasks or branches")} value={query} onChange={(event) => setQuery(event.target.value)} /> : null}
+        {tasks.length && !visible.length ? <p className={classes(MUTED, "px-2 pt-4")}>{t("Nothing matches.")}</p> : null}
+        {STATES.map((state) => {
+          const group = visible.filter((task) => stateOf(task) === state);
+          if (!group.length) return null;
+          return (
+            <section key={state} className="mt-4 flex flex-col gap-px">
+              <div className={classes(MUTED, "mb-1 flex items-center gap-1.5 px-2 font-medium")}>
+                {STATE_DOTS[state] ? <span className={classes("size-1.5 flex-none rounded-full", STATE_DOTS[state])} aria-hidden="true" /> : null}
+                {state === "open" ? t("Open tasks") : TASK_STATE_LABELS[state]} · {group.length}
+              </div>
+              {group.map((task) => {
+                const title = task.title?.slice(TASK_PREFIX.length);
+                const chosen = task.id === current?.id;
+                return (
+                  <button type="button" key={task.id} aria-pressed={chosen} title={title} className={classes("flex w-full min-w-0 cursor-pointer flex-col gap-0.5 rounded-sm px-2 py-1.5 text-left focus-visible:-outline-offset-2", chosen ? CHOSEN_ROW : "hover:bg-muted")} onClick={() => setSelected(task.id)}>
+                    <span className={classes("line-clamp-2 text-sm [overflow-wrap:anywhere]", chosen && "font-medium")}>{title}</span>
+                    {task.worktree ? <span className={classes(MUTED, "truncate font-mono")} title={t("Worktree {branch}", { branch: task.worktree.branch })}>{task.worktree.branch}</span> : <span className={MUTED}>{t("Worktree closed")}</span>}
+                  </button>
+                );
+              })}
+            </section>
+          );
+        })}
+      </div>
     </div>
   );
 
@@ -171,7 +189,20 @@ function TaskDetail(props: {
   const conversation = useConversation(agent.id, task.id, notify);
   const [status, setStatus] = useState<WorktreeStatus | null>(null);
   const [followUp, setFollowUp] = useState("");
-  const [overview, setOverview] = useState(true);
+  // Beside the conversation the overview costs nothing, and shows. Where it would take the conversation's room it opens when
+  // asked for. What the person chose holds at any width.
+  const detail = useRef<HTMLDivElement>(null);
+  const [wide, setWide] = useState(true);
+  const [chosen, setChosen] = useState<boolean | null>(null);
+  const overview = chosen ?? wide;
+  useLayoutEffect(() => {
+    const element = detail.current!;
+    const measure = () => setWide(element.clientWidth > NARROW);
+    measure();
+    const widths = new ResizeObserver(measure);
+    widths.observe(element);
+    return () => widths.disconnect();
+  }, []);
   const [sending, setSending] = useState(false);
   const [log, setLog] = useState(false);
 
@@ -195,7 +226,11 @@ function TaskDetail(props: {
   const activity = useFollow<HTMLDivElement>(`${task.id}:${String(log)}`);
   const runIds = new Set(conversation.runs.map((run) => run.id));
   const own = events.filter((event) => runIds.has(event.runId));
-  const refusals = own.filter((event) => event.kind === "refused" && lockedPathOf(event) && !(policy?.released ?? []).includes(lockedPathOf(event)!));
+  // One question a file, however often the task has tried.
+  const refusals = new Map(own.flatMap((event) => {
+    const path = lockedPathOf(event);
+    return path && event.kind === "refused" && !(policy?.released ?? []).includes(path) ? [[path, event.reason] as const] : [];
+  }));
 
   async function finish(how: "merge" | "discard") {
     const question = how === "merge" ? t("Merge {branch} into {base}?", { branch: task.worktree?.branch ?? "", base: task.worktree?.base ?? "" }) : t("Discard this task's worktree and everything in it?");
@@ -222,6 +257,16 @@ function TaskDetail(props: {
     }
   }
 
+  async function followOn() {
+    if (sending || conversation.busy || !followUp.trim()) return;
+    setSending(true);
+    try {
+      if (await conversation.send(followUp.trim(), "agent")) setFollowUp((text) => text === followUp ? "" : text);
+    } finally {
+      setSending(false);
+    }
+  }
+
   async function release(path: string) {
     if (!policy) return;
     try {
@@ -234,132 +279,152 @@ function TaskDetail(props: {
   }
 
   return (
-    <div className="task-detail flex min-h-0 min-w-0 flex-1 flex-col">
-      <header className="flex max-h-[38%] flex-none flex-col gap-2 overflow-y-auto border-b border-border px-4 py-3">
-        <div className="flex flex-wrap items-center gap-2">
-          <strong className="min-w-0 flex-[1_1_210px] text-sm wrap-anywhere">{task.title?.slice(TASK_PREFIX.length)}</strong>
-          {task.worktree ? <Badge className="max-w-full font-mono"><span className="truncate" title={task.worktree.branch}>{task.worktree.branch}</span></Badge> : <Badge tone="good">{t("Worktree closed")}</Badge>}
+    <div ref={detail} className="task-detail flex min-h-0 min-w-0 flex-1 flex-col">
+      <header className="task-header flex min-h-10 flex-none items-center gap-x-4 gap-y-1 border-b border-border py-1 pr-2.5 pl-4">
+        <div className="flex min-w-0 flex-1 items-center gap-2.5">
+          <strong className="line-clamp-1 min-w-0 text-sm @max-[725px]:line-clamp-2 [overflow-wrap:anywhere]" title={task.title?.slice(TASK_PREFIX.length)}>{task.title?.slice(TASK_PREFIX.length)}</strong>
+          {task.worktree ? null : <Badge tone="good">{t("Worktree closed")}</Badge>}
           {state === "decision" ? <Badge tone="wait">{t("Needs your decision")}</Badge> : null}
           {state === "running" ? <Badge tone="info">{t("Running")}</Badge> : null}
           {conversation.latest && state === "review" ? <Badge tone="accent">{t("Ready for review")}</Badge> : null}
+          {/* The overview says it too. It takes only what the task's own name leaves. */}
+          {task.worktree && !overview ? <code className={classes(MUTED, "min-w-0 flex-1 truncate @max-[560px]:hidden")} title={task.worktree.branch}>{task.worktree.branch}</code> : null}
         </div>
-        <div className="flex flex-wrap items-center gap-1">
-          <Button size="small" variant={overview ? "soft" : "ghost"} aria-pressed={overview} onClick={() => setOverview(!overview)}>{t("Overview")}</Button>
-          {running && conversation.latest ? (
-            <Button variant="outline" onClick={() => void conversation.stop(conversation.latest!)}>
-              {t("Stop task")}
+        <div className="flex flex-none items-center gap-1">
+          <div className="flex flex-none items-center gap-1">
+            <Button size="small" variant="ghost" className={TOGGLE} aria-pressed={overview} onClick={() => setChosen(!overview)}>{t("Overview")}</Button>
+            <Button size="small" variant="ghost" className={TOGGLE} aria-pressed={log} onClick={() => setLog((on) => !on)}>
+              {t("View full log")}
             </Button>
-          ) : null}
-          <Button variant="ghost" aria-pressed={log} onClick={() => setLog((on) => !on)}>
-            {log ? t("Hide full log") : t("View full log")}
-          </Button>
-          <div className="flex-1" />
-          {running ? null : (
-            <Button variant="ghost" className="text-muted-foreground" onClick={() => void remove()}>
-              {t("Delete task")}
-            </Button>
-          )}
-          {task.worktree && !running ? (
-            <>
-              <Button variant="outline" onClick={() => void finish("discard")}>
-                {t("Discard")}
+          </div>
+          <span className="mx-1 h-4 w-px flex-none bg-border" aria-hidden="true" />
+          <div className="ml-auto flex flex-none items-center gap-1">
+            {running && conversation.latest ? (
+              <Button size="small" variant="outline" onClick={() => void conversation.stop(conversation.latest!)}>
+                {t("Stop task")}
               </Button>
-              <Button onClick={() => void finish("merge")}>
-                {t("Merge")}
+            ) : null}
+            {running ? null : (
+              <Button size="small" variant="ghost" className="text-muted-foreground" onClick={() => void remove()}>
+                {t("Delete task")}
               </Button>
-            </>
-          ) : null}
+            )}
+            {task.worktree && !running ? (
+              <>
+                <Button size="small" variant="outline" onClick={() => void finish("discard")}>
+                  {t("Discard")}
+                </Button>
+                {/* While something waits for an answer, that answer is what comes next, and not the merge. */}
+                <Button size="small" variant={conversation.latest && state === "review" ? "default" : "outline"} onClick={() => void finish("merge")}>
+                  {t("Merge")}
+                </Button>
+              </>
+            ) : null}
+          </div>
         </div>
       </header>
 
       <div className="task-body">
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-          {refusals.length ? <div className="max-h-[40%] overflow-auto">
-            {refusals.map((event, index) => {
-              const path = lockedPathOf(event)!;
-              return (
-                <Card className="mx-3.5 my-2.5 gap-1.5 border-wait bg-panel px-3.5 py-3" key={`${event.at}-${index}`}>
-                  <div className="font-medium">{t("This task wants to change a locked item")}</div>
-                  <div>{event.kind === "refused" ? event.reason : path}</div>
-                  <div className={MUTED}>{t("The current version keeps its results. Releasing the lock lets the next run freeze a new version with the changed file, and the two can be compared.")}</div>
-                  <div className="flex flex-wrap items-end gap-2">
-                    <Button onClick={() => void release(path)}>{t("Release {path} for the next version", { path })}</Button>
-                    <Button variant="outline" onClick={() => void conversation.send(t("Keep {path} as it is and continue without changing it.", { path }), "agent")}>{t("Keep it and continue")}</Button>
-                    <Button variant="outline" onClick={() => { research.open(projectId, { kind: "file", path }); props.go("Workspace"); }}>{t("Edit it myself")}</Button>
+        <div className="@container flex min-h-0 min-w-0 flex-1 flex-col">
+          {refusals.size ? (
+            <div className="max-h-[45%] flex-none divide-y divide-border overflow-auto border-b border-border px-4">
+              {[...refusals].map(([path, reason]) => (
+                <section className="flex flex-col gap-1 py-3.5" key={path}>
+                  <div className="flex items-baseline gap-2 font-medium">
+                    <span className="size-1.5 flex-none -translate-y-px rounded-full bg-wait" aria-hidden="true" />
+                    {t("This task wants to change a locked item")}
                   </div>
-                </Card>
-              );
-            })}
-          </div> : null}
-          <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-auto px-3 py-3.5 [&[hidden]]:hidden" ref={activity} role="log" aria-label={t("What this task did")} hidden={!log && conversation.runs.length === 0}>
-            {(log ? conversation.runs : conversation.runs.slice(-1)).map((run) => (
-              <Turn key={run.id} run={run} onComment={(text) => void conversation.send(text, "agent")} />
-            ))}
+                  <p>{reason}</p>
+                  <p className={classes(MUTED, "max-w-[46rem] text-pretty")}>{t("The current version keeps its results. Releasing the lock lets the next run freeze a new version with the changed file, and the two can be compared.")}</p>
+                  <div className="mt-1.5 flex flex-wrap gap-1.5">
+                    <Button size="small" variant="outline" onClick={() => void release(path)}>{t("Release {path} for the next version", { path })}</Button>
+                    <Button size="small" variant="outline" onClick={() => void conversation.send(t("Keep {path} as it is and continue without changing it.", { path }), "agent")}>{t("Keep it and continue")}</Button>
+                    <Button size="small" variant="ghost" onClick={() => { research.open(projectId, { kind: "file", path }); props.go("Workspace"); }}>{t("Edit it myself")}</Button>
+                  </div>
+                </section>
+              ))}
+            </div>
+          ) : null}
+          <div className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto" ref={activity} role="log" aria-label={t("What this task did")}>
+            <div className={classes(TURNS, "px-4 pt-4 pb-6")}>
+              {(log ? conversation.runs : conversation.runs.slice(-1)).map((run) => (
+                <Turn key={run.id} run={run} onComment={(text) => void conversation.send(text, "agent")} />
+              ))}
+            </div>
           </div>
           {task.worktree ? (
-            <form
-              className="mx-3 mb-3 flex max-h-[45%] flex-none overflow-y-auto flex-col gap-1 rounded-xl border border-input bg-card p-2 focus-within:border-info"
-              onSubmit={(event) => {
-                event.preventDefault();
-                if (sending || conversation.busy || !followUp.trim()) return;
-                setSending(true);
-                void conversation.send(followUp.trim(), "agent").then((sent) => {
-                  if (sent) setFollowUp((text) => text === followUp ? "" : text);
-                }).finally(() => setSending(false));
-              }}
-            >
-              <Textarea aria-label={t("Follow-up for this task")} className="resize-none border-0 bg-transparent shadow-none focus-visible:ring-0" rows={2} value={followUp} placeholder={t("Tell it what to do next")} onChange={(event) => setFollowUp(event.target.value)} />
-              <div className="flex items-center gap-2">
-                <div className="flex-1" />
-                <Button type="submit" size="small" disabled={sending || !followUp.trim() || conversation.busy}>
-                  {t("Send")}
-                </Button>
+            <div className="relative flex-none px-4 pb-4 before:pointer-events-none before:absolute before:right-3 before:bottom-full before:left-0 before:h-5 before:bg-linear-to-t before:from-stage before:to-transparent">
+              <div className={CONVERSATION}>
+                <MessageBox label={t("Follow-up for this task")} placeholder={t("Tell it what to do next")} value={followUp} onChange={setFollowUp} ready={!sending && !conversation.busy && Boolean(followUp.trim())} onSend={() => void followOn()} />
               </div>
-            </form>
+            </div>
           ) : null}
         </div>
         {overview ? <aside className="task-overview" aria-label={t("Overview")}>
-          <h2 className="study-heading mb-3!">{t("Overview")}</h2>
-          <div className="grid gap-3 border-b border-border pb-3 text-xs">
-            <div>
-              <div className="text-muted-foreground">{t("Can change")}</div>
-              <div>{t("Every file that is not locked")}</div>
-            </div>
-            <div>
-              <div className="text-muted-foreground">{t("Locked")}</div>
-              <div>{policy?.locked.length ? policy.locked.join(", ") : t("Nothing named; a frozen version also locks its data and scorer")}</div>
-            </div>
-            <div>
-              <div className="text-muted-foreground">{t("Limits")}</div>
+          <h2 className="study-heading">{t("Overview")}</h2>
+          <div className="task-facts">
+            <Fact name={t("Can change")}>{t("Every file that is not locked")}</Fact>
+            <Fact name={t("Locked")}>
+              {policy?.locked.length
+                ? policy.locked.map((path) => (
+                    <div key={path} className="flex min-w-0" title={path}>
+                      <FilePath path={path} />
+                    </div>
+                  ))
+                : t("Nothing named; a frozen version also locks its data and scorer")}
+            </Fact>
+            <Fact name={t("Limits")}>
               <div>{task.worktree ? t("Sandboxed to worktree {branch}", { branch: task.worktree.branch }) : t("Worktree closed")}</div>
               <div>{t("Network: not restricted by the app")}</div>
               <div>{t("Budget: none set")}</div>
-            </div>
+            </Fact>
           </div>
 
           {status?.changedFiles.length ? (
-            <section className="mt-3 border-b border-border pb-3 text-xs">
-              <h3 className="mb-2! font-semibold">{t("Changed files")} · {status.changedFiles.length}</h3>
-              {status.changedFiles.map((path) => <div className="mb-1 rounded border border-border bg-background px-2 py-1.5 font-mono" key={path}>{path}</div>)}
+            <section>
+              <h3>{t("Changed files")} · {status.changedFiles.length}</h3>
+              <div className="flex flex-col gap-1">{status.changedFiles.map((path) => <div key={path} className="flex min-w-0" title={path}><FilePath path={path} /></div>)}</div>
             </section>
           ) : null}
-          <div className="flex flex-col gap-[3px] pt-3 text-xs">
-              <div className="mb-1 font-semibold">{t("Activity")}</div>
-              {task.worktree ? <div className="text-muted-foreground">{t("Created worktree {branch} from {base}", { branch: task.worktree.branch, base: task.worktree.base })}</div> : null}
+          <section>
+            <h3>{t("Activity")}</h3>
+            <div className="flex flex-col gap-1">
+              {task.worktree ? <Happened>{t("Created worktree {branch} from {base}", { branch: task.worktree.branch, base: task.worktree.base })}</Happened> : null}
               {conversation.runs.map((run) => (
-                <div key={run.id} className="border-l-2 border-primary/40 py-1 pl-2 text-muted-foreground">
-                  {run.status === "waiting_approval" ? t("Paused: waiting for your decision") : isBusy(run) ? t("Working") : t("Turn {status}", { status: run.status })}
-                  {run.status === "waiting_approval" ? "" : ` · ${run.id}`}
-                </div>
+                <Happened key={run.id} dot={run.status === "waiting_approval" ? "bg-wait" : isBusy(run) ? "bg-info" : run.status === "failed" ? "bg-destructive" : run.status === "completed" ? "bg-good" : undefined} title={run.id}>
+                  {run.status === "waiting_approval" ? t("Paused: waiting for your decision") : isBusy(run) ? t("Working") : t("Turn {status}", { status: turnState(run.status) })}
+                  {run.status === "waiting_approval" ? null : <> · <code>{run.id.slice(-8)}</code></>}
+                </Happened>
               ))}
               {own.map((event, index) => (
-                <div key={`${event.at}-${index}`} className={event.kind === "refused" ? "text-wait" : "text-muted-foreground"}>
+                <Happened key={`${event.at}-${index}`} dot={event.kind === "refused" ? "bg-wait" : undefined}>
                   {event.kind === "refused" ? t("Refused: {reason}", { reason: event.reason }) : event.kind === "integrity_changed" ? t("Changed outside its tools: {paths}", { paths: event.paths.join(", ") }) : t("Changed {path} with your approval", { path: event.path })}
-                </div>
+                </Happened>
               ))}
-          </div>
+            </div>
+          </section>
         </aside> : null}
       </div>
+    </div>
+  );
+}
+
+/** One thing that holds for a task, under its name. */
+function Fact(props: { name: string; children: ReactNode }) {
+  return (
+    <div>
+      <div className="text-muted-foreground">{props.name}</div>
+      {props.children}
+    </div>
+  );
+}
+
+/** One thing that happened, after a dot in the color of what it means. */
+function Happened(props: { dot?: string; title?: string; children: ReactNode }) {
+  return (
+    <div className="flex items-baseline gap-2 text-muted-foreground" title={props.title}>
+      <span className={classes("size-1.5 flex-none -translate-y-px rounded-full", props.dot ?? "bg-input")} aria-hidden="true" />
+      <span className="min-w-0">{props.children}</span>
     </div>
   );
 }

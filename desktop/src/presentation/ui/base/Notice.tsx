@@ -2,13 +2,13 @@ import type { ComponentProps } from "react";
 import { cva, type VariantProps } from "class-variance-authority";
 import { classes } from "./classes.js";
 
-const noticeVariants = cva("whitespace-pre-wrap rounded-md border px-3 py-2 text-xs", {
+const noticeVariants = cva("rounded-lg px-3.5 py-2.5 text-xs whitespace-pre-wrap text-foreground", {
   variants: {
     tone: {
-      neutral: "border-border bg-muted text-foreground",
-      good: "border-good/30 bg-good/10 text-foreground",
-      wait: "border-wait/30 bg-wait/10 text-foreground",
-      bad: "border-destructive/30 bg-destructive/10 text-foreground",
+      neutral: "bg-muted",
+      good: "bg-(--ok-bg)",
+      wait: "bg-(--wait-bg)",
+      bad: "bg-(--off-bg)",
     },
   },
   defaultVariants: { tone: "neutral" },

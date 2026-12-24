@@ -1,66 +1,60 @@
-import { Fragment, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import type { NetworkView } from "../../application/telemetry";
+import { whenFull, whenTime } from "../../application/when";
 import { t } from "../../domain/i18n";
-import type { MetricPoint, MetricView, TelemetryLog } from "../../domain/model";
-import { Badge } from "../ui/base/Badge.js";
+import type { Attributes, MetricPoint, MetricView, TelemetryLog } from "../../domain/model";
 import { Button } from "../ui/base/Button.js";
-import { Card } from "../ui/base/Card.js";
-import { classes } from "../ui/base/classes.js";
+import { CHOSEN_ROW, classes } from "../ui/base/classes.js";
 import { Choice } from "../ui/base/Field.js";
 import { Input } from "../ui/base/Input.js";
-import { SubTitle } from "./Parts";
+import { Section, TABLE } from "./Parts";
 import { formatClock, formatNumber, formatUnit, formatValue, shortId } from "./TelemetryFormat";
 
-export const SEVERITY_FLOORS: { label: string; value: number }[] = [
+const SEVERITY_FLOORS: { label: string; value: number }[] = [
   { label: t("All levels"), value: 0 },
   { label: t("Info and up"), value: 9 },
   { label: t("Warnings and up"), value: 13 },
   { label: t("Errors"), value: 17 },
 ];
 
-/** How a line of a table is set; the traces list and the waterfall share it. */
-export const TRACE_ROW = "grid min-h-[34px] w-full grid-cols-[minmax(120px,1fr)_48px_minmax(84px,180px)_64px] items-center gap-3.5 border-0 border-t border-border bg-transparent px-3.5 py-1.25 text-left text-[12.5px] text-foreground";
-export const HINT = "text-[12.5px] text-muted-foreground";
-export const SECTION_LABEL = "text-[10.5px] font-semibold tracking-wider text-muted-foreground uppercase";
-export const TABLE = "w-full border-collapse text-xs [&_code]:text-[11.5px] [&_code]:break-all [&_td]:border-t [&_td]:border-border [&_td]:px-2 [&_td]:py-1.25 [&_td]:text-left [&_th]:border-t [&_th]:border-border [&_th]:px-2 [&_th]:py-1.25 [&_th]:text-left [&_th]:text-[11px] [&_th]:font-semibold [&_th]:text-muted-foreground";
-
-/** A small round mark that says whether something went well. */
-export function Dot(props: { tone: "good" | "bad" | "idle"; pulse?: boolean; title?: string }) {
-  return <span className={classes("inline-block size-[7px] shrink-0 rounded-full", props.tone === "good" ? "bg-good" : props.tone === "bad" ? "bg-destructive" : "bg-muted-foreground", props.pulse && "animate-pulse")} title={props.title} />;
-}
-
-/** A short word that labels a record, such as the service it came from. */
-export function Tag(props: { children: ReactNode }) {
-  return <Badge className="h-auto border border-border px-1.75 py-px text-[11px]">{props.children}</Badge>;
-}
+export const HINT = "text-xs text-muted-foreground";
+/** A line of any list here: a hairline under it, on the page itself. */
+export const LINE = "border-b border-border text-xs";
+/** The headings over a list's columns. */
+export const COLUMN_HEADS = "font-medium text-muted-foreground";
+/** A line that opens something: its ground reaches a little past its words, which keep the page's edge. */
+export const OPENS = "-mx-2.5 cursor-pointer rounded-sm px-2.5 text-left hover:bg-muted";
+/** The one that is open. */
+export const CHOSEN_LINE = classes(CHOSEN_ROW, "hover:bg-selected");
+/** The hairline under a line that opens something, no wider than its words. */
+export const LINE_WITHIN = "relative text-xs after:absolute after:inset-x-2.5 after:bottom-0 after:border-b after:border-border";
 
 /** What a list shows when there is nothing in it yet, and what to do about it. */
 export function Nothing(props: { title: string; children: ReactNode }) {
   return (
-    <div className="flex flex-col gap-1 rounded-[10px] border border-dashed border-input px-4 py-10 text-center">
+    <div className="flex flex-col gap-1 border-t border-border py-6">
       <strong>{props.title}</strong>
-      <p className={classes("m-0", HINT)}>{props.children}</p>
+      <p className={HINT}>{props.children}</p>
     </div>
   );
 }
 
-export const CHECK = "inline-flex items-center gap-1.5 text-[12.5px] whitespace-nowrap text-muted-foreground";
 export const PAGE = 25;
 
 export function ShowMore(props: { left: number; onMore: () => void }) {
   if (props.left <= 0) return null;
   return (
-    <Button type="button" variant="outline" size="small" className="mx-auto my-2.5 self-center" onClick={props.onMore}>
+    <Button type="button" variant="outline" size="small" className="mt-4 self-center" onClick={props.onMore}>
       {t("Show {count} more ({left} left)", { count: Math.min(PAGE, props.left), left: props.left })}
     </Button>
   );
 }
 
-export function Fact(props: { label: string; value: string; mono?: boolean }) {
+export function Fact(props: { label: string; value: string; mono?: boolean; className?: string }) {
   return (
-    <div className="flex min-w-0 flex-col gap-0.5">
-      <span className="text-[11px] text-muted-foreground">{props.label}</span>
-      {props.mono ? <code className="text-[12.5px] [overflow-wrap:anywhere]">{props.value}</code> : <strong className="text-[12.5px] [overflow-wrap:anywhere]">{props.value}</strong>}
+    <div className={classes("flex min-w-0 flex-col gap-0.5", props.className)}>
+      <span className="text-2xs text-muted-foreground">{props.label}</span>
+      {props.mono ? <code className="text-xs [overflow-wrap:anywhere]">{props.value}</code> : <span className="text-xs [overflow-wrap:anywhere]">{props.value}</span>}
     </div>
   );
 }
@@ -87,48 +81,43 @@ export function Metrics(props: { metrics: MetricView[] }) {
     return { ...group, items };
   }).filter((group) => group.items.length);
 
-  return (
-    <>
-      {sections.map((section) => (
-        <Fragment key={section.title}>
-          <SubTitle>{section.title}</SubTitle>
-          {section.items.map((metric) => <MetricCard key={metric.name} metric={metric} />)}
-        </Fragment>
-      ))}
-    </>
-  );
+  return sections.map((section) => (
+    <Section key={section.title} title={section.title}>
+      <div className="flex flex-col gap-6 border-t border-border pt-3">
+        {section.items.map((metric) => <Metric key={metric.name} metric={metric} />)}
+      </div>
+    </Section>
+  ));
 }
 
-function MetricCard(props: { metric: MetricView }) {
+/** One metric: its name, its kind and unit, what it comes to, and a line for each thing it was measured on. */
+function Metric(props: { metric: MetricView }) {
   const { metric } = props;
   const total = metric.type === "histogram"
     ? metric.points.reduce((sum, point) => sum + (point.histogram?.count ?? 0), 0)
     : metric.type === "sum"
       ? metric.points.reduce((sum, point) => sum + (point.value ?? 0), 0)
       : null;
+  const kind = metric.type === "sum" ? (metric.monotonic ? t("counter") : t("up-down")) : metric.type === "histogram" ? t("Histogram") : metric.type === "gauge" ? t("Gauge") : metric.type;
   return (
-    <Card className="gap-2.5">
-      <div className="flex items-start justify-between gap-3">
-        <div>
-          <code className="text-[13px] font-semibold text-foreground">{metric.name}</code>
-          {metric.description ? <p className={classes("mt-0.5", HINT)}>{metric.description}</p> : null}
-        </div>
-        <div className="flex flex-none items-center gap-1.5">
-          <Tag>{metric.type === "sum" ? (metric.monotonic ? t("counter") : t("up-down")) : metric.type}</Tag>
-          {metric.unit ? <Tag>{metric.unit}</Tag> : null}
-          {total !== null ? (
-            <strong className="ml-1 text-[13px] tabular-nums">
-              {metric.type === "histogram" ? t("{count} recorded", { count: formatNumber(total) }) : formatUnit(total, metric.unit)}
-            </strong>
-          ) : null}
-        </div>
+    <div>
+      <div className="flex flex-wrap items-baseline justify-between gap-x-5">
+        <code className="text-xs font-semibold [overflow-wrap:anywhere]">{metric.name}</code>
+        {total !== null ? (
+          <span className="text-xs font-medium tabular-nums">
+            {metric.type === "histogram" ? t("{count} recorded", { count: formatNumber(total) }) : formatUnit(total, metric.unit)}
+          </span>
+        ) : null}
       </div>
-      <div className="flex flex-col border-t border-border">
+      <p className={HINT}>
+        {metric.description ? `${metric.description} ` : ""}{kind}{metric.unit ? <> · <code>{metric.unit}</code></> : null}
+      </p>
+      <div className="mt-2 border-t border-border">
         {metric.type === "histogram" ? (
-          <div className={classes(POINT, HISTOGRAM_POINT, "text-[11px] font-semibold tracking-wider text-muted-foreground uppercase")}>
-            <span>{t("Count")}</span>
-            <span>{t("Avg")}</span>
-            <span>{t("Min / Max")}</span>
+          <div className={classes(LINE, HISTOGRAM_COLUMNS, COLUMN_HEADS, "py-1.5")}>
+            <span className="text-right">{t("Count")}</span>
+            <span className="text-right">{t("Avg")}</span>
+            <span className="text-right">{t("Min / Max")}</span>
             <span>{t("Distribution")}</span>
           </div>
         ) : null}
@@ -136,41 +125,42 @@ function MetricCard(props: { metric: MetricView }) {
           <MetricRow key={index} point={point} metric={metric} />
         ))}
       </div>
-    </Card>
+    </div>
   );
 }
 
-/** A line of a metric: what it was measured on, and the figure. A histogram's has more columns. */
-const POINT = "grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3.5 border-b border-border py-1.5 text-[12.5px] tabular-nums last:border-b-0";
-const HISTOGRAM_POINT = "grid-cols-[minmax(50px,0.7fr)_minmax(70px,1fr)_minmax(110px,1.4fr)_minmax(80px,1.2fr)] gap-y-1";
+/** A histogram's columns: how many, the mean, the ends, and the shape. */
+const HISTOGRAM_COLUMNS = "grid grid-cols-[72px_88px_150px_minmax(80px,1fr)] items-center gap-x-6 gap-y-0.5 tabular-nums";
 
-function MetricRow(props: { point: MetricPoint; metric: MetricView }) {
-  const { point, metric } = props;
-  const chips = Object.entries(point.attributes);
-  const labels = chips.length ? (
-    <span className="flex min-w-0 flex-wrap gap-1">
-      {chips.map(([key, value]) => (
-        <span key={key} className="inline-flex max-w-full gap-1.25 overflow-hidden rounded-[5px] bg-muted px-1.75 py-px font-mono text-[11px] text-ellipsis whitespace-nowrap" title={key}>
-          <em className="text-muted-foreground not-italic">{key.split(".").pop()}</em>
-          {formatValue(value)}
+/** What a figure was measured on: each attribute's last word and its value. */
+function Labels(props: { attributes: Attributes }) {
+  const entries = Object.entries(props.attributes);
+  if (!entries.length) return <span className={HINT}>{t("(no attributes)")}</span>;
+  return (
+    <span className="flex min-w-0 flex-wrap gap-x-3 font-mono text-2xs">
+      {entries.map(([key, value]) => (
+        <span key={key} className="[overflow-wrap:anywhere]" title={key}>
+          <span className="text-muted-foreground">{key.split(".").pop()}</span> {formatValue(value)}
         </span>
       ))}
     </span>
-  ) : (
-    <span className={HINT}>{t("(no attributes)")}</span>
   );
+}
+
+function MetricRow(props: { point: MetricPoint; metric: MetricView }) {
+  const { point, metric } = props;
   if (point.histogram) {
     const { count, sum, min, max, counts } = point.histogram;
     const peak = Math.max(1, ...counts);
     return (
-      <div className={classes(POINT, HISTOGRAM_POINT, "[&>:first-child]:col-span-full")}>
-        {labels}
-        <strong>{formatNumber(count)}</strong>
-        <span>{count ? formatUnit(sum / count, metric.unit) : "—"}</span>
-        <span className={HINT}>
+      <div className={classes(LINE, HISTOGRAM_COLUMNS, "py-2 *:first:col-span-full")}>
+        <Labels attributes={point.attributes} />
+        <span className="text-right font-medium">{formatNumber(count)}</span>
+        <span className="text-right">{count ? formatUnit(sum / count, metric.unit) : "—"}</span>
+        <span className="text-right text-muted-foreground">
           {min !== undefined ? formatUnit(min, metric.unit) : "—"} / {max !== undefined ? formatUnit(max, metric.unit) : "—"}
         </span>
-        <span className="flex h-5.5 items-end gap-px [&>span]:min-w-0.5 [&>span]:flex-1 [&>span]:rounded-t-[1px] [&>span]:bg-info/70" title={t("Bucket counts, low to high")}>
+        <span className="flex h-5 items-end gap-px *:min-w-0.5 *:flex-1 *:rounded-t-[1px] *:bg-series-1" title={t("Bucket counts, low to high")}>
           {counts.map((value, index) => (
             <span key={index} style={{ height: `${value ? Math.max(12, (value / peak) * 100) : 0}%` }} />
           ))}
@@ -179,9 +169,9 @@ function MetricRow(props: { point: MetricPoint; metric: MetricView }) {
     );
   }
   return (
-    <div className={POINT}>
-      {labels}
-      <strong>{formatUnit(point.value ?? 0, metric.unit)}</strong>
+    <div className={classes(LINE, "flex items-baseline justify-between gap-4 py-2 tabular-nums")}>
+      <Labels attributes={point.attributes} />
+      <span className="flex-none font-medium">{formatUnit(point.value ?? 0, metric.unit)}</span>
     </div>
   );
 }
@@ -199,45 +189,43 @@ export function Logs(props: { logs: TelemetryLog[]; onOpenTrace: (traceId: strin
     .reverse();
   return (
     <>
-      <div className="flex flex-wrap items-center gap-3">
-        <Input className="min-w-50 flex-1" aria-label={t("Search log messages")} placeholder={t("Search log messages…")} value={query} onChange={(event) => setQuery(event.target.value)} />
-        <Choice ariaLabel={t("Minimum severity")} value={String(floor)} options={SEVERITY_FLOORS.map((item) => ({ value: String(item.value), label: item.label }))} onChange={(next) => setFloor(Number(next))} />
+      <div className="flex flex-wrap items-center gap-2">
+        <Input className="w-auto min-w-50 flex-1" aria-label={t("Search log messages")} placeholder={t("Search log messages…")} value={query} onChange={(event) => setQuery(event.target.value)} />
+        <Choice className="w-40" ariaLabel={t("Minimum severity")} value={String(floor)} options={SEVERITY_FLOORS.map((item) => ({ value: String(item.value), label: item.label }))} onChange={(next) => setFloor(Number(next))} />
       </div>
       {shown.length === 0 ? (
         <Nothing title={t("No log records")}>{t("Runtime log lines show up here as OpenTelemetry log records.")}</Nothing>
       ) : (
-        <Card className="gap-0 px-0 py-1 text-xs">
+        <div className="@container flex flex-col border-t border-border">
           {shown.slice(0, limit).map((line, index) => (
             <LogRow key={`${line.timeMs}-${index}`} line={line} onOpenTrace={props.onOpenTrace} />
           ))}
           <ShowMore left={shown.length - limit} onMore={() => setLimit((current) => current + PAGE)} />
-        </Card>
+        </div>
       )}
     </>
   );
 }
 
-/** How loud a log record is, as the tone of its label. */
-const SEVERITY_TONES = { error: "bad", warn: "wait", info: "info", debug: "neutral" } as const;
-
-function severityClass(severity: number): keyof typeof SEVERITY_TONES {
-  if (severity >= 17) return "error";
-  if (severity >= 13) return "warn";
-  if (severity >= 9) return "info";
-  return "debug";
+/** How loud a log record is, as the color of its word: nothing is colored until something is wrong. */
+function severityColor(severity: number): string {
+  if (severity >= 17) return "font-medium text-destructive";
+  if (severity >= 13) return "font-medium text-wait";
+  return "text-muted-foreground";
 }
 
 export function LogRow(props: { line: TelemetryLog; onOpenTrace?: (traceId: string) => void }) {
   const { line } = props;
   const service = line.attributes["workbench.service"];
   return (
-    <div className="grid grid-cols-[96px_58px_max-content_minmax(0,1fr)_max-content] items-baseline gap-2.5 border-b border-border px-3.5 py-1.25 last:border-b-0">
-      <span className="font-mono text-[11px] text-muted-foreground">{formatClock(line.timeMs)}</span>
-      <Badge tone={SEVERITY_TONES[severityClass(line.severityNumber)]} className="h-auto w-full rounded px-0 py-px text-[10px] font-semibold tracking-wide">{line.severity}</Badge>
-      {service ? <Tag>{formatValue(service)}</Tag> : <span />}
-      <span className="[overflow-wrap:anywhere]">{line.body}</span>
+    <div className={classes(LINE, "grid grid-cols-[84px_40px_76px_minmax(0,1fr)_auto] items-baseline gap-x-3 py-1.75 @max-[600px]:grid-cols-[84px_40px_minmax(0,1fr)_auto]")}>
+      <span className="font-mono text-2xs text-muted-foreground">{formatClock(line.timeMs)}</span>
+      <span className={classes("text-2xs", severityColor(line.severityNumber))}>{line.severity}</span>
+      {/* Where it came from has a column of its own, and stands before the words where there is no room for one. */}
+      <span className="truncate text-muted-foreground @max-[600px]:hidden">{service ? formatValue(service) : null}</span>
+      <span className="[overflow-wrap:anywhere]">{service ? <span className="mr-1.5 hidden text-muted-foreground @max-[600px]:inline">{formatValue(service)}</span> : null}{line.body}</span>
       {line.traceId && props.onOpenTrace ? (
-        <button type="button" className="cursor-pointer border-0 bg-transparent p-0 font-mono text-[11px] text-info hover:underline" onClick={() => props.onOpenTrace?.(line.traceId!)} title={line.traceId}>
+        <button type="button" className="cursor-pointer text-primary hover:underline" onClick={() => props.onOpenTrace?.(line.traceId!)} title={line.traceId}>
           {t("trace {id}", { id: shortId(line.traceId) })}
         </button>
       ) : <span />}
@@ -254,49 +242,52 @@ export function Network(props: { view: NetworkView | null }) {
   if (!view) return <p className={HINT}>{t("Loading…")}</p>;
   const remote = view.hosts.filter((host) => !host.local);
   return (
-    <div className="flex flex-col gap-3">
-      <p className={HINT}>
-        {t("Every HTTP(S) request the app's runtime has sent since {time}: hosts and paths only, never query strings or bodies. Claude Code, Codex and git run as their own programs and are not listed here; watch them with your system's firewall or network monitor.", { time: new Date(view.since).toLocaleString() })}
-        {view.file ? <> {t("Also written to:")} <code>{view.file}</code></> : null}
+    <>
+      <p className={classes(HINT, "max-w-[38rem] text-pretty")}>
+        {t("Every HTTP(S) request the app's runtime has sent since {time}: hosts and paths only, never query strings or bodies. Claude Code, Codex and git run as their own programs and are not listed here; watch them with your system's firewall or network monitor.", { time: whenFull(view.since) })}
+        {view.file ? <> {t("Also written to:")} <code className="[overflow-wrap:anywhere]">{view.file}</code></> : null}
       </p>
-      <Card className="gap-0 overflow-hidden p-0">
-        <div className="flex items-baseline gap-2.5 p-2">
-          <strong>{remote.length === 1 ? t("1 outside host") : t("{count} outside hosts", { count: remote.length })}</strong>
-          <span className={HINT}>{t("{count} on this computer", { count: view.hosts.length - remote.length })}</span>
-        </div>
-        {view.hosts.length === 0 ? <p className={classes("px-2 pb-2", HINT)}>{t("No requests yet.")}</p> : null}
-        <table className={TABLE}>
-          <thead>
-            <tr><th>{t("Host")}</th><th>{t("Where")}</th><th>{t("Requests")}</th><th>{t("Methods")}</th><th>{t("Last")}</th></tr>
-          </thead>
-          <tbody>
-            {view.hosts.map((host) => (
-              <tr key={host.host}>
-                <td><code>{host.host}</code></td>
-                <td>{host.local ? t("this computer") : t("internet")}</td>
-                <td>{host.requests}</td>
-                <td>{host.methods.join(", ")}</td>
-                <td>{new Date(host.last).toLocaleTimeString()}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </Card>
-      <Card className="gap-0 overflow-hidden p-0">
-        <div className="flex items-baseline gap-2.5 p-2"><strong>{t("Latest requests")}</strong></div>
-        <table className={TABLE}>
-          <tbody>
-            {view.recent.slice(0, 100).map((entry, index) => (
-              <tr key={`${entry.at}-${index}`}>
-                <td>{new Date(entry.at).toLocaleTimeString()}</td>
-                <td>{entry.method}</td>
-                <td><code>{entry.host}{entry.path}</code></td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </Card>
-    </div>
+      <Section
+        title={remote.length === 1 ? t("1 outside host") : t("{count} outside hosts", { count: remote.length })}
+        end={t("{count} on this computer", { count: view.hosts.length - remote.length })}
+      >
+        {view.hosts.length === 0 ? <p className={classes(HINT, "border-t border-border pt-3")}>{t("No requests yet.")}</p> : (
+          <table className={TABLE}>
+            <thead>
+              <tr><th scope="col">{t("Host")}</th><th scope="col">{t("Where")}</th><th scope="col" className={NUMBER}>{t("Requests")}</th><th scope="col">{t("Methods")}</th><th scope="col" className={NUMBER}>{t("Last")}</th></tr>
+            </thead>
+            <tbody>
+              {view.hosts.map((host) => (
+                <tr key={host.host}>
+                  <td><code className="break-all">{host.host}</code></td>
+                  <td>{host.local ? t("this computer") : t("internet")}</td>
+                  <td className={NUMBER}>{host.requests}</td>
+                  <td>{host.methods.join(", ")}</td>
+                  <td className={classes(NUMBER, "whitespace-nowrap")} title={whenFull(host.last)}>{whenTime(host.last)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </Section>
+      {view.recent.length ? (
+        <Section title={t("Latest requests")}>
+          <table className={classes(TABLE, "border-t border-border")}>
+            <tbody>
+              {view.recent.slice(0, 100).map((entry, index) => (
+                <tr key={`${entry.at}-${index}`}>
+                  <td className="w-24 whitespace-nowrap text-muted-foreground" title={whenFull(entry.at)}>{whenTime(entry.at)}</td>
+                  <td className="w-16">{entry.method}</td>
+                  <td><code className="break-all">{entry.host}{entry.path}</code></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </Section>
+      ) : null}
+    </>
   );
 }
 
+/** A column of figures or times, on its right edge. */
+const NUMBER = "text-right!";

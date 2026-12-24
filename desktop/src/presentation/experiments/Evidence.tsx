@@ -1,21 +1,33 @@
-import {inputCounts} from "../../domain/study-scope.js";
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { desktop } from "../../application/desktop.js";
+import { whenFull, whenTime } from "../../application/when.js";
 import { t } from "../../domain/i18n.js";
 import { bytesText, durationText, type RunEvidence, type RunSandbox } from "../../domain/research.js";
+import { inputCounts } from "../../domain/study-scope.js";
 import { Badge } from "../ui/base/Badge.js";
 import { classes } from "../ui/base/classes.js";
 import { messageOf } from "../ui/Parts.js";
 
 const MUTED = "text-xs text-muted-foreground";
 const WARNING = "text-xs text-wait";
-const LABEL = "mb-1 text-[11px] font-semibold tracking-wide text-muted-foreground uppercase";
+/** One column of facts, under what they are. */
+const COLUMN = "flex min-w-0 flex-col gap-1";
+
+/** One thing known about the run: its name quietly, then what it was. Without a name it is a line of its own. */
+function Fact(props: { name?: string; warn?: boolean; children?: ReactNode }) {
+  return (
+    <div className={classes("text-xs wrap-anywhere", props.warn && "text-wait")}>
+      {props.name ? <span className="text-muted-foreground">{props.name}: </span> : null}
+      {props.children}
+    </div>
+  );
+}
 
 /** The words and tone of each verdict, so none rests on its color. */
-function verdict(axis: "execution" | "inputs" | "outputs", value: string): { text: string; tone: "good" | "wait" | "bad" | "neutral" } {
+function verdict(axis: "execution" | "inputs" | "outputs", value: string): { text: string; tone: "good" | "wait" | "bad" | "info" | "neutral" } {
   if (axis === "execution") {
     if (value === "completed") return { text: t("Ran to completion"), tone: "good" };
-    if (value === "running") return { text: t("Running"), tone: "neutral" };
+    if (value === "running") return { text: t("Running"), tone: "info" };
     if (value === "not started") return { text: t("Not started"), tone: "bad" };
     return { text: t("Did not complete ({status})", { status: value }), tone: "bad" };
   }
@@ -41,12 +53,13 @@ function howText(how: string): string {
 }
 
 /** What a model's revision pins, in words: a commit or hash fixes the weights, a name such as `main` can move. */
-function revisionText(model: { weightsRevision: string | null; floating: boolean; revisionKind?: string }): string {
+function Revision({ model }: { model: { weightsRevision: string | null; floating: boolean; revisionKind?: string } }) {
   const kind = model.revisionKind ?? (model.floating ? (model.weightsRevision ? "name" : "none") : "commit");
-  if (kind === "commit") return t("pinned to commit {revision}", { revision: (model.weightsRevision ?? "").slice(0, 12) });
-  if (kind === "hash") return t("pinned to hash {revision}", { revision: (model.weightsRevision ?? "").slice(0, 12) });
   if (kind === "name") return t("revision “{revision}” is a name, so it can come to mean other weights", { revision: model.weightsRevision ?? "" });
-  return t("no revision, so the weights are not fixed");
+  if (kind !== "commit" && kind !== "hash") return t("no revision, so the weights are not fixed");
+  // The hash stands in the sentence as every other hash here is written.
+  const [before, after] = (kind === "commit" ? t("pinned to commit {revision}", { revision: "\n" }) : t("pinned to hash {revision}", { revision: "\n" })).split("\n");
+  return <>{before}<code title={model.weightsRevision ?? undefined}>{(model.weightsRevision ?? "").slice(0, 12)}</code>{after}</>;
 }
 
 /** How the run's program was confined, in a line, and whether that line is a warning. */
@@ -74,10 +87,11 @@ function writableLine(sandbox: RunSandbox): string | null {
 /** When the run went, and for how long: the start, the end and the time between, as far as they are known. */
 function timeLine(startedAt: string | undefined, endedAt: string | undefined, exitCode: number | null | undefined): string | null {
   if (!startedAt) return null;
-  const start = new Date(startedAt);
-  const end = endedAt ? new Date(endedAt) : null;
-  const when = end && !Number.isNaN(end.getTime()) && !Number.isNaN(start.getTime()) ? t("{start} to {end}, {duration}", { start: start.toLocaleString(), end: end.toLocaleTimeString(), duration: durationText(end.getTime() - start.getTime()) }) : t("Started {start}", { start: start.toLocaleString() });
-  return exitCode === null || exitCode === undefined ? when : `${when} · ${t("exit code {code}", { code: exitCode })}`;
+  const took = endedAt ? Date.parse(endedAt) - Date.parse(startedAt) : Number.NaN;
+  const went = Number.isNaN(took)
+    ? t("Started {start}", { start: whenFull(startedAt) })
+    : t("{start} to {end}, {duration}", { start: whenFull(startedAt), end: whenTime(endedAt), duration: durationText(took) });
+  return exitCode === null || exitCode === undefined ? went : `${went} · ${t("exit code {code}", { code: exitCode }).replaceAll(" ", "\u00a0")}`;
 }
 
 /** A reported seed as its value and where the program says it applied it, or "Unknown" when it did not report one. */
@@ -116,9 +130,9 @@ function configText(config: Record<string, unknown> | null | undefined): string 
 }
 
 /** How many files a version names in each role, in a line. */
-function inputsText(inputs:unknown): string {
-  const roles=[t("code"),t("data"),t("scorer"),t("environment")];
-  const named=inputCounts(inputs).flatMap((count,i)=>count?[count+" "+roles[i]]:[]);
+function inputsText(inputs: unknown): string {
+  const roles = [t("code"), t("data"), t("scorer"), t("environment")];
+  const named = inputCounts(inputs).flatMap((count, index) => (count ? [`${count} ${roles[index]}`] : []));
   return named.length ? named.join(", ") : t("none declared");
 }
 
@@ -149,11 +163,18 @@ export function Evidence(props: { projectId: string; runId: string }) {
   const snapshot = observed?.snapshot;
   const after = observed?.afterRun;
   const confined = sandboxLine(observed?.sandbox, snapshot?.isolation);
+  // Checkpoints of one model that say the same are said once, with how many there are.
+  const observedModels = (observed?.models ?? []).reduce<{ model: NonNullable<NonNullable<typeof observed>["models"]>[number]; count: number }[]>((groups, model) => {
+    const same = model.weightsSha256 ? undefined : groups.find((group) => !group.model.weightsSha256 && group.model.source === model.source && group.model.floating === model.floating);
+    if (same) same.count += 1;
+    else groups.push({ model, count: 1 });
+    return groups;
+  }, []);
   const writable = observed?.sandbox ? writableLine(observed.sandbox) : null;
   const environment = observed?.sandbox && typeof observed.sandbox.environment === "object" ? observed.sandbox.environment : null;
   const went = timeLine(observed?.startedAt, observed?.endedAt, observed?.exitCode);
   return (
-    <div className="flex flex-col gap-2 rounded-md bg-muted/50 p-3" role="region" aria-label={t("Run evidence")}>
+    <div className="flex flex-col gap-4 rounded-lg bg-card p-4" role="region" aria-label={t("Run evidence")}>
       {verdicts ? (
         <div className="flex flex-wrap gap-1.5">
           {(["execution", "inputs", "outputs"] as const).map((axis) => {
@@ -163,98 +184,98 @@ export function Evidence(props: { projectId: string; runId: string }) {
         </div>
       ) : null}
       {observed?.refused ? <div className={WARNING}>{observed.refused}</div> : null}
-      <div className="grid gap-3 md:grid-cols-3">
-        <section>
-          <div className={LABEL}>{t("Expected (the version)")}</div>
-          <div className={MUTED}>{t("Command")}: <code>{expected?.command || "—"}</code>{expected?.cwd && expected.cwd !== "." ? <> · {t("in {folder}", { folder: expected.cwd })}</> : null}</div>
-          <div className={MUTED}>{t("Commit")}: <code>{expected?.commit?.slice(0, 12) ?? t("none")}</code></div>
-          <div className={MUTED}>{t("Inputs")}: {inputsText(expected?.inputs)}</div>
-          <div className={MUTED}>{t("Seeds")}: {expected?.seeds?.length ? expected.seeds.join(", ") : t("none")}</div>
+      <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,230px),1fr))] gap-x-8 gap-y-5">
+        <section className={COLUMN}>
+          <div className="eyebrow mb-0.5">{t("Expected (the version)")}</div>
+          <Fact name={t("Command")}><code>{expected?.command || "—"}</code>{expected?.cwd && expected.cwd !== "." ? <> · {t("in {folder}", { folder: expected.cwd })}</> : null}</Fact>
+          <Fact name={t("Commit")}><code>{expected?.commit?.slice(0, 12) ?? t("none")}</code></Fact>
+          <Fact name={t("Inputs")}>{inputsText(expected?.inputs)}</Fact>
+          <Fact name={t("Seeds")}>{expected?.seeds?.length ? expected.seeds.join(", ") : t("none")}</Fact>
           {expected?.models?.length ? (
             expected.models.map((model) => (
-              <div key={`${model.modelId}-${model.role}`} className={classes(model.floating ? WARNING : MUTED, "wrap-anywhere")}>
-                <code>{model.source}</code> ({model.role}) · {revisionText(model)}
-              </div>
+              <Fact key={`${model.modelId}-${model.role}`} warn={model.floating}>
+                <code>{model.source}</code> ({model.role}) · <Revision model={model} />
+              </Fact>
             ))
           ) : (
-            <div className={MUTED}>{t("Models")}: {t("none")}</div>
+            <Fact name={t("Models")}>{t("none")}</Fact>
           )}
-          {expected?.resumeFrom ? <div className={MUTED}>{t("Resumes from")}: <code className="wrap-anywhere">{expected.resumeFrom}</code></div> : null}
+          {expected?.resumeFrom ? <Fact name={t("Resumes from")}><code>{expected.resumeFrom}</code></Fact> : null}
         </section>
-        <section>
-          <div className={LABEL}>{t("Observed by the app")}</div>
+        <section className={COLUMN}>
+          <div className="eyebrow mb-0.5">{t("Observed by the app")}</div>
           {observed?.executor === "ssh" ? (
-            <div className={MUTED}>
+            <Fact>
               {t("On {host}, by its worker", { host: observed.host ?? "" })}
-              {observed.workdir ? <> · <code className="wrap-anywhere">{observed.workdir}</code></> : null}
+              {observed.workdir ? <> · <code>{observed.workdir}</code></> : null}
               {observed.system?.platform ? <> · {observed.system.platform}{observed.system.cpus ? t(", {count} CPUs", { count: observed.system.cpus }) : ""}</> : null}
-            </div>
+            </Fact>
           ) : observed?.platform ? (
-            <div className={MUTED}>{t("On this computer ({platform})", { platform: observed.platform })}</div>
+            <Fact>{t("On this computer ({platform})", { platform: observed.platform })}</Fact>
           ) : null}
-          {observed?.source?.gitCommit ? <div className={MUTED}>{t("The host's tree was at commit {commit}", { commit: observed.source.gitCommit.slice(0, 12) })}</div> : null}
-          {went ? <div className={MUTED}>{went}</div> : null}
+          {observed?.source?.gitCommit ? <Fact>{t("The host's tree was at commit {commit}", { commit: observed.source.gitCommit.slice(0, 12) })}</Fact> : null}
+          {went ? <Fact>{went}</Fact> : null}
           {snapshot ? (
             <>
-              <div className={MUTED}>{t("{count} files in the run's snapshot", { count: snapshot.files.length })} · <code title={snapshot.manifestSha256}>{snapshot.manifestSha256.slice(0, 12)}</code></div>
-              <div className={confined.warn ? WARNING : MUTED}>{confined.text}</div>
-              {writable ? <div className={MUTED}>{writable}</div> : null}
-              {observed?.sandbox?.note ? <div className={MUTED}>{observed.sandbox.note}</div> : null}
+              <Fact>{t("{count} files in the run's snapshot", { count: snapshot.files.length })} · <code title={snapshot.manifestSha256}>{snapshot.manifestSha256.slice(0, 12)}</code></Fact>
+              <Fact warn={confined.warn}>{confined.text}</Fact>
+              {writable ? <Fact>{writable}</Fact> : null}
+              {observed?.sandbox?.note ? <Fact>{observed.sandbox.note}</Fact> : null}
               {environment ? (
-                <div className={MUTED}>
+                <Fact>
                   {t("Environment variables it named: {names}", { names: environment.declared.filter((name) => environment.passed.includes(name)).join(", ") || t("none") })}
                   {environment.missing.length ? <span className="text-wait"> · {t("named but not set: {names}", { names: environment.missing.join(", ") })}</span> : null}
                   {environment.withheld ? <> · {t("{count} others withheld", { count: environment.withheld })}</> : null}
-                </div>
+                </Fact>
               ) : null}
               {snapshot.inputs.map((input) => (
-                <div key={input.path} className={MUTED}>
+                <Fact key={input.path}>
                   <code>{input.path}</code> · {howText(input.how)} · <code title={input.sha256}>{input.sha256.slice(0, 12)}</code>
-                </div>
+                </Fact>
               ))}
               {snapshot.uncontrolled.length ? (
-                <div className={WARNING}>{t("Uncontrolled, reached by link: {paths}", { paths: snapshot.uncontrolled.map((item) => item.path).join(", ") })}</div>
+                <Fact warn>{t("Uncontrolled, reached by link: {paths}", { paths: snapshot.uncontrolled.map((item) => item.path).join(", ") })}</Fact>
               ) : null}
             </>
           ) : null}
-          {observed?.models?.map((model) => (
-            <div key={model.modelId} className={model.weightsSha256 ? MUTED : WARNING}>
-              <code>{model.source}</code> · {model.weightsSha256 ? <>{t("weights")} <code title={model.weightsSha256}>{model.weightsSha256.slice(0, 12)}</code></> : model.floating ? t("revision can change, weights not checked") : t("pinned revision, weights not checked here")}
-            </div>
+          {observedModels.map(({ model, count }) => (
+            <Fact key={model.modelId} warn={!model.weightsSha256}>
+              <code>{model.source}</code>{count > 1 ? ` × ${count}` : ""} · {model.weightsSha256 ? <>{t("weights")} <code title={model.weightsSha256}>{model.weightsSha256.slice(0, 12)}</code></> : model.floating ? t("revision can change, weights not checked") : t("pinned revision, weights not checked here")}
+            </Fact>
           ))}
-          {observed?.seedsPassed?.length ? <div className={MUTED}>{t("Seeds passed as WORKBENCH_RUN_SEED: {seeds}", { seeds: observed.seedsPassed.join(", ") })}</div> : null}
+          {observed?.seedsPassed?.length ? <Fact>{t("Seeds passed as WORKBENCH_RUN_SEED: {seeds}", { seeds: observed.seedsPassed.join(", ") })}</Fact> : null}
           {observed?.resume ? (
-            <div className={MUTED}>
+            <Fact>
               {t("Took over from run {run}: {samples} samples, {metrics} metric lines", { run: observed.resume.run.slice(0, 8), samples: observed.resume.samples, metrics: observed.resume.metrics })}
               {observed.resume.checkpoint ? <> · {t("checkpoint {checkpoint}", { checkpoint: observed.resume.checkpoint })}{observed.resume.step !== null ? t(" at step {step}", { step: observed.resume.step }) : ""}</> : null}
-            </div>
+            </Fact>
           ) : null}
-          {after && !after.checked ? <div className={WARNING}>{t("Not checked after the run{reason}", { reason: after.reason ? `: ${after.reason}` : "" })}</div> : null}
-          {after?.changed?.length ? <div className={WARNING}>{t("Changed during the run: {inputs}", { inputs: after.changed.join(", ") })}</div> : null}
-          {after?.written?.length ? <div className={MUTED}>{t("{count} files written by the program, kept with the run", { count: after.written.length })}</div> : null}
-          {after?.checked && after.kept === false ? <div className={MUTED}>{t("The snapshot was removed after the run; its list and hashes stay here.")}</div> : null}
+          {after && !after.checked ? <Fact warn>{t("Not checked after the run{reason}", { reason: after.reason ? `: ${after.reason}` : "" })}</Fact> : null}
+          {after?.changed?.length ? <Fact warn>{t("Changed during the run: {inputs}", { inputs: after.changed.join(", ") })}</Fact> : null}
+          {after?.written?.length ? <Fact>{t("{count} files written by the program, kept with the run", { count: after.written.length })}</Fact> : null}
+          {after?.checked && after.kept === false ? <Fact>{t("The snapshot was removed after the run; its list and hashes stay here.")}</Fact> : null}
         </section>
-        <section>
-          <div className={LABEL}>{t("Reported by the program")}</div>
-          <div className={MUTED}>{t("Seed")}: {seedText(reported?.seed)}</div>
-          <div className={MUTED}>{t("Models")}: {reported?.models.length ? null : t("Unknown (not reported)")}</div>
+        <section className={COLUMN}>
+          <div className="eyebrow mb-0.5">{t("Reported by the program")}</div>
+          <Fact name={t("Seed")}>{seedText(reported?.seed)}</Fact>
+          <Fact name={t("Models")}>{reported?.models.length ? null : t("Unknown (not reported)")}</Fact>
           {reported?.models.map((model, index) => (
-            <div key={index} className={classes(MUTED, "wrap-anywhere")}>
-              <code>{modelText(model)}</code>
-            </div>
+            <Fact key={index}><code>{modelText(model)}</code></Fact>
           ))}
-          <div className={classes(MUTED, "wrap-anywhere")}>{t("Settings")}: {configText(reported?.config)}</div>
-          <div className={classes(MUTED, "wrap-anywhere")}>{t("Resumed from")}: {resumeText(reported?.resume)}</div>
-          {reported ? <div className={MUTED}>{reported.lines === 1 ? t("1 report line") : t("{count} report lines", { count: reported.lines })}</div> : null}
-          {reported?.problems.length ? <div className={WARNING}>{reported.problems.join(" ")}</div> : null}
+          <Fact name={t("Settings")}>{configText(reported?.config)}</Fact>
+          <Fact name={t("Resumed from")}>{resumeText(reported?.resume)}</Fact>
+          {reported ? <Fact>{reported.lines === 1 ? t("1 report line") : t("{count} report lines", { count: reported.lines })}</Fact> : null}
+          {reported?.problems.length ? <Fact warn>{reported.problems.join(" ")}</Fact> : null}
         </section>
       </div>
-      {outputs?.samplesSha256 ? (
-        <div className={MUTED}>
-          {t("Sealed outputs")}: {t("{count} samples, {size}", { count: outputs.samples ?? 0, size: bytesText(outputs.samplesSize) })} · <code title={outputs.samplesSha256}>{outputs.samplesSha256.slice(0, 12)}</code>
-        </div>
-      ) : null}
-      <p className="m-0 text-[11px] text-muted-foreground">{t("A hash confirms which content a file had. It does not show that the program used that content, or that the scorer or the conclusion is right.")}</p>
+      <div className="border-t border-border pt-3">
+        {outputs?.samplesSha256 ? (
+          <Fact name={t("Sealed outputs")}>
+            {t("{count} samples, {size}", { count: outputs.samples ?? 0, size: bytesText(outputs.samplesSize) })} · <code title={outputs.samplesSha256}>{outputs.samplesSha256.slice(0, 12)}</code>
+          </Fact>
+        ) : null}
+        <p className="text-2xs text-muted-foreground">{t("A hash confirms which content a file had. It does not show that the program used that content, or that the scorer or the conclusion is right.")}</p>
+      </div>
     </div>
   );
 }

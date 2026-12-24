@@ -4,19 +4,23 @@ import { classes } from "./classes.js";
 
 // From shadcn's Base UI components, keeping only what the app uses; its look comes from styles/theme.css.
 const buttonVariants = cva(
-  "group/button inline-flex shrink-0 items-center justify-center rounded-md border border-transparent bg-clip-padding text-sm font-medium whitespace-nowrap transition-colors outline-none select-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 active:not-aria-[haspopup]:translate-y-px disabled:pointer-events-none disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
+  "group/button inline-flex shrink-0 items-center justify-center rounded-md border border-transparent text-sm font-medium whitespace-nowrap transition-colors select-none [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
   {
     variants: {
       variant: {
-        default: "bg-primary text-primary-foreground hover:bg-primary/80",
-        soft: "bg-primary/12 text-primary hover:bg-primary/20",
-        danger: "bg-destructive/12 text-destructive hover:bg-destructive/20",
-        outline: "border-border bg-background shadow-xs hover:bg-muted hover:text-foreground dark:border-input dark:bg-input/30 dark:hover:bg-input/50",
-        ghost: "hover:bg-muted hover:text-foreground dark:hover:bg-muted/50",
+        // One of these in a view: what it is for. Until it can be pressed it is as quiet as the rest.
+        default: "bg-primary text-primary-foreground enabled:hover:bg-(--blue-hover) disabled:bg-muted disabled:text-muted-foreground",
+        soft: "bg-(--blue-bg) text-primary enabled:hover:bg-primary/18 disabled:opacity-50",
+        danger: "bg-(--off-bg) text-destructive enabled:hover:bg-destructive/18 disabled:opacity-50",
+        outline: "border-input text-foreground enabled:hover:bg-muted disabled:border-border disabled:text-(--subtle)",
+        ghost: "enabled:hover:bg-muted disabled:text-(--subtle)",
       },
       size: {
-        default: "h-8 gap-1.5 px-2.5",
-        small: "h-7 gap-1 px-2 text-xs",
+        default: "h-8 gap-1.5 px-3",
+        small: "h-7 gap-1 px-2.5 text-xs",
+        // A drawing alone; it needs an aria-label.
+        icon: "size-8 p-0",
+        "icon-small": "size-7 p-0",
       },
     },
     defaultVariants: { variant: "default", size: "default" },

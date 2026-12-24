@@ -8,6 +8,7 @@ import { Button } from "./ui/base/Button.js";
 import { classes } from "./ui/base/classes.js";
 import { Input } from "./ui/base/Input.js";
 import { Notice } from "./ui/base/Notice.js";
+import { ChevronMark } from "./ui/Icons.js";
 
 /** Sent after any revert or restore, so every card (chat and Changes tab) reloads its files. */
 const CHANGED_EVENT = "workbench:run-changes";
@@ -93,20 +94,20 @@ export function RunChangesCard(props: { run: Run; defaultOpen?: boolean; onComme
   }
 
   return (
-    <div className={classes("my-1.5 mb-2.5 overflow-hidden rounded-lg border border-border bg-card text-xs", allReverted && "opacity-75")}>
-      <div className="flex items-center gap-2 bg-panel py-1.5 pr-2 pl-1">
-        <Button variant="ghost" size="small" className="h-auto min-w-0 flex-1 justify-start gap-1.5 px-1 py-0.5 text-xs font-semibold" onClick={() => setOpen(!open)} aria-expanded={open}>
+    <div className="min-w-0 overflow-hidden rounded-lg bg-card text-xs">
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 p-1.5">
+        <Button variant="ghost" size="small" className={ROW_BUTTON} onClick={() => setOpen(!open)} aria-expanded={open}>
           <Chevron down={open} />
-          <span>{files.length === 1 ? t("1 file changed") : t("{count} files changed", { count: files.length })}</span>
+          <span className="truncate">{files.length === 1 ? t("1 file changed") : t("{count} files changed", { count: files.length })}</span>
           <Counts additions={additions} deletions={deletions} />
-          {allReverted ? <Tag>{t("Reverted")}</Tag> : !pending.length ? <Tag>{t("Kept")}</Tag> : null}
+          {allReverted ? <Badge size="small">{t("Reverted")}</Badge> : !pending.length ? <Badge size="small">{t("Kept")}</Badge> : null}
         </Button>
         {pending.length ? (
-          <div className="flex shrink-0 gap-1.5">
-            <Button variant="outline" size="small" disabled={working} onClick={() => void act(() => desktop.runs.revertChanges(run.id))}>
+          <div className="ml-auto flex shrink-0 gap-1">
+            <Button variant="ghost" size="small" className="text-muted-foreground" disabled={working} onClick={() => void act(() => desktop.runs.revertChanges(run.id))}>
               {t("Revert all")}
             </Button>
-            <Button size="small" disabled={working} onClick={() => void act(() => desktop.runs.keepChanges(run.id))}>
+            <Button variant="outline" size="small" disabled={working} onClick={() => void act(() => desktop.runs.keepChanges(run.id))}>
               {t("Keep")}
             </Button>
           </div>
@@ -127,29 +128,29 @@ export function RunChangesCard(props: { run: Run; defaultOpen?: boolean; onComme
               onCommentChange={props.onComment ? (lineIndex, text) => setComments((current) => ({ ...current, [`${file.path}:${lineIndex}`]: text })) : undefined}
             />
           ))}
-          <div className="flex flex-wrap items-center gap-2 px-2.5 py-1.5 text-[11px] text-muted-foreground">
-            {confirmRestore ? (
-              <>
-                <span className="min-w-[180px] flex-1">{t("Put every file this chat changed back to how it was before this turn? Later turns are reverted too; messages stay.")}</span>
-                <Button variant="danger" size="small" disabled={working} onClick={() => void act(() => desktop.runs.restoreTo(run.id))}>
-                  {t("Restore")}
-                </Button>
-                <Button variant="outline" size="small" disabled={working} onClick={() => setConfirmRestore(false)}>
-                  {t("Cancel")}
-                </Button>
-              </>
-            ) : (
-              <Button variant="ghost" size="small" className="h-5 px-1.5 text-[11px] text-muted-foreground" disabled={working} onClick={() => setConfirmRestore(true)}>
+          {confirmRestore ? (
+            <div className="flex flex-wrap items-center gap-1 px-3 py-2.5 text-muted-foreground">
+              <span className="mb-1 basis-full">{t("Put every file this chat changed back to how it was before this turn? Later turns are reverted too; messages stay.")}</span>
+              <Button variant="danger" size="small" disabled={working} onClick={() => void act(() => desktop.runs.restoreTo(run.id))}>
+                {t("Restore")}
+              </Button>
+              <Button variant="ghost" size="small" disabled={working} onClick={() => setConfirmRestore(false)}>
+                {t("Cancel")}
+              </Button>
+            </div>
+          ) : (
+            <div className="px-1.5 py-1">
+              <Button variant="ghost" size="small" className="h-6 px-1.5 font-normal text-muted-foreground" disabled={working} onClick={() => setConfirmRestore(true)}>
                 {t("Restore to before this turn")}
               </Button>
-            )}
-          </div>
+            </div>
+          )}
         </div>
       ) : null}
-      {error ? <Notice tone="bad" className="rounded-none border-x-0 border-b-0">{error}</Notice> : null}
+      {error ? <Notice tone="bad" className="rounded-none">{error}</Notice> : null}
       {commentCount && props.onComment ? (
-        <div className="flex items-center justify-between gap-2 border-t border-border px-3 py-2">
-          <span className="text-xs text-muted-foreground">{commentCount === 1 ? t("1 comment on the diff") : t("{count} comments on the diff", { count: commentCount })}</span>
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border py-1.5 pr-1.5 pl-3">
+          <span className="text-muted-foreground">{commentCount === 1 ? t("1 comment on the diff") : t("{count} comments on the diff", { count: commentCount })}</span>
           <Button variant="outline" size="small" onClick={sendComments}>{t("Send to agent")}</Button>
         </div>
       ) : null}
@@ -157,15 +158,21 @@ export function RunChangesCard(props: { run: Run; defaultOpen?: boolean; onComme
   );
 }
 
-/** The letter in front of a file: how it changed, in the color of what that means. */
-const STATUS_COLORS: Record<FileChange["status"], string> = { added: "text-good", deleted: "text-destructive", modified: "text-wait" };
+/** The words of the card and of each file in it, which open what is under them. */
+const ROW_BUTTON = "min-w-0 shrink justify-start gap-1.5 px-1.5 [&>*:not(.truncate)]:shrink-0";
 
-/** A small word beside a file or the whole change. */
-function Tag(props: { warn?: boolean; title?: string; children: string }) {
+/** The letter in front of a file: how it changed. Only one that came or went is colored. */
+const STATUS_COLORS: Record<FileChange["status"], string> = { added: "text-good", deleted: "text-destructive", modified: "text-muted-foreground" };
+
+/** A file's path that gives up its folders before its name when there is no room for all of it: "data/te…/prompts.jsonl".
+ * What it stands in has the whole path as its title. */
+export function FilePath(props: { path: string; className?: string }) {
+  const name = Math.max(props.path.lastIndexOf("/"), props.path.lastIndexOf("\\"), 0);
   return (
-    <Badge tone={props.warn ? "wait" : "neutral"} className="h-4 rounded px-1.5 text-[10.5px]" title={props.title}>
-      {props.children}
-    </Badge>
+    <span className={classes("inline-flex max-w-full min-w-0 font-mono whitespace-nowrap", props.className)}>
+      {name ? <span className="min-w-4 shrink-[1000000] truncate text-muted-foreground">{props.path.slice(0, name)}</span> : null}
+      <span className="min-w-0 truncate">{name ? <span className="text-muted-foreground">{props.path[name]}</span> : null}{props.path.slice(name && name + 1)}</span>
+    </span>
   );
 }
 
@@ -175,31 +182,38 @@ function FileRow(props: { file: FileChange; open: boolean; working: boolean; onT
   const reverted = file.review === "reverted";
   return (
     <div>
-      <div className="flex items-center gap-2 py-[3px] pr-2 pl-1">
-        <Button variant="ghost" size="small" className="h-auto min-w-0 flex-1 justify-start gap-1.5 px-1 py-0.5 text-xs font-normal" onClick={props.onToggle} aria-expanded={props.open}>
+      <div className="flex items-center justify-between gap-2 px-1.5 py-0.5">
+        <Button variant="ghost" size="small" className={classes(ROW_BUTTON, "font-normal")} title={file.path} onClick={props.onToggle} aria-expanded={props.open}>
           <Chevron down={props.open} />
-          <span className={classes("w-3.5 shrink-0 text-center font-mono text-[10.5px] font-bold", STATUS_COLORS[file.status])}>{file.status === "added" ? "A" : file.status === "deleted" ? "D" : "M"}</span>
-          <span className={classes("min-w-0 truncate font-mono text-[11.5px] group-hover/button:underline", reverted && "text-muted-foreground line-through")} title={file.path}>
-            {file.path}
-          </span>
-          {file.binary ? <Tag>{t("binary")}</Tag> : <Counts additions={file.additions} deletions={file.deletions} />}
-          {file.modifiedSince ? (
-            <Tag warn title={t("The file was changed again after this turn; reverting puts back the version from before this turn.")}>
-              {t("changed since")}
-            </Tag>
-          ) : null}
+          <span className={classes("w-3 text-center font-mono", STATUS_COLORS[file.status])}>{file.status === "added" ? "A" : file.status === "deleted" ? "D" : "M"}</span>
+          <FilePath path={file.path} className={classes("truncate", reverted && "text-muted-foreground")} />
+          {file.binary ? <Badge size="small">{t("binary")}</Badge> : <Counts additions={file.additions} deletions={file.deletions} />}
         </Button>
         {reverted ? (
-          <Tag>{t("Reverted")}</Tag>
+          <Badge size="small" className="mr-1.5">{t("Reverted")}</Badge>
         ) : (
-          <Button variant="outline" size="small" className="h-5 px-2 text-[11px]" disabled={props.working} onClick={props.onRevert}>
+          <Button variant="ghost" size="small" className="h-6 px-2 text-muted-foreground" disabled={props.working} onClick={props.onRevert}>
             {t("Revert")}
           </Button>
         )}
       </div>
+      {/* Under the name and level with it: beside it, the name would pay for the room. */}
+      {file.modifiedSince ? (
+        <p className="pb-1.5 pl-[51px] text-2xs text-wait" title={t("The file was changed again after this turn; reverting puts back the version from before this turn.")}>
+          {t("changed since")}
+        </p>
+      ) : null}
       {props.open ? <DiffBlock diff={file.diff} truncated={file.truncated} comments={props.comments} onCommentChange={props.onCommentChange} /> : null}
     </div>
   );
+}
+
+/** How a line of a diff stands: tinted when it came or went, plain when it is there to show where that was. */
+function lineLook(line: string): { row: string; sign: string } {
+  if (/^(\+\+\+|---|@@|\\)/.test(line)) return { row: "text-muted-foreground", sign: "" };
+  if (line.startsWith("+")) return { row: "bg-(--ok-bg) text-foreground", sign: "text-good" };
+  if (line.startsWith("-")) return { row: "bg-(--off-bg) text-foreground", sign: "text-destructive" };
+  return { row: "text-muted-foreground", sign: "" };
 }
 
 /** A diff's lines: additions and deletions tinted, and, when `onCommentChange` is given, a comment under any line. */
@@ -207,25 +221,17 @@ export function DiffBlock(props: { diff: string; truncated?: boolean; comments?:
   const lines = props.diff.replace(/\n$/, "").split("\n");
   const [commenting, setCommenting] = useState<number | null>(null);
   const commentable = Boolean(props.onCommentChange);
+  // One column as wide as the longest line, so that a tint does not stop where the pane does.
   return (
-    <pre className="m-0 max-h-[420px] overflow-auto border-t border-border bg-background py-1.5 font-mono text-[11px] leading-normal">
+    <pre className="m-0 grid max-h-[420px] grid-cols-[minmax(100%,max-content)] overflow-auto border-t border-border py-2 font-mono text-2xs leading-[1.6]">
       {lines.map((line, index) => {
         const comment = props.comments?.[String(index)];
         const open = commenting === index || Boolean(comment);
-        const kind =
-          line.startsWith("+++") || line.startsWith("---")
-            ? DIFF_META
-            : line.startsWith("+")
-              ? "bg-good/12 text-good"
-              : line.startsWith("-")
-                ? "bg-destructive/12 text-destructive"
-                : line.startsWith("@@") || line.startsWith("\\")
-                  ? DIFF_META
-                  : "text-muted-foreground";
+        const { row, sign } = lineLook(line);
         return (
           <div key={index}>
             <div
-              className={classes("px-2.5 py-px whitespace-pre", kind, commentable && "cursor-pointer hover:-outline-offset-1 hover:outline hover:outline-dashed hover:outline-input", comment && "shadow-[inset_3px_0_0_var(--wait)]")}
+              className={classes("px-3 whitespace-pre", row, commentable && "cursor-pointer hover:shadow-[inset_2px_0_0_var(--subtle)] focus-visible:-outline-offset-2", comment && "shadow-[inset_2px_0_0_var(--wait)] hover:shadow-[inset_2px_0_0_var(--wait)]")}
               title={commentable && !open ? t("Click to comment on this line") : undefined}
               role={commentable ? "button" : undefined}
               tabIndex={commentable ? 0 : undefined}
@@ -233,12 +239,12 @@ export function DiffBlock(props: { diff: string; truncated?: boolean; comments?:
               onKeyDown={commentable ? activateOnKey : undefined}
               onClick={commentable ? () => setCommenting((current) => (current === index ? null : index)) : undefined}
             >
-              {line || " "}
+              {sign ? <><span className={sign}>{line[0]}</span>{line.slice(1)}</> : line || " "}
             </div>
             {open && commentable ? (
-              <div className="py-1 pr-2 pb-1.5 pl-5 whitespace-normal">
+              <div className="sticky left-0 w-fit max-w-full py-1.5 pr-3 pl-5 whitespace-normal">
                 <Input
-                  className="h-7 text-xs"
+                  className="h-7 w-[min(18rem,calc(100cqw-4rem))] font-sans text-xs"
                   autoFocus={commenting === index}
                   aria-label={t("Comment for the agent")}
                   placeholder={t("Comment for the agent…")}
@@ -253,18 +259,15 @@ export function DiffBlock(props: { diff: string; truncated?: boolean; comments?:
           </div>
         );
       })}
-      {props.truncated ? <div className={classes("px-2.5 py-px whitespace-pre", DIFF_META)}>{t("… diff cut short; reverting still restores the whole file")}</div> : null}
+      {props.truncated ? <div className="sticky left-0 px-3 pt-1 font-sans whitespace-normal text-muted-foreground">{t("… diff cut short; reverting still restores the whole file")}</div> : null}
     </pre>
   );
 }
 
-/** A diff's header and hunk lines. */
-const DIFF_META = "bg-info/6 font-medium text-info";
-
 /** How many lines a change added and removed. */
 function Counts(props: { additions: number; deletions: number }) {
   return (
-    <span className="inline-flex shrink-0 gap-1 font-mono text-[11px] font-medium">
+    <span className="inline-flex shrink-0 gap-1 font-medium tabular-nums">
       {props.additions ? <span className="text-good">+{props.additions}</span> : null}
       {props.deletions ? <span className="text-destructive">−{props.deletions}</span> : null}
     </span>
@@ -273,9 +276,5 @@ function Counts(props: { additions: number; deletions: number }) {
 
 /** An arrow that turns down when what it opens is open. */
 function Chevron(props: { down: boolean }) {
-  return (
-    <svg className={classes("shrink-0 text-muted-foreground transition-transform", props.down && "rotate-90")} width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
-      <path d="M3.5 2 L6.5 5 L3.5 8" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
-    </svg>
-  );
+  return <ChevronMark className={classes("size-3.5 text-(--subtle) transition-transform", props.down && "rotate-90")} />;
 }

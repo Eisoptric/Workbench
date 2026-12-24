@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { t } from "../../domain/i18n.js";
 import { Button } from "../ui/base/Button.js";
+import { PlusMark } from "../ui/Icons.js";
 
 /** Steps the zoom moves through, as a share of the pane's width. */
 const ZOOMS = [0.5, 0.75, 1, 1.25, 1.5, 2];
@@ -54,7 +55,7 @@ export function PdfView(props: { path: string; bytes: Uint8Array; page?: number;
           canvas.height = Math.floor(viewport.height * ratio);
           canvas.style.width = `${Math.floor(viewport.width)}px`;
           canvas.style.height = `${Math.floor(viewport.height)}px`;
-          canvas.className = "mx-auto mb-4 block bg-white shadow-sm";
+          canvas.className = "mx-auto mb-4 scroll-mt-4 block bg-white shadow-sm last:mb-0";
           canvas.setAttribute("aria-label", t("Page {page} of {count}", { page: number, count: document.numPages }));
           if (!live) return;
           canvas.onclick = (event) => locate.current?.(number,event.offsetY / canvas.clientHeight * natural.height);
@@ -76,19 +77,18 @@ export function PdfView(props: { path: string; bytes: Uint8Array; page?: number;
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex flex-none items-center gap-1.5 border-b border-border px-2.5 py-1 text-xs text-muted-foreground">
-        <span>{count === null ? t("Loading…") : count === 1 ? t("1 page") : t("{count} pages", { count })}</span>
-        <span className="ml-auto" />
-        <Button variant="ghost" size="small" aria-label={t("Zoom out")} disabled={zoom === 0} onClick={() => setZoom((current) => Math.max(0, current - 1))}>
-          −
+      <div className="flex h-10 flex-none items-center border-b border-border pr-2 pl-3.5 text-xs text-muted-foreground">
+        <span className="mr-auto">{count === null ? t("Loading…") : count === 1 ? t("1 page") : t("{count} pages", { count })}</span>
+        <Button variant="ghost" size="icon-small" title={t("Zoom out")} aria-label={t("Zoom out")} disabled={zoom === 0} onClick={() => setZoom((current) => Math.max(0, current - 1))}>
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true"><path d="M3.5 8h9" /></svg>
         </Button>
-        <span className="w-10 text-center">{Math.round(ZOOMS[zoom] * 100)}%</span>
-        <Button variant="ghost" size="small" aria-label={t("Zoom in")} disabled={zoom === ZOOMS.length - 1} onClick={() => setZoom((current) => Math.min(ZOOMS.length - 1, current + 1))}>
-          +
+        <span className="w-11 text-center tabular-nums">{Math.round(ZOOMS[zoom] * 100)}%</span>
+        <Button variant="ghost" size="icon-small" title={t("Zoom in")} aria-label={t("Zoom in")} disabled={zoom === ZOOMS.length - 1} onClick={() => setZoom((current) => Math.min(ZOOMS.length - 1, current + 1))}>
+          <PlusMark />
         </Button>
       </div>
-      {problem ? <div className="p-4 text-sm text-wait">{t("This PDF could not be shown: {reason}", { reason: problem })}</div> : null}
-      <div ref={pages} className="min-h-0 flex-1 overflow-auto bg-muted/40 px-4 py-4" role="document" aria-label={props.path} />
+      {problem ? <div className="flex-none p-4 text-sm text-destructive">{t("This PDF could not be shown: {reason}", { reason: problem })}</div> : null}
+      <div ref={pages} className="min-h-0 flex-1 overflow-auto bg-panel px-4 py-4" role="document" aria-label={props.path} />
     </div>
   );
 }

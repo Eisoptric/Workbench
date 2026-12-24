@@ -1,41 +1,43 @@
 import { useCallback } from "react";
-import { type Finding, type FindingKind, type FrozenVersion, type ExperimentRun, type SampleItem, byAssistant, runStatusLabel, sampleIdParts, sampleText, scoreText } from "../../domain/research";
+import { sampleErrorText, type Finding, type FindingKind, type FrozenVersion, type ExperimentRun, type SampleItem, byAssistant, FINDING_LABELS, runStatusLabel, sampleIdParts, sampleText, scoreText } from "../../domain/research";
 import { shortcut, t } from "../../domain/i18n";
+import { runHealth } from "../../domain/study-scope";
 import { Button } from "../ui/base/Button.js";
-import { Card } from "../ui/base/Card.js";
-import { classes } from "../ui/base/classes.js";
+import { CHOSEN_ROW, classes } from "../ui/base/classes.js";
 import { Choice } from "../ui/base/Field.js";
 import { Textarea } from "../ui/base/Textarea.js";
 
-const FINDING_LABELS: Record<FindingKind, string> = {
-  observation: t("Observation"),
-  ai_suggestion: t("AI suggestion"),
-  conclusion: t("Conclusion"),
-};
-const SAMPLE_ENTRY = "relative flex h-7 w-full flex-none cursor-pointer items-center gap-2 rounded-md border-0 bg-transparent px-2.5 text-left text-xs before:absolute before:inset-y-1.5 before:left-0 before:w-0.5 before:rounded-full";
-const SAMPLE_LABEL = "mb-1 text-[11px] font-medium text-muted-foreground";
-const SAMPLE_TEXT = "m-0 rounded-md border border-border bg-panel px-3 py-2 font-mono text-xs leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere]";
-const OUTPUT_TEXT = "font-mono text-xs whitespace-pre-wrap [overflow-wrap:anywhere]";
+/** One sample in the list: its id as code, and a mark when something is wrong with its line. */
+const SAMPLE_ENTRY = "flex h-7 w-full flex-none cursor-pointer items-center gap-2 rounded-sm border-0 bg-transparent px-2 text-left text-xs text-foreground";
+/** What a part of a sample is, over the part itself, which is data and set as code. */
+const SAMPLE_LABEL = "mb-1 text-xs text-muted-foreground";
+const SAMPLE_TEXT = "font-mono text-xs leading-relaxed whitespace-pre-wrap wrap-anywhere";
+/** Small quiet text; the same for what a person should look into, and for what went wrong. */
 const MUTED = "text-xs text-muted-foreground";
 const WARNING = "text-xs text-wait";
+const FAILURE = "text-xs text-destructive";
 
 /** Summary of the active experiment run shown in the Run bottom panel. */
 export function WorkspaceRunSummary(props: {
   run: ExperimentRun | null;
   runVersion: FrozenVersion | null;
+  /** Whether the bar above already says how the run stands. */
+  stated: boolean;
   sampleCount: number;
   errorOutput: string;
 }) {
-  const { run, runVersion, sampleCount, errorOutput } = props;
+  const { run, runVersion, stated, sampleCount, errorOutput } = props;
   if (!run) {
     return <p className={MUTED}>{t("Enter a command above and run it. What it writes appears here.")}</p>;
   }
   return (
     <div className="flex flex-col gap-1">
-      <div className="font-semibold">
-        {runStatusLabel(run.status)}
-        {runVersion ? <span className="font-normal text-muted-foreground"> · v{runVersion.number}</span> : null}
-      </div>
+      {stated ? null : (
+        <div className="flex items-baseline gap-2">
+          <span className={"health-" + runHealth(run)}>{runStatusLabel(run.status)}</span>
+          {runVersion ? <span className="text-muted-foreground">v{runVersion.number}</span> : null}
+        </div>
+      )}
       <div className={MUTED}>
         {t("{count} samples", { count: run.samples ?? sampleCount })}
         {run.infrastructureErrors ? t(", {count} infrastructure errors", { count: run.infrastructureErrors }) : ""}
@@ -45,13 +47,13 @@ export function WorkspaceRunSummary(props: {
       {run.sealIntact === false ? <div className={WARNING}>{t("The samples changed after the run was sealed. They no longer stand for its results.")}</div> : null}
       {run.warnings?.map((warning) => <div key={warning} className={WARNING}>{warning}</div>)}
       {run.status === "interrupted" && run.process === "unconfirmed" ? <div className={WARNING}>{t("Its process could not be confirmed, so it was not ended.")}</div> : null}
-      {run.error ? <div className={WARNING}>{run.error}</div> : null}
+      {run.error ? <div className={FAILURE}>{run.error}</div> : null}
       {run.problems?.slice(0, 5).map((item) => (
         <div key={item.line} className={WARNING}>
           {t("Line {line}: {reason}", { line: item.line, reason: item.reason })}
         </div>
       ))}
-      {errorOutput ? <pre className={classes(OUTPUT_TEXT, "text-destructive")}>{errorOutput}</pre> : null}
+      {errorOutput ? <pre className={classes(SAMPLE_TEXT, "mt-1 text-destructive")}>{errorOutput}</pre> : null}
     </div>
   );
 }
@@ -72,7 +74,7 @@ export function WorkspaceSamplesPanel(props: {
   return (
     <div className="flex h-full min-h-0">
       <div
-        className="flex w-[230px] max-w-[45%] min-w-[150px] flex-none flex-col gap-px overflow-y-auto border-r border-border px-1.5 py-2"
+        className="flex w-[230px] max-w-[45%] min-w-[150px] flex-none flex-col gap-px overflow-y-auto px-1.5 pt-1.5 pb-3 focus-visible:-outline-offset-2"
         role="listbox"
         aria-label={t("Samples")}
         tabIndex={0}
@@ -85,7 +87,7 @@ export function WorkspaceSamplesPanel(props: {
           if (next) onSelect(next.offset);
         }}
       >
-        <div className="px-2 pb-1 text-[11px] text-muted-foreground">{t("{count} samples", { count: run?.samples ?? samples.length })}</div>
+        <div className={classes(MUTED, "px-2 pb-1")}>{t("{count} samples", { count: run?.samples ?? samples.length })}</div>
         {samples.map((item) => {
           const id = item.sample ? sampleIdParts(item.sample.sampleId) : null;
           const chosen = item.offset === selectedOffset;
@@ -97,29 +99,29 @@ export function WorkspaceSamplesPanel(props: {
               tabIndex={-1}
               key={item.offset}
               ref={chosen ? reveal : undefined}
-              className={classes(SAMPLE_ENTRY, chosen ? "bg-muted text-foreground before:bg-primary" : "text-muted-foreground hover:bg-muted/60 hover:text-foreground")}
+              className={classes(SAMPLE_ENTRY, chosen ? CHOSEN_ROW : "hover:bg-muted")}
               title={item.sample?.sampleId}
               onClick={() => onSelect(item.offset)}
             >
-              {item.sample?.error || !item.sample ? <span className="size-1.5 flex-none rounded-full bg-wait" aria-hidden="true" /> : null}
+              {item.sample?.error || !item.sample ? <span className={classes("size-1.5 flex-none rounded-full", item.sample ? "bg-destructive" : "bg-wait")} aria-hidden="true" /> : null}
               {id ? (
                 <span className="flex min-w-0 flex-1 font-mono whitespace-nowrap">
                   <span className="min-w-0 flex-[0_1_auto] truncate">{id.start}</span>
                   <span className="flex-none">{id.end}</span>
                 </span>
               ) : <span className={classes(WARNING, "truncate")}>{t("Problem at byte {offset}", { offset: item.offset })}</span>}
-              {item.sample?.error ? <span className="sr-only">{t("{kind} error", { kind: item.sample.error.kind })}</span> : null}
+              {item.sample?.error ? <span className="sr-only">{sampleErrorText({ kind: item.sample.error.kind })}</span> : null}
             </button>
           );
         })}
         {nextCursor !== null ? (
-          <Button variant="ghost" size="small" className="self-start text-info" onClick={onMore}>
+          <Button variant="ghost" size="small" className="self-start px-2 text-muted-foreground" onClick={onMore}>
             {t("More")}
           </Button>
         ) : null}
         {samples.length === 0 ? <p className={classes(MUTED, "px-2")}>{t("No samples yet.")}</p> : null}
       </div>
-      <div className="min-w-0 flex-1 overflow-y-auto px-4 py-3">
+      <div className="min-w-0 flex-1 overflow-y-auto border-l border-border px-4 pt-2 pb-4">
         {selected ? <SampleDetail item={selected} /> : samples.length ? <p className={MUTED}>{t("Choose a sample to see it here.")}</p> : null}
       </div>
     </div>
@@ -137,10 +139,10 @@ export function WorkspaceFindingsPanel(props: {
 }) {
   const { findings, findingText, findingKind, onTextChange, onKindChange, onAdd } = props;
   return (
-    <div className="flex max-w-3xl flex-col gap-2.5">
-      {/* What was understood takes the width; its kind and the save button sit under it, as one card. */}
+    <div className="flex max-w-3xl flex-col">
+      {/* What was understood takes the width; its kind and the save button sit under it. */}
       <form
-        className="flex flex-col gap-2 rounded-lg border border-border bg-card p-2.5"
+        className="flex flex-col gap-2"
         onSubmit={(event) => {
           event.preventDefault();
           onAdd();
@@ -149,8 +151,8 @@ export function WorkspaceFindingsPanel(props: {
         <Textarea
           aria-label={t("What you understood")}
           placeholder={t("What you understood from this run: a claim, a doubt or what to try next")}
-          className="min-h-16 resize-y"
-          rows={3}
+          className="min-h-14"
+          rows={2}
           value={findingText}
           onChange={(event) => onTextChange(event.target.value)}
           onKeyDown={(event) => {
@@ -161,24 +163,30 @@ export function WorkspaceFindingsPanel(props: {
           }}
         />
         <div className="flex flex-wrap items-center gap-2">
-          <Choice ariaLabel={t("Kind")} className="w-36" value={findingKind} options={(Object.keys(FINDING_LABELS) as FindingKind[]).map((kind) => ({ value: kind, label: FINDING_LABELS[kind] }))} onChange={(next) => onKindChange(next as FindingKind)} />
+          <Choice ariaLabel={t("Kind")} className="w-36" triggerClassName="h-7 text-xs" value={findingKind} options={(Object.keys(FINDING_LABELS) as FindingKind[]).map((kind) => ({ value: kind, label: FINDING_LABELS[kind] }))} onChange={(next) => onKindChange(next as FindingKind)} />
           <span className={classes(MUTED, "ml-auto")}>{t("{shortcut} to save", { shortcut: shortcut("⌘↵") })}</span>
-          <Button type="submit" disabled={!findingText.trim()}>
+          <Button type="submit" size="small" variant="outline" disabled={!findingText.trim()}>
             {t("Save finding")}
           </Button>
         </div>
       </form>
-      {findings.length === 0 ? <p className={classes(MUTED, "px-0.5")}>{t("No findings yet. What you save here is kept with the project's research records, beside the runs it is about.")}</p> : null}
-      {[...findings].reverse().map((finding) => (
-        <Card key={finding.id} className="gap-1 px-3.5 py-3">
-          <div className={MUTED}>
-            {FINDING_LABELS[finding.kind]}
-            {byAssistant(finding) ? ` · ${t("by the assistant")}` : ""}
-            {finding.runIds?.length ? ` · ${finding.runIds[0]}` : ""}
-          </div>
-          <div>{finding.text}</div>
-        </Card>
-      ))}
+      {findings.length === 0 ? <p className={classes(MUTED, "mt-4")}>{t("No findings yet. What you save here is kept with the project's research records, beside the runs it is about.")}</p> : null}
+      {findings.length ? (
+        <div className="mt-4 border-t border-border">
+          {[...findings].reverse().map((finding) => (
+            <div key={finding.id} className="finding">
+              <p>{finding.text}</p>
+              <div className="finding-source">
+                <span className={finding.kind === "ai_suggestion" ? "text-violet" : undefined}>
+                  {FINDING_LABELS[finding.kind]}
+                  {byAssistant(finding) ? ` · ${t("by the assistant")}` : ""}
+                </span>
+                {finding.runIds?.length ? <code title={finding.runIds[0]}>{finding.runIds[0]?.slice(-8)}</code> : null}
+              </div>
+            </div>
+          ))}
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -187,11 +195,11 @@ export function WorkspaceFindingsPanel(props: {
  * the scorer did find stands out. */
 function Scores(props: { scores: Record<string, number | string | boolean> }) {
   return (
-    <dl className="m-0 grid w-fit max-w-full grid-cols-[minmax(0,max-content)_auto] gap-x-8 gap-y-1 rounded-md border border-border bg-panel px-3 py-2 font-mono text-xs">
+    <dl className="m-0 grid w-fit max-w-full grid-cols-[minmax(0,max-content)_auto] gap-x-8 gap-y-1 font-mono text-xs">
       {Object.entries(props.scores).map(([name, score]) => (
         <div key={name} className="contents">
-          <dt className="min-w-0 text-muted-foreground [overflow-wrap:anywhere]">{name}</dt>
-          <dd className={classes("m-0 text-right tabular-nums", score === 0 || score === false ? "text-muted-foreground" : "font-semibold")}>{typeof score === "number" ? scoreText(score) : String(score)}</dd>
+          <dt className="min-w-0 wrap-anywhere text-muted-foreground">{name}</dt>
+          <dd className={classes("m-0 text-right tabular-nums", (score === 0 || score === false) && "text-muted-foreground")}>{typeof score === "number" ? scoreText(score) : String(score)}</dd>
         </div>
       ))}
     </dl>
@@ -210,12 +218,12 @@ export function SampleDetail(props: { item: SampleItem }) {
     );
   }
   return (
-    <article className="flex max-w-[900px] min-w-0 flex-col gap-4">
+    <article className="flex max-w-[46rem] min-w-0 flex-col gap-4">
       <header className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-        <h3 className="m-0 font-mono text-sm font-semibold [overflow-wrap:anywhere]">{sample.sampleId}</h3>
+        <h3 className="m-0 font-mono text-sm font-semibold wrap-anywhere">{sample.sampleId}</h3>
         {sample.error ? (
-          <span className={WARNING}>
-            {sample.error.kind}: {sample.error.message}
+          <span className={FAILURE}>
+            {sampleErrorText(sample.error)}
           </span>
         ) : null}
       </header>

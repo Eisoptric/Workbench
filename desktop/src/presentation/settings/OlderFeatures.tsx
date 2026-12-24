@@ -3,10 +3,7 @@ import { desktop } from "../../application/desktop.js";
 import { t } from "../../domain/i18n.js";
 import { Button } from "../ui/base/Button.js";
 import { messageOf } from "../ui/Parts.js";
-
-/** A feature that is still running: what it is on the left, the button that turns it off on the right. */
-const OLDER_ROW = "mt-1 flex min-h-10 flex-wrap items-center gap-2 border-b border-border px-2.5 py-1.5";
-const OLDER_TEXT = "min-w-0 flex-[1_1_220px] [overflow-wrap:anywhere]";
+import { RowDescription, RowLabel, RowText, SettingsCard, SettingsRow } from "./Parts";
 
 /**
  * What the earlier interface set going and the runtime still does: nothing else shows it now, so it is listed here to
@@ -39,33 +36,30 @@ export function OlderFeatures(props: { onError: (message: string) => void }) {
     }
   }
 
-  const count = watched.length;
   return (
-    <div>
-      <p className="max-w-[680px] text-muted-foreground">{t("Pull request follow-up came from the earlier interface. The runtime keeps doing it until it is turned off here. It can use your models and your GitHub token.")}</p>
-      {loaded && count === 0 ? <p className="mt-3 text-xs text-muted-foreground">{t("Nothing is still running.")}</p> : null}
-      {count > 1 ? (
-        <Button
-          type="button"
-          variant="outline"
-          className="mt-3"
-          onClick={() =>
-            void act(() => Promise.all(watched.map((thread) => desktop.catalog.watchPullRequest(thread.id, false))))
-          }
-        >
+    <div className="flex flex-col gap-4">
+      <p className="max-w-[38rem] text-pretty">{t("Pull request follow-up came from the earlier interface. The runtime keeps doing it until it is turned off here. It can use your models and your GitHub token.")}</p>
+      {loaded ? (
+        <SettingsCard>
+          {watched.length === 0 ? <SettingsRow><RowDescription>{t("Nothing is still running.")}</RowDescription></SettingsRow> : null}
+          {watched.map((thread) => (
+            <SettingsRow key={thread.id}>
+              <RowText>
+                <RowLabel>{thread.title}</RowLabel>
+                <RowDescription>{t("pull request")} <code>{thread.pullRequest?.url}</code></RowDescription>
+              </RowText>
+              <Button type="button" variant="outline" size="small" onClick={() => void act(() => desktop.catalog.watchPullRequest(thread.id, false))}>
+                {t("Stop following")}
+              </Button>
+            </SettingsRow>
+          ))}
+        </SettingsCard>
+      ) : null}
+      {watched.length > 1 ? (
+        <Button type="button" variant="outline" size="small" className="self-start" onClick={() => void act(() => Promise.all(watched.map((thread) => desktop.catalog.watchPullRequest(thread.id, false))))}>
           {t("Turn them all off")}
         </Button>
       ) : null}
-      {watched.map((thread) => (
-        <div className={OLDER_ROW} key={thread.id}>
-          <span className={OLDER_TEXT}>
-            {thread.title} <span className="text-xs text-muted-foreground">{t("pull request")} {thread.pullRequest?.url}</span>
-          </span>
-          <Button type="button" variant="outline" onClick={() => void act(() => desktop.catalog.watchPullRequest(thread.id, false))}>
-            {t("Stop following")}
-          </Button>
-        </div>
-      ))}
     </div>
   );
 }

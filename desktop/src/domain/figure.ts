@@ -1,8 +1,10 @@
 import type { SampleLine } from "./research.js";
+import { axisTicks } from "./training-series.ts";
 
 export interface Chart {
   caption?: string;
-  estimates?: { name: string; n: number; mean: number; ci: number[] | null }[];
+  /** `name` is the model's own, as it stands in the figure; `id` is what its samples call it. */
+  estimates?: { id?: string; name: string; n: number; mean: number; ci: number[] | null }[];
   samplesSha256?: string;
   method?: string;
   title: string;
@@ -39,6 +41,81 @@ export function estimate(samples: SampleLine[], metric: string) {
     const half = n > 1 ? 1.96 * Math.sqrt(values.reduce((sum, v) => sum + (v - mean) ** 2, 0) / (n * (n - 1))) : null;
     return { name, values, n, mean, half };
   });
+}
+
+/** Names for models that stand side by side. Two of the same name are told apart by the end of their ids. */
+export function distinctNames(names: string[], ids: string[]): string[] {
+  return names.map((name, index) => (names.indexOf(name) === names.lastIndexOf(name) ? name : name + " " + ids[index].slice(-6)));
+}
+
+/** What the names have in common, said once, and what is left to stand under each point. */
+export function sharedName(names: string[]): { shared: string; own: string[] } {
+  const first = names[0] ?? "";
+  let length = names.length > 1 ? first.length : 0;
+  // Whole words only: up to a space or a slash, or a hyphen inside a name and not the sign of a number.
+  const whole = () => /[\s/:]$|[\p{L}\p{N}][-_@]$/u.test(first.slice(0, length));
+  while (length && (!whole() || names.some((name) => !name.startsWith(first.slice(0, length)) || !name.slice(length).trim()))) length -= 1;
+  return { shared: first.slice(0, length).replace(/[\s/:_@,(·-]+$/, ""), own: names.map((name) => name.slice(length).trim()) };
+}
+
+/** About how wide a text is, in ems of a plain sans: a figure is laid out before there is anything to measure it with. */
+export function textWidth(text: string): number {
+  let width = 0;
+  for (const letter of text)
+    width += /[\u1100-\uffdc]/.test(letter) ? 1 : /[-ijlrtfI.,:;|'!()[\]/· ]/.test(letter) ? 0.3 : /[mwMW@%…]/.test(letter) ? 0.88 : /[A-Z]/.test(letter) ? 0.7 : 0.56;
+  return width;
+}
+
+/** A name in two lines, broken after one of its own marks, where the longer of the two is shortest. */
+function inTwoLines(name: string): string {
+  const widest = (at: number) => Math.max(textWidth(name.slice(0, at)), textWidth(name.slice(at)));
+  const breaks = [...name.matchAll(/[-/_@:\s]+/g)].map((mark) => mark.index + mark[0].length).filter((at) => at < name.length);
+  const best = breaks.sort((left, right) => widest(left) - widest(right))[0];
+  return best ? name.slice(0, best).trimEnd() + "\n" + name.slice(best) : name;
+}
+
+/**
+ * How the names under the points are written so that none runs into the next, with `room` from one point to the next:
+ * on two lines when there are two, a little smaller, then cut short, and in a crowd only every second or third.
+ */
+export function fitNames(given: string[], room: number, size: number, lines: 1 | 2 = 1): { size: number; every: number; names: string[] } {
+  const gap = 8;
+  const names = lines === 1 ? given : given.map((name) => (textWidth(name) * size * 0.8 > room - gap ? inTwoLines(name) : name));
+  const widest = Math.max(...names.flatMap((name) => name.split("\n").map(textWidth)), 1);
+  const fitted = Math.min(size, Math.max(size * 0.8, (room - gap) / widest));
+  const every = Math.ceil((Math.min(widest, 2.8) * fitted + gap) / room);
+  const most = (room * every - gap) / fitted;
+  const cut = (name: string) => {
+    const letters = [...name];
+    while (letters.length && textWidth(letters.join("") + "…") > most) letters.pop();
+    return letters.join("").replace(/[\s._-]+$/, "") + "…";
+  };
+  // A hair over is the estimate's own error, not a name that is too long.
+  const written = (line: string) => (textWidth(line) > most + 0.01 ? cut(line) : line);
+  return { size: fitted, every, names: names.map((name) => name.split("\n").map(written).join("\n")) };
+}
+
+/** How a figure draws its means beside intervals of these heights: one size of dot, small enough to show between the ends of each, and
+ * the height under which an interval disappears behind the smallest dot. */
+export function meanDot(heights: number[]): { radius: number; hidden: number } {
+  const smallest = 2.5;
+  const hidden = 2 * smallest;
+  const shown = heights.filter((height) => height >= hidden).map((height) => height / 2 - 2);
+  return { radius: Math.max(smallest, Math.min(5, ...shown)), hidden };
+}
+
+/**
+ * The round values a figure has a line at, and what is written beside each. The range is the data's own and is not rounded
+ * outwards, so that a region marked in a saved figure keeps its place.
+ */
+export function figureTicks(low: number, high: number): { value: number; text: string }[] {
+  const values = axisTicks(low, high, 5).filter((value) => value >= low && value <= high);
+  const sizes = values.map(Math.abs).filter(Boolean);
+  const powers = sizes.some((size) => size < 1e-4 || size >= 1e6);
+  const digits = powers ? 0 : Math.max(0, ...sizes.map((size) => (String(size).split(".")[1] ?? "").length));
+  const written = (size: number) => (powers ? size.toExponential() : size.toLocaleString("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits }));
+  // A minus as long as a plus, the same decimals for all, and none for zero.
+  return values.map((value) => ({ value, text: value ? (value < 0 ? "−" : "") + written(Math.abs(value)).replace("-", "−").replace("+", "") : "0" }));
 }
 
 /** Only data properties are restored. No saved SVG or model-authored code is executed. */

@@ -84,7 +84,7 @@ export function Split(props: {
   const pane = (
     <section onKeyDown={(event) => {
       if (overlay && event.key === "Escape" && !event.defaultPrevented && !event.nativeEvent.isComposing) props.onDismiss?.();
-    }} className={classes("flex min-h-0 min-w-0 flex-none flex-col overflow-hidden", overlay && "absolute inset-y-0 right-0 z-20 w-[min(360px,90%)] border-l border-border bg-background shadow-xl")} aria-label={props.label} style={overlay ? undefined : vertical ? { height: size } : { width: size }}>
+    }} className={classes("flex min-h-0 min-w-0 flex-none flex-col overflow-hidden", overlay && "absolute inset-y-0 right-0 z-20 w-[min(360px,90%)] border-l border-border bg-background shadow-lg")} aria-label={props.label} style={overlay ? undefined : vertical ? { height: size } : { width: size }}>
       {props.pane}
     </section>
   );
@@ -114,7 +114,7 @@ export function Split(props: {
       {side === "left" ? visiblePane : null}
       {side === "left" ? splitter : null}
       <div inert={open && overlay} className="flex min-h-0 min-w-0 flex-1 flex-col">{props.children}</div>
-      {open && overlay ? <button type="button" className="absolute inset-0 z-10 bg-foreground/10" aria-label={t("Hide the research assistant")} onClick={props.onDismiss} /> : null}
+      {open && overlay ? <button type="button" className="absolute inset-0 z-10 bg-(--scrim)" aria-label={t("Hide the research assistant")} onClick={props.onDismiss} /> : null}
       {side !== "left" ? splitter : null}
       {side !== "left" ? visiblePane : null}
     </div>
