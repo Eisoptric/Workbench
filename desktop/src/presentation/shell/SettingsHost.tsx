@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { desktop } from "../../application/desktop.js";
+import type { Density } from "../../domain/study-scope.js";
 import { ASSISTANT_NAME } from "../../domain/assistant.js";
 import type { Agent, Mcp, Model, Profile, Project, Rag } from "../../domain/model.js";
 import { Settings } from "../settings/Settings.js";
@@ -10,6 +11,8 @@ export function SettingsHost(props: {
   projects: Project[];
   theme: "light" | "dark";
   onSetTheme: (theme: "light" | "dark") => void;
+  density: Density;
+  onSetDensity: (density: Density) => void;
   onClose: () => void;
   onProfile: (profile: Profile) => void;
   onProjectRemoved: () => void;
@@ -57,6 +60,8 @@ export function SettingsHost(props: {
       onProjectRemoved={props.onProjectRemoved}
       theme={props.theme}
       onSetTheme={props.onSetTheme}
+      density={props.density}
+      onSetDensity={props.onSetDensity}
     />
   );
 }

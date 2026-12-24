@@ -5,8 +5,14 @@ export default {
   // The rail and the header
   Settings: "設定",
   General: "一般",
+  "Appearance": "外觀",
+  "Only in the project folder, plus temp and cache folders, so a stray rm or script can't touch anything else.": "只能寫入專案資料夾，以及暫存與快取資料夾，誤下的 rm 或指令碼不會影響其他地方。",
+  "Nowhere.": "完全不能寫入。",
+  "Anywhere you can: commands run as you.": "你能寫入的地方都可以：指令以你的身分執行。",
+  "An agent can ask to run a single command outside the sandbox, which shows an approval card. Sandboxing works on macOS and Linux (with bubblewrap), and on Windows after a one-time setup by an administrator (a row below offers it), where a sandboxed command cannot reach servers on this computer (localhost). A project can override this.": "代理可以要求在沙箱外執行單一指令，此時會顯示核准卡片。沙箱支援 macOS 與 Linux（需 bubblewrap）；Windows 需由系統管理員先設定一次（下面那一列可以執行），而且沙箱裡的指令連不到這台電腦上的伺服器（localhost）。專案可覆寫此設定。",
   "Execution, appearance, and workspace": "執行、外觀與工作區",
   Models: "模型",
+  "Enter your API key, and {provider} lists the models it can use. You can also type a model ID.": "輸入 API 金鑰後，{provider} 會列出這把金鑰可用的模型。你也可以直接輸入模型 ID。",
   "LLM providers & models": "LLM 供應商與模型",
   "MCP & Skills": "MCP 與技能",
   "Tool servers & knowledge sources": "工具伺服器與知識來源",
@@ -28,7 +34,6 @@ export default {
   About: "關於",
   "What the app is and how it fits together": "本 App 簡介與架構",
   "Could not load settings": "無法載入設定",
-  "Project configuration & custom rules ({path})": "專案設定與規則（{path}）",
   Shortcuts: "快捷鍵",
   "Quick keyboard shortcuts for the app": "本 App 中的鍵盤快捷鍵",
   "Still running": "仍在執行",
@@ -83,16 +88,11 @@ export default {
   "Could not add the local MCP server": "無法新增本機 MCP 伺服器",
   "Could not start the MCP server": "無法啟動 MCP 伺服器",
   "Could not connect knowledge": "無法連線知識來源",
-  "{count} tools · Local program · {command}": "{count} 個工具 · 本機程式 · {command}",
-  "Local program · {command}": "本機程式 · {command}",
-  "{count} tools · {source}": "{count} 個工具 · {source}",
   "Built in": "內建",
   "Configure {name}": "設定 {name}",
   Configure: "設定",
   Cancel: "取消",
   Remove: "移除",
-  Enabled: "已啟用",
-  Disabled: "已停用",
   "This server runs a program on your computer": "這個伺服器會在你的電腦上執行程式",
   ", with your user account's permissions. Allow it only if you trust it. It starts with only a minimal environment, not the app's keys.":
     "，並擁有你使用者帳號的權限。請只在信任它時允許。它啟動時只有最基本的環境，不含本 App 的任何金鑰。",
@@ -101,6 +101,8 @@ export default {
   "Connect an MCP server": "連線 MCP 伺服器",
   "Kind of MCP server": "MCP 伺服器類型",
   "Local Program": "本機程式",
+  "1 tool": "1 個工具",
+  "{count} tools": "{count} 個工具",
   "An MCP server reached over HTTP(S). Tools are discovered automatically.": "透過 HTTP(S) 連線的 MCP 伺服器。本 App 會自動偵測它的工具。",
   "Connect MCP": "連線伺服器",
   "A server the app starts on this computer and talks to over stdio. It runs only after you allow its exact command. No shell is used, so ~, $VARIABLES and pipes are not expanded: write full paths.":
@@ -152,8 +154,6 @@ export default {
   "These names follow the program's newest models, so none goes out of date. Choose Other model ID to use any model the program accepts.":
     "這些名稱會跟著該程式的最新模型走，不會過時。選「其他模型 ID」可使用該程式接受的任何模型。",
   "{provider} did not list its models for this key. Type the model ID as {provider} names it.": "{provider} 沒有為這把金鑰列出模型。請輸入 {provider} 所用的模型 ID。",
-  "Enter your API key below and {provider} lists the models it can use. You can also type a model ID.":
-    "在下方輸入 API 金鑰後，{provider} 會列出這把金鑰可用的模型。你也可以直接輸入模型 ID。",
   Effort: "推理強度",
   "Model default": "模型預設",
   "How much the model reasons before answering. Higher is slower and costs more.": "模型在回答前推理的程度。越高越慢，費用也越高。",
@@ -199,6 +199,7 @@ export default {
   "Agents browse in the app's own browser, without a window, shown live with the agent's cursor in a Browser tab of the Workspace.":
     "代理會在本 App 自己的瀏覽器中瀏覽（不開視窗），畫面連同代理的游標會即時顯示在 Workspace 的「瀏覽器」分頁。",
   "Light or dark appearance.": "淺色或深色外觀。",
+  "How much fits on the screen: text size and the height of rows.": "畫面能容納多少內容：文字大小與列高。",
   Language: "語言",
   "The interface's language. The app reloads to show it.": "介面語言。本 App 會重新載入以套用。",
   "Computer use": "電腦操作",
@@ -216,8 +217,9 @@ export default {
   "Every few turns, the app notes durable facts from the chat (how you like to work, a project's conventions) and gives them to agents in later chats. Read and edit the notes under Memory.":
     "每隔幾個回合，本 App 會從對話中記下長期適用的事實（例如你的工作習慣、專案慣例），並在之後的對話中提供給代理。可在「記憶」中檢視與編輯這些筆記。",
   Notifications: "通知",
-  "A system notification when an agent finishes, fails or needs your approval while you are not looking at its chat. Click it to open the chat.":
-    "當代理完成、失敗或需要你核准，而你沒有在看該對話時，傳送系統通知。點選通知即可開啟對話。",
+  "A system notification when an agent finishes, fails or needs your approval, or when an experiment run or the queue ends, while you are in another app. Click it to open what it is about.":
+    "你在使用其他 App 時，若代理完成、失敗或需要你核准，或是實驗執行或佇列結束，就會傳送系統通知。點選通知即可開啟對應的內容。",
+  "macOS does not show them: allow them for the app in System Settings › Notifications.": "macOS 目前不顯示這些通知，請到「系統設定 › 通知」允許這個 App。",
   "Plan approval": "計畫核准",
   'Agents write a plan and wait for your go-ahead before changing files or running commands. Reply "go" to proceed, or say what to change.':
     "代理會先擬定計畫，等你同意後才變更檔案或執行指令。回覆「go」即可繼續，或說明要修改的地方。",
@@ -225,14 +227,8 @@ export default {
   Commands: "指令",
   "Where a shell command run by an agent may write. ": "代理執行的 shell 指令可寫入的位置。",
   Workspace: "工作區",
-  " confines it to the project folder (plus temp and cache folders) with the operating system's sandbox, so a stray ":
-    "會透過作業系統的沙箱，將指令限制在專案資料夾（以及暫存與快取資料夾）內，讓誤下的 ",
-  " or a script cannot touch anything else; ": " 或指令碼無法影響其他任何地方；",
   "Read-only": "唯讀",
-  " lets it write nowhere; ": "完全禁止寫入；",
   Off: "已關閉",
-  " runs it as you. An agent can ask to run one command outside the sandbox, which shows an approval card. macOS and Linux (with bubblewrap) sandbox; Windows does after a one-time setup. A project can override this.":
-    "則以你的身分執行。代理可以要求在沙箱外執行單一指令，此時會顯示核准卡片。沙箱支援 macOS 與 Linux（需 bubblewrap）；Windows 需由系統管理員先設定一次（下面那一列可以執行），而且沙箱裡的指令連不到這台電腦上的伺服器（localhost）。專案可覆寫此設定。",
   "Sandbox mode": "沙箱模式",
   Network: "網路",
   "Whether sandboxed commands may use the network (package installs, git push, curl). Off blocks every connection except local sockets; the agent can still ask to run a command outside the sandbox.":
@@ -274,7 +270,6 @@ export default {
   "Workspace Name": "工作區名稱",
   "Shown in the title bar and settings.": "顯示在標題列與設定中。",
   "Workspace name": "工作區名稱",
-  "Saved ✓": "已儲存 ✓",
   "Log Level": "日誌等級",
   "How much the runtime writes to Logs.": "執行環境寫入「日誌」的詳細程度。",
   "Log level": "日誌等級",
@@ -286,12 +281,13 @@ export default {
   "Kept on this Mac in a file only your user account can read.": "儲存在這台 Mac 上的檔案中，只有你的使用者帳號能讀取。",
 
   // A project
+  "Project settings and rules": "專案設定與規則",
+  "Its chats go with it. The folder and its files stay where they are.": "它的對話會一併移除。資料夾與其中的檔案會留在原處。",
   "Remove {name} from the app? Its chats go with it. The folder and its files stay where they are.":
     "要從本 App 移除 {name} 嗎？它的對話也會一併移除。資料夾與其中的檔案會保留在原處。",
   "Could not remove the project": "無法移除專案",
   "Failed to save project rules": "無法儲存專案規則",
   "Project Details": "專案詳細資料",
-  "Project Name": "專案名稱",
   "Workspace Path": "專案資料夾",
   "Git Branch": "Git 分支",
   "Check After Changes": "變更後檢查",
@@ -325,7 +321,6 @@ export default {
   "Send a message": "傳送訊息",
   "New line in a message": "在訊息中換行",
   "Close popups": "關閉彈出視窗",
-  "Keyboard Shortcuts": "鍵盤快捷鍵",
 
   // Claude Code and Codex
   "Could not reach the runtime": "無法連線到執行環境",

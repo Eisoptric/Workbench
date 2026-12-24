@@ -2,7 +2,7 @@
 //! change it has not seen, and a run's samples and logs a page at a time.
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use tokio::io::AsyncReadExt;
 
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -22,7 +22,7 @@ use crate::{CoreError, Kernel};
 /// The largest file the editor opens.
 const OPEN_LIMIT: u64 = 2 * 1024 * 1024;
 /// The largest notebook the editor opens: its stored images are most of it, and it still fits a save's request.
-const NOTEBOOK_OPEN_LIMIT: u64 = 8 * 1024 * 1024;
+pub(super) const NOTEBOOK_OPEN_LIMIT: u64 = 8 * 1024 * 1024;
 /// The largest paper or figure the Workspace shows.
 const DOCUMENT_LIMIT: u64 = 32 * 1024 * 1024;
 
@@ -117,9 +117,24 @@ impl Kernel {
         thread: Option<&str>,
     ) -> Result<Value, CoreError> {
         let (target, relative) = self.source_path(project, requested, thread).await?;
-        let lock = self.records_lock(&self.research_source(project, thread)?);
+        let source = self.research_source(project, thread)?;
+        let revision = self
+            .source_write_at(&source, &target, content, expected)
+            .await?;
+        Ok(json!({ "path": relative, "revision": revision }))
+    }
+
+    /// The same for a file already found, in the folder `source`. Answers with the file's new revision.
+    pub(super) async fn source_write_at(
+        &self,
+        source: &Path,
+        target: &Path,
+        content: &str,
+        expected: Option<&str>,
+    ) -> Result<String, CoreError> {
+        let lock = self.records_lock(source);
         let _writing = lock.lock().await;
-        let link = tokio::fs::symlink_metadata(&target).await;
+        let link = tokio::fs::symlink_metadata(target).await;
         if link
             .as_ref()
             .is_ok_and(|info| info.file_type().is_symlink())
@@ -129,7 +144,7 @@ impl Kernel {
                 "This is a symbolic link, which is not saved through.",
             ));
         }
-        let current = match tokio::fs::read(&target).await {
+        let current = match tokio::fs::read(target).await {
             Ok(bytes) => Some(sha256_hex(&bytes)),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
             Err(error) => return Err(error.into()),
@@ -144,11 +159,11 @@ impl Kernel {
             tokio::fs::create_dir_all(parent).await?;
         }
         let permissions = link.ok().map(|info| info.permissions());
-        write_whole(&target, content.as_bytes()).await?;
+        write_whole(target, content.as_bytes()).await?;
         if let Some(permissions) = permissions {
-            tokio::fs::set_permissions(&target, permissions).await?;
+            tokio::fs::set_permissions(target, permissions).await?;
         }
-        Ok(json!({ "path": relative, "revision": sha256_hex(content.as_bytes()) }))
+        Ok(sha256_hex(content.as_bytes()))
     }
 
     /// Renames one regular source file without overwriting a destination; an open editor supplies its last revision.
@@ -219,6 +234,7 @@ impl Kernel {
             if let Some(parent) = to.parent() {
                 tokio::fs::create_dir_all(parent).await?;
             }
+            let (old, new) = (from.clone(), to.clone());
             tokio::task::spawn_blocking(move || {
                 workbench_tools::file::rename_without_replacing(&from, &to)
             })
@@ -234,8 +250,9 @@ impl Kernel {
                     CoreError::from(error)
                 }
             })?;
+            self.notebook_moved(&old, &new, &relative);
         }
-        self.research_changed();
+        self.collection_changed("source");
         Ok(json!({ "path": relative, "previousPath": previous, "revision": expected }))
     }
 
@@ -295,7 +312,7 @@ impl Kernel {
         let records = self.records_folder(project).await?;
         let path = records.join("runs").join(id).join(format!("{stream}.log"));
         let bytes = tokio::task::spawn_blocking(move || -> std::io::Result<Vec<u8>> {
-            let mut file = match std::fs::File::open(&path) {
+            let mut file = match super::open_record(&path) {
                 Ok(file) => file,
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
                 Err(error) => return Err(error),
@@ -316,10 +333,14 @@ impl Kernel {
 const OUTPUT_READ: u64 = 256 * 1024;
 /// The most entries of a run's output folder listed at once.
 const OUTPUT_ENTRIES: usize = 500;
+/// The largest file that is brought from a host when it is needed here.
+const OPENED: u64 = 16 * 1024 * 1024;
 
 impl Kernel {
     /// What a run's program wrote to `WORKBENCH_RUN_OUTPUT`: with no path, the files in its `written/` folder; with one,
-    /// that file's text, up to 256 KiB. Reading stays inside the folder, through no link, and runs nothing.
+    /// that file's text, up to 256 KiB. Reading stays inside the folder, through no link, and runs nothing. Files it wrote
+    /// that are not here are listed with `here: false`: on the host it ran on, from where one is brought when it is asked
+    /// for, or left behind when the project was moved here.
     pub async fn research_run_output(
         &self,
         project: &str,
@@ -328,6 +349,101 @@ impl Kernel {
         limit: Option<u64>,
     ) -> Result<Value, CoreError> {
         let limit = limit.map_or(OUTPUT_READ, |asked| asked.clamp(1024, OUTPUT_READ));
+        let Some(requested) = requested.filter(|path| !path.trim().is_empty() && *path != ".")
+        else {
+            let (files, truncated) = self.run_files(project, id, OUTPUT_ENTRIES).await?;
+            return Ok(json!({ "runId": id, "files": files, "truncated": truncated }));
+        };
+        let (_, relative, size) = self.output_file(project, id, requested).await?;
+        let mut bytes = Vec::new();
+        tokio::fs::File::from_std(self.open_run_output(project, id, &relative).await?)
+            .take(limit)
+            .read_to_end(&mut bytes)
+            .await?;
+        let binary = bytes.contains(&0);
+        Ok(json!({
+            "runId": id,
+            "path": relative,
+            "size": size,
+            "truncated": size > limit,
+            "binary": binary,
+            "text": if binary { Value::Null } else { json!(String::from_utf8_lossy(&bytes)) },
+        }))
+    }
+
+    /// The files a run wrote, by name, `most` of them at most, and whether there are more. Those that are elsewhere are never
+    /// left out for the others: nobody would find them by looking in the folder.
+    pub(super) async fn run_files(
+        &self,
+        project: &str,
+        id: &str,
+        most: usize,
+    ) -> Result<(Vec<Value>, bool), CoreError> {
+        let written = self.output_folder(project, id).await?;
+        let directory = written.parent().unwrap_or(&written).to_path_buf();
+        let mut files = Vec::new();
+        if tokio::fs::try_exists(&written).await? {
+            list_written(&written, most, &mut files).await?;
+        }
+        let (mut away, more) = not_here(&directory, &files).await;
+        // Of very many only the first are listed, and the others are here all the same.
+        let named = away.len();
+        away.retain(|file| std::fs::symlink_metadata(written.join(text(file, "path"))).is_err());
+        let more = more || away.len() < named;
+        let truncated = more || files.len() + away.len() > most;
+        files.truncate(most.saturating_sub(away.len()));
+        files.extend(away.into_iter().take(most));
+        files.sort_by(|left, right| text(left, "path").cmp(text(right, "path")));
+        Ok((files, truncated))
+    }
+
+    /// One whole file of a run's output, base64, with its type: a picture or a paper to show, or any file to save.
+    pub async fn research_run_document(
+        &self,
+        project: &str,
+        id: &str,
+        requested: &str,
+    ) -> Result<Value, CoreError> {
+        let (path, relative, size) = self.output_file(project, id, requested).await?;
+        if size > DOCUMENT_LIMIT {
+            return Err(CoreError::new(
+                413,
+                format!(
+                    "{relative} is too large to hand over here. It is in the run's folder, at {}.",
+                    path.display()
+                ),
+            ));
+        }
+        let mut bytes = Vec::new();
+        tokio::fs::File::from_std(self.open_run_output(project, id, &relative).await?)
+            .read_to_end(&mut bytes)
+            .await?;
+        let mime = document_type(&relative).unwrap_or("application/octet-stream");
+        Ok(
+            json!({ "runId": id, "path": relative, "size": bytes.len(), "mime": mime, "data": STANDARD.encode(&bytes) }),
+        )
+    }
+
+    /// A file of a run's output folder, opened for reading through no link.
+    async fn open_run_output(
+        &self,
+        project: &str,
+        id: &str,
+        relative: &str,
+    ) -> Result<std::fs::File, CoreError> {
+        let records = self.records_folder(project).await?;
+        Ok(super::open_output(
+            &records.join("runs").join(id),
+            relative,
+        )?)
+    }
+
+    /// The folder a run wrote its files to.
+    pub(super) async fn output_folder(
+        &self,
+        project: &str,
+        id: &str,
+    ) -> Result<PathBuf, CoreError> {
         if !is_id(id) {
             return Err(CoreError::new(404, "No such run"));
         }
@@ -340,20 +456,27 @@ impl Kernel {
                 "The run's output folder is a symbolic link, which the app does not follow.",
             ));
         }
-        let Some(requested) = requested.filter(|path| !path.trim().is_empty() && *path != ".")
-        else {
-            let mut files = Vec::new();
-            if tokio::fs::try_exists(&written).await? {
-                list_written(&written, &written, &mut files).await?;
-            }
-            let truncated = files.len() > OUTPUT_ENTRIES;
-            files.truncate(OUTPUT_ENTRIES);
-            return Ok(json!({ "runId": id, "files": files, "truncated": truncated }));
-        };
+        Ok(written)
+    }
+
+    /// A file a run wrote, by its path from the output folder: where it is here, brought from the run's host first if it is
+    /// there, with its path as the app names it and its size.
+    pub(super) async fn output_file(
+        &self,
+        project: &str,
+        id: &str,
+        requested: &str,
+    ) -> Result<(PathBuf, String, u64), CoreError> {
+        let written = self.output_folder(project, id).await?;
+        let directory = written.parent().unwrap_or(&written).to_path_buf();
         let workspace = Workspace::new(&written);
-        let path = inside_workspace(&workspace, requested)
-            .await
-            .map_err(|message| CoreError::new(403, message))?;
+        // Nothing of what the run wrote may be here yet, and then there is no folder and no link in it.
+        let path = if tokio::fs::try_exists(&written).await? {
+            inside_workspace(&workspace, requested).await
+        } else {
+            workspace.resolve(requested)
+        };
+        let path = path.map_err(|message| CoreError::new(403, message))?;
         if super::is_link(&path).await {
             return Err(CoreError::new(
                 403,
@@ -361,53 +484,193 @@ impl Kernel {
             ));
         }
         let relative = workspace.relative(&path);
+        if tokio::fs::metadata(&path).await.is_err() {
+            let (away, more) = not_here(&directory, &[]).await;
+            let named = away.iter().find(|file| text(file, "path") == relative);
+            let run = self.research_run(project, id).await?;
+            if named.is_some() || more && run["remote"].is_object() {
+                self.output_from_host(project, &run, &written, &relative, named)
+                    .await?;
+            }
+        }
         let info = tokio::fs::metadata(&path).await.map_err(|_| {
             CoreError::new(404, format!("The run wrote no file called {requested}."))
         })?;
+        same_name(&directory, &path, &relative).await?;
         if !info.is_file() {
             return Err(CoreError::new(
                 400,
                 format!("{requested} is a folder; name a file in it."),
             ));
         }
-        let mut bytes = Vec::new();
-        tokio::fs::File::open(&path)
-            .await?
-            .take(limit)
-            .read_to_end(&mut bytes)
-            .await?;
-        let binary = bytes.contains(&0);
-        Ok(json!({
-            "runId": id,
-            "path": relative,
-            "size": info.len(),
-            "truncated": info.len() > limit,
-            "binary": binary,
-            "text": if binary { Value::Null } else { json!(String::from_utf8_lossy(&bytes)) },
-        }))
+        Ok((path, relative, info.len()))
     }
 }
 
+impl Kernel {
+    /// Brings the files of these runs that are still on their hosts, as far as the app brings files, for an experiment that is
+    /// about to be frozen and reads them. What cannot be brought stays away, and the version says so.
+    pub(super) async fn bring_absent(&self, project: &str, records: &Path, runs: &[String]) {
+        for id in runs
+            .iter()
+            .filter(|id| workbench_domain::research::is_id(id))
+        {
+            let Ok(run) = self.research_run(project, id).await else {
+                continue;
+            };
+            if run["remote"].is_object() {
+                self.bring_absent_of(project, &records.join("runs").join(id), &run)
+                    .await;
+            }
+        }
+    }
+
+    /// The same for one of them.
+    async fn bring_absent_of(&self, project: &str, directory: &Path, run: &Value) {
+        let here = {
+            let directory = directory.to_path_buf();
+            tokio::task::spawn_blocking(move || super::output_files(&directory))
+        };
+        let here: Vec<Value> = here
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .map(|path| json!({ "path": path }))
+            .collect();
+        let (away, _) = not_here(directory, &here).await;
+        let written = directory.join(super::isolation::OUTPUT);
+        for file in away {
+            let path = text(&file, "path");
+            if file["size"].as_u64().is_none_or(|size| size > OPENED) {
+                continue;
+            }
+            let brought = self.output_from_host(project, run, &written, path, Some(&file));
+            // A host that does not answer is not asked for each of the others too.
+            if brought.await.is_err_and(|error| error.status != 409) {
+                return;
+            }
+        }
+    }
+
+    /// Brings a file that a run wrote on its host into the run's output folder here. `named` is what the run's evidence says
+    /// of it, if it does: a run that wrote very many files has them not all named.
+    async fn output_from_host(
+        &self,
+        project: &str,
+        run: &Value,
+        written: &Path,
+        path: &str,
+        named: Option<&Value>,
+    ) -> Result<(), CoreError> {
+        if !run["remote"].is_object() || run["archived"] == true {
+            return Err(CoreError::new(
+                404,
+                format!(
+                    "{path} is not here. The run wrote it where it ran, and it did not come along with its record."
+                ),
+            ));
+        }
+        let there = format!("{}/{path}", super::isolation::OUTPUT);
+        let bytes = self.remote_file(project, run, &there).await?;
+        let then = named.and_then(|file| file["size"].as_u64());
+        if then.is_some_and(|size| size != bytes.len() as u64) {
+            return Err(CoreError::new(
+                409,
+                format!(
+                    "{path} has changed on the host since the run ended: it had {} bytes then and has {} now. It is no longer what the run wrote, and is not brought here.",
+                    then.unwrap_or_default(),
+                    bytes.len()
+                ),
+            ));
+        }
+        super::remote::keep_output(written, path, &bytes).await
+    }
+}
+
+/// Refuses a file that is here under another name than was asked for, differing in capitals alone: the host tells the two
+/// apart, and this computer does not.
+async fn same_name(directory: &Path, path: &Path, relative: &str) -> Result<(), CoreError> {
+    let written = directory.join(super::isolation::OUTPUT);
+    let (Ok(root), Ok(real)) = (
+        tokio::fs::canonicalize(written).await,
+        tokio::fs::canonicalize(path).await,
+    ) else {
+        return Ok(());
+    };
+    let here = real.strip_prefix(&root).map(super::snapshot::written);
+    let Some(here) = here
+        .ok()
+        .filter(|here| here.as_str() != relative && here.to_lowercase() == relative.to_lowercase())
+    else {
+        return Ok(());
+    };
+    let (named, _) = not_here(directory, &[]).await;
+    if named.iter().any(|file| text(file, "path") == relative) {
+        return Err(CoreError::new(
+            409,
+            format!(
+                "The run wrote both {relative} and {here}. This computer takes them for one name and has only {here}; get the other from where the run ran."
+            ),
+        ));
+    }
+    Err(CoreError::new(
+        404,
+        format!("The run wrote no file called {relative}. There is {here}."),
+    ))
+}
+
+/// The files a run's evidence names that are not among those `here`, and whether it wrote more than those and these.
+pub(super) async fn not_here(directory: &Path, here: &[Value]) -> (Vec<Value>, bool) {
+    let evidence = super::read_record(&directory.join(super::evidence::EVIDENCE)).await;
+    let evidence = evidence.ok().flatten().unwrap_or(Value::Null);
+    let written = &evidence["outputs"]["written"];
+    // Before a run's files were named, those it had left in its working folder were.
+    let earlier = evidence["observed"]["afterRun"]["written"].as_array();
+    let named: Vec<Value> = match written["files"].as_array() {
+        Some(files) => files
+            .iter()
+            .filter(|file| file["path"].is_string())
+            .cloned()
+            .collect(),
+        None => earlier
+            .into_iter()
+            .flatten()
+            .map(|path| json!({ "path": path }))
+            .collect(),
+    };
+    let known: std::collections::HashSet<&str> =
+        here.iter().map(|file| text(file, "path")).collect();
+    let names = named.len();
+    let away = named
+        .into_iter()
+        .filter(|file| !known.contains(text(file, "path")))
+        .map(|mut file| {
+            file["here"] = json!(false);
+            file
+        })
+        .collect();
+    let all = names + written["more"].as_u64().unwrap_or(0) as usize;
+    let away: Vec<Value> = away;
+    let more = all > here.len() + away.len();
+    (away, more)
+}
+
 /// Every file under a run's output folder, by its path from that folder, with its size. Links are listed, not followed.
-async fn list_written(root: &Path, folder: &Path, files: &mut Vec<Value>) -> Result<(), CoreError> {
-    let mut pending = vec![folder.to_path_buf()];
+async fn list_written(root: &Path, most: usize, files: &mut Vec<Value>) -> Result<(), CoreError> {
+    let mut pending = vec![root.to_path_buf()];
     while let Some(folder) = pending.pop() {
         let mut reading = tokio::fs::read_dir(&folder).await?;
         while let Some(entry) = reading.next_entry().await? {
             let kind = entry.file_type().await?;
             let path = entry.path();
-            let relative = path
-                .strip_prefix(root)
-                .unwrap_or(&path)
-                .to_string_lossy()
-                .replace('\\', "/");
+            let relative = super::snapshot::written(path.strip_prefix(root).unwrap_or(&path));
             if kind.is_dir() {
                 pending.push(path);
             } else {
                 let size = entry.metadata().await.map(|info| info.len()).unwrap_or(0);
                 files.push(json!({ "path": relative, "size": size, "link": kind.is_symlink() }));
             }
-            if files.len() > OUTPUT_ENTRIES {
+            if files.len() > most {
                 return Ok(());
             }
         }
@@ -456,7 +719,7 @@ fn read_page(
     labels: &Value,
     aliases: &Value,
 ) -> Result<Value, CoreError> {
-    let mut file = match std::fs::File::open(path) {
+    let mut file = match super::open_record(path) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             if cursor != 0 {

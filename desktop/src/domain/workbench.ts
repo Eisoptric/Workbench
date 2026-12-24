@@ -11,7 +11,7 @@ type Words = (text: string, params?: TextParams) => string;
 const english: Words = (text, params) => text.replace(/\{(\w+)\}/g, (whole, name: string) => (params && Object.hasOwn(params, name) ? String(params[name]) : whole));
 
 /** The screens of the workbench. */
-export const SCREENS = ["Home", "Workspace", "Lineage", "Experiments", "Samples", "Data", "Inspect", "Tasks", "Protection", "Environment"] as const;
+export const SCREENS = ["Home", "Workspace", "Lineage", "Experiments", "Samples", "Data", "Inspect", "Tasks", "Protection", "Environment", "Studio"] as const;
 export type Screen = (typeof SCREENS)[number];
 
 /** Each screen's name as shown; the screen itself is known by its English id. */
@@ -27,6 +27,7 @@ export function screenLabels(t: Words = english): Record<Screen, string> {
     Tasks: t("Tasks"),
     Protection: t("Protection"),
     Environment: t("Environment"),
+    Studio: t("Studio"),
   };
 }
 
@@ -138,6 +139,13 @@ export function tourSteps(t: Words = english): TourStep[] {
       text: t("Name the Python your experiments run with, or have the app make one in the project. Ask it for its version, packages and devices, install kits of packages, and freeze the lock files with each version, so a changed environment is a new version rather than a surprise."),
     },
     {
+      id: "studio",
+      target: "rail-Studio",
+      screen: "Studio",
+      title: t("Studio: from question to report"),
+      text: t("Plan a study, follow assistant turns, check citations and open the evidence behind reports. Figures, paper builds, comparisons and remote monitoring share the same project records."),
+    },
+    {
       id: "start",
       target: "project",
       screen: "Home",
@@ -198,12 +206,12 @@ export function guidePlaces(t: Words = english): GuidePlace[] {
     { id: "lineage-details", screen: "Lineage", title: t("The selected model"), hint: t("Read what was measured on it, branch from it, and keep a note."), when: t("a model exists") },
     { id: "experiments-links", screen: "Experiments", title: t("What this experiment is for"), hint: t("Link the experiment to its question and hypothesis."), when: t("an experiment exists") },
     { id: "experiments-freeze", screen: "Experiments", title: t("New version"), hint: t("Freeze the code, data and models as they are now."), when: t("an experiment exists") },
-    { id: "experiments-export", screen: "Experiments", title: t("Export"), hint: t("Write the experiment's whole record as one file in the project."), when: t("an experiment exists") },
+    { id: "experiments-export", screen: "Experiments", title: t("Export"), hint: t("Open this menu to write the experiment's whole record as one file in the project."), when: t("an experiment exists") },
     { id: "experiments-score", screen: "Experiments", title: t("Mean score"), hint: t("Compare each model's score. Only what was measured the same way shares the chart."), when: t("a run has results") },
     { id: "experiments-sources", screen: "Experiments", title: t("Where the score comes from"), hint: t("See what the scorer judged, what you disputed and what was excluded, and open those samples."), when: t("a run has results") },
     { id: "experiments-sweep", screen: "Experiments", title: t("Sweep every layer"), hint: t("Choose two models, and patch each layer of one into the other on what the scorer marked wrong."), when: t("a run has measured two models") },
     { id: "experiments-conclusion", screen: "Experiments", title: t("Conclusion"), hint: t("Write what you concluded. It is kept with the run it rests on."), when: t("an experiment exists") },
-    { id: "experiments-measures", screen: "Experiments", title: t("How it measures"), hint: t("State the dataset, split, sample set, scorer and prompt format. Two runs compare only when these match."), when: t("an experiment exists") },
+    { id: "experiments-measures", screen: "Experiments", title: t("How it measures"), hint: t("Open this, and state the dataset, split, sample set, scorer and prompt format. Two runs compare only when these match."), when: t("an experiment exists") },
     { id: "samples-run", screen: "Samples", title: t("Which run"), hint: t("Choose the run whose samples to read."), when: t("a run has results") },
     { id: "samples-filter", screen: "Samples", title: t("Which samples"), hint: t("Show all of them, those you dispute, or those with errors."), when: t("a run has results") },
     { id: "samples-list", screen: "Samples", title: t("The samples"), hint: t("Select a sample to read it across the models that saw it.") },
@@ -307,15 +315,77 @@ export const HELP_REQUESTS = helpRequests();
  * What to ask before quitting while something still works, since quitting stops it; null when nothing does and the app
  * can quit at once.
  */
-export function quitQuestion(activity: { chats: number; runs: number; commands: number }, t: Words = english): string | null {
+export function quitQuestion(activity: { chats: number; runs: number; commands: number; waiting?: number }, t: Words = english): string | null {
   const lines = [
     activity.chats > 0 ? t("Chats still answering: {count}", { count: activity.chats }) : null,
     activity.runs > 0 ? t("Experiment runs on this computer: {count}", { count: activity.runs }) : null,
     activity.commands > 0 ? t("Background commands: {count}", { count: activity.commands }) : null,
   ].filter((line): line is string => line !== null);
   if (lines.length === 0) return null;
-  const resume = activity.runs > 0 ? `\n\n${t("A run that stops this way can be resumed later.")}` : "";
+  const waiting = activity.waiting ?? 0;
+  const resume = waiting > 0
+    ? `\n\n${t("The queue goes on when the app opens again, with the job that was running first. Runs waiting in it: {count}", { count: waiting })}`
+    : activity.runs > 0 ? `\n\n${t("A run that stops this way can be resumed later.")}` : "";
   return `${t("Quit the app? These stop when it quits:")}\n${lines.map((line) => `• ${line}`).join("\n")}${resume}`;
+}
+
+/** What the runtime says ended or needs the person while nobody may have been looking. */
+export interface Notice {
+  id: string;
+  at: string;
+  kind: "run_ended" | "queue_ended" | "turn_ended" | "turn_waiting";
+  status: string;
+  /** What it is about: the chat's title, the experiment and version, or the queue's name. */
+  title: string;
+  projectId?: string | null;
+  threadId?: string;
+  agentId?: string;
+  runId?: string;
+  experimentId?: string;
+  batchId?: string;
+  samples?: number;
+  /** What a chat whose turn ended still waits for, and goes on with by itself. */
+  goesOn?: { runs: number; batches: string[] };
+  /** Why its last answer was cut off, when it was. */
+  cutShort?: string;
+}
+
+/** A batch's name as the interface shows it. The runtime names one by its experiment and version, and how many seeds it has. */
+export function batchName(title: string, t: Words = english): string {
+  const [, version, seeds] = /^(.* v\d+), (\d+) seeds$/.exec(title) ?? [];
+  if (version) return seeds === "1" ? t("{version}, 1 seed", { version }) : t("{version}, {count} seeds", { version, count: seeds });
+  const several = /^(\d+) versions$/.exec(title);
+  return several ? t("{count} versions", { count: several[1] }) : title;
+}
+
+/** A job's name the same way: its seed, or the version it runs. */
+export function jobName(label: string, t: Words = english): string {
+  const seed = /^seed (\d+)$/.exec(label);
+  return seed ? t("Seed {seed}", { seed: seed[1] }) : label;
+}
+
+/** A notice as a system notification says it: what happened, and to what. */
+export function noticeText(notice: Notice, t: Words = english): { title: string; body: string } {
+  const body = notice.kind === "queue_ended" ? batchName(notice.title, t) : notice.title;
+  if (notice.kind === "turn_waiting") return { title: t("A task needs your decision"), body };
+  if (notice.kind === "turn_ended" && notice.goesOn) return { title: t("Waiting for the runs it started"), body };
+  if (notice.kind === "turn_ended" && notice.cutShort && notice.status === "completed") return { title: t("A task stopped before it was finished"), body };
+  if (notice.kind === "turn_ended") return { title: notice.status === "failed" ? t("A task failed") : t("A task finished"), body };
+  if (notice.kind === "queue_ended") return { title: notice.status === "completed" ? t("The queue is done") : t("The queue ended before all of it completed"), body };
+  if (notice.status === "timed_out") return { title: t("An experiment run was stopped at its time limit"), body };
+  return { title: notice.status === "completed" ? t("An experiment run completed") : t("An experiment run did not complete"), body };
+}
+
+/** What experiments came to while the app was closed, in a sentence or two. Nothing when none ended then. */
+export function missedText(notices: readonly Notice[], t: Words = english): string {
+  const ended = notices.filter((notice) => notice.kind === "run_ended" || notice.kind === "queue_ended");
+  if (!ended.length) return "";
+  const said = ended.slice(-3).map((notice) => {
+    const { title, body } = noticeText(notice, t);
+    return `${title}: ${body}`;
+  });
+  const more = ended.length - said.length;
+  return [t("While the app was closed or starting:"), ...said, ...(more ? [t("And {count} more, in Experiments.", { count: more })] : [])].join("\n");
 }
 
 /** The window's title, and what assistive technology reads as the page's name, given the screen's name as shown. */

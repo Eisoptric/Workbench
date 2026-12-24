@@ -8,14 +8,19 @@ export interface ResearchRecord {
   updatedAt: string;
 }
 
+/** What a run's program has to leave for the run to count as completed: scored samples, training metrics, or anything it wrote. */
+export type RunKind = "evaluation" | "training" | "analysis";
+
 /** An experiment's draft. It keeps changing; running it freezes a version. */
 export interface ExperimentDraft extends ResearchRecord {
+  parentVersionId?:string; cwd?:string;
   /** Made by importing results from a file: the app ran nothing of it. */
   imported?: boolean;
-  kind?: "evaluation" | "training";
+  kind?: RunKind;
   title: string;
   command?: string;
-  inputs?: { code?: string[]; data?: string[]; scorer?: string[]; environment?: string[] };
+  /** Paths by what they are, and the ids of finished runs it reads. */
+  inputs?: { code?: string[]; data?: string[]; scorer?: string[]; environment?: string[]; runs?: string[] };
   evaluation?: EvaluationSpec;
   models?: ModelBinding[];
   /** The question and hypothesis this experiment is for, when the person said. */
@@ -42,6 +47,30 @@ export function byAssistant(record: { verdictBy?: SetBy; by?: SetBy; changedBy?:
   return record.verdictBy === "assistant" || (record.changedBy ?? record.by) === "assistant";
 }
 
+/** What a question, a hypothesis or a finding said before a change, until when, and who had written it. */
+export interface EarlierState {
+  revision: number;
+  until: string;
+  by?: SetBy;
+  title?: string;
+  text?: string;
+  verdict?: Verdict;
+}
+
+/** The words a record had before those it has, the newest first. A change of its verdict or kind alone is not among them. */
+export function earlierWordings(record: { title?: string; text?: string; earlier?: EarlierState[] }): EarlierState[] {
+  const words = (item: { title?: string; text?: string } | undefined) => item?.title ?? item?.text;
+  const states = record.earlier ?? [];
+  return states.filter((state, index) => words(state) !== words(states[index + 1] ?? record)).reverse();
+}
+
+/** Whether a hypothesis was reworded after a run that was to test it had begun: that run tested other words. */
+export function rewordedAfterRun(hypothesis: Hypothesis, experiments: ExperimentDraft[], runs: ExperimentRun[]): boolean {
+  const own = new Set(experiments.filter((item) => item.hypothesisId === hypothesis.id).map((item) => item.id));
+  const first = runs.filter((run) => own.has(run.experimentId)).map((run) => run.createdAt).sort()[0];
+  return Boolean(first) && earlierWordings(hypothesis).some((state) => state.until > first);
+}
+
 /** Whether a run's program runs in the sandbox, and whether it may use the network there. */
 export interface SandboxSettings { isolated?: boolean; network?: boolean }
 
@@ -60,6 +89,8 @@ export interface RunSandbox {
   writable?: { records: string; output: string; temporary: string; caches: string[]; sharedTemporary: string[] };
   hidden?: string[];
   readable?: string[];
+  /** The GPU devices opened to the program, on Linux; elsewhere the sandbox leaves devices as they are. */
+  devices?: string[];
   environment: "inherited" | { passed: string[]; declared: string[]; missing: string[]; withheld: number };
   note?: string;
 }
@@ -80,12 +111,14 @@ export interface ModelBinding {
 export type FindingKind = "observation" | "ai_suggestion" | "conclusion";
 
 export interface Finding extends ResearchRecord {
+  analysisReview?: import("./audit.js").AnalysisReview;
   text: string;
   kind: FindingKind;
   /** "assistant" when the assistant wrote it; the person's own have none. */
   by?: SetBy;
   /** Who changed it last, when it was changed. */
   changedBy?: SetBy;
+  earlier?: EarlierState[];
   runIds?: string[];
   inspectionIds?: string[];
 }
@@ -116,10 +149,18 @@ export interface ResearchBundlePreview { sha256: string; files: number; activeRu
 export interface ResearchBundleExport { path: string; markdownPath: string; htmlPath: string; files: number; external: unknown[]; unavailable: unknown[]; sha256: string; note: string }
 
 export interface FrozenVersion extends ResearchRecord {
+  rebuiltFrom?:string;
+  declaredInputs?: ExperimentDraft["inputs"]; seeds?:ExperimentDraft["seeds"]; cwd?:string; parentVersionId?:string;
+  /** The version this one was made from to run it with a seed of its own. */
+  seedOf?: string;
+  questionId?:string; hypothesisId?:string;
+  inputs?: { role: string; path: string; sha256: string }[];
+  sandbox?: SandboxSettings;
+  envNames?: string[];
   archived?: boolean;
   imported?: boolean;
   command?: string;
-  kind?: "evaluation" | "training";
+  kind?: RunKind;
   experimentId: string;
   number: number;
   evaluation?: EvaluationSpec | null;
@@ -130,15 +171,21 @@ export interface FrozenVersion extends ResearchRecord {
 export type RunStatus = "starting" | "running" | "paused" | "stopping" | "stopped" | "completed" | "failed" | "interrupted" | "protocol_error";
 
 export interface ExperimentRun extends ResearchRecord {
+  /** Set on a run that made something and measured nothing: `paper` compiled one. */
+  build?: "paper";
+  slurmJobId?:string;
+  threadId?:string;
+  samplesSha256?: string;
+  analysisCheck?: import("./audit.js").AnalysisCheck;
   archived?: boolean;
   remote?: RemoteTarget;
-  remoteConnection?: "connecting" | "connected" | "disconnected" | "unresponsive" | "archived";
+  remoteConnection?: "connecting" | "connected" | "disconnected" | "unresponsive" | "archived" | "ended";
   remoteStatus?: string;
   remoteError?: string | null;
   resumeFrom?: string | null;
   timeoutSeconds?: number;
   imported?: boolean;
-  kind?: "evaluation" | "training";
+  kind?: RunKind;
   provenance?: { kind: string; path: string; sha256: string; identity?: string; note?: string };
   versionId: string;
   experimentId: string;
@@ -154,6 +201,12 @@ export interface ExperimentRun extends ResearchRecord {
   sealIntact?: boolean;
   /** Refused before it started, because a file differed from the version. */
   refused?: boolean;
+  /** The project was no longer what the version froze when the run started; the run used the version all the same. */
+  projectChanged?: boolean;
+  /** "assistant" when the assistant started it, the batch of the queue it belongs to, and the GPU it was given. */
+  by?: SetBy;
+  batch?: string;
+  device?: string;
   /** The most samples any one model got. */
   samplesPerModel?: number;
   /** What the runtime noticed at the end: a sample count unlike the last comparable run's, for one. */
@@ -166,6 +219,75 @@ export interface ExperimentRun extends ResearchRecord {
   resumes?: string;
   carried?: { run: string; samples: number; metrics: number; sha256: string; checkpoint: string | null; step: number | null };
 }
+
+/** The Python a run used and its packages, as it said itself just before the run. With `reason`, nothing more is known. */
+export interface RunPython {
+  /** How it was named, and how it was found: in the command, by a script it starts, by uv, or only as the project's. */
+  asked: string;
+  by: "command" | "script" | "uv" | "project";
+  reason?: string;
+  version?: string;
+  packages?: Record<string, string>;
+  /** Where a package came from when its version does not tell: a commit, or a folder being edited. */
+  from?: Record<string, { commit?: string; editable?: boolean }>;
+  sha256?: string;
+}
+
+/** How a job of the queue stands. `skipped` never ran: one before it did not complete, or the queue was stopped. */
+export type JobStatus = "waiting" | "running" | "completed" | "failed" | "stopped" | "skipped";
+
+/** One version in a batch of the queue, with its runs: the last one counts. */
+export interface QueueJob { id: string; versionId: string; label: string; status: JobStatus; runs: string[]; slot?: number; reason?: string }
+
+/** Runs queued together. The runtime keeps the queue and works through it, one batch at a time on each machine. */
+export interface QueueBatch {
+  id: string;
+  projectId: string;
+  title: string;
+  createdAt: string;
+  by?: SetBy;
+  threadId?: string;
+  place: { kind: "local" | "ssh" | "slurm"; target?: RemoteTarget; allocation?: Record<string, unknown> };
+  minutes: number;
+  parallel: number;
+  devices: string[];
+  retry: boolean;
+  keepGoing: boolean;
+  paused: boolean;
+  /** Stopped: what still runs of it is being ended. */
+  stopped?: boolean;
+  endedAt?: string;
+  jobs: QueueJob[];
+  standing: "going" | "paused" | "completed" | "incomplete";
+  said: string;
+}
+
+/** What differs between the Pythons two runs used, the packages that matter most first. */
+export interface EnvironmentChanges {
+  same: boolean;
+  python: { before: string; after: string } | null;
+  packages: { name: string; before: string | null; after: string | null }[];
+  count: number;
+  said: string;
+}
+
+/** The packages shown first, as they most often move a score. */
+const TELLING_PACKAGES = ["torch", "transformers", "tokenizers", "vllm", "numpy", "accelerate", "datasets", "trl", "peft", "jax", "transformer-lens", "sae-lens", "nnsight", "scikit-learn"];
+
+/** A run's packages as shown: the telling ones it has, or else the first few, and how many there are besides. */
+export function packagesShown(python: RunPython, most = 6): { shown: string[]; rest: number } {
+  const packages = python.packages ?? {};
+  const names = Object.keys(packages);
+  const first = [...TELLING_PACKAGES.filter((name) => name in packages), ...names.filter((name) => !TELLING_PACKAGES.includes(name))].slice(0, most);
+  const from = (name: string) => {
+    const source = python.from?.[name];
+    return source?.commit ? ` @ ${source.commit.slice(0, 10)}` : "";
+  };
+  return { shown: first.map((name) => `${name} ${packages[name]}${from(name)}`), rest: names.length - first.length };
+}
+
+/** Something a run could read that its version did not fix. Another repository says its commit and whether it had edits. */
+export interface Uncontrolled { path: string; kind: string; commit?: string | null; changed?: boolean }
 
 /** One file a run's snapshot held: how it got there, and its hash. */
 export interface EvidenceInput { path: string; role: string; sha256: string; size: number; how: "from the commit" | "saved copy" | "copied" | "linked" }
@@ -184,7 +306,7 @@ export interface RunEvidence {
     cwd: string;
     commit: string | null;
     seeds: unknown[] | null;
-    inputs?: { code?: string[]; data?: string[]; scorer?: string[]; environment?: string[] } | null;
+    inputs?: { code?: string[]; data?: string[]; scorer?: string[]; environment?: string[] } | EvidenceInput[] | null;
     models?: { modelId: string; role: ModelRole; source: string; weightsRevision: string | null; floating: boolean; revisionKind?: "commit" | "hash" | "name" | "none" }[] | null;
     resumeFrom?: string | null;
   };
@@ -204,9 +326,11 @@ export interface RunEvidence {
     startedAt?: string;
     endedAt?: string;
     exitCode?: number | null;
-    snapshot?: { isolation: string; manifestSha256: string; files: { path: string; sha256: string; size: number }[]; inputs: EvidenceInput[]; uncontrolled: { path: string; kind: string }[] };
+    snapshot?: { isolation: string; manifestSha256: string; files: { path: string; sha256: string; size: number }[]; inputs: EvidenceInput[]; uncontrolled: Uncontrolled[]; leftOut?: string[] };
     afterRun?: { checked: boolean; changed?: string[]; written?: string[]; kept?: boolean; reason?: string };
     sandbox?: RunSandbox | null;
+    /** Null when the command starts no Python the app can tell; missing for a run from before it was recorded. */
+    python?: RunPython | null;
     /** What a resumed run took over from the run before it. */
     resume?: { run: string; samples: number; metrics: number; sha256: string; checkpoint: string | null; step: number | null } | null;
   };
@@ -217,7 +341,21 @@ export interface RunEvidence {
 }
 
 /** An SSH target names a machine and existing working tree, never keys or passwords. */
-export interface RemoteTarget { host: string; workdir: string; program: string }
+export interface RemoteTarget { host: string; workdir: string; program: string; provisioned?: { provider: "gputw"; instanceId: string } }
+
+/** A GPU machine the app rented on GPUtw for a project, as the project's ledger keeps it. */
+export interface RentedMachine {
+  instanceId: string;
+  name?: string | null;
+  hourlyRate?: number | null;
+  gpuCount?: number | null;
+  autoStopHours: number;
+  createdAt: string;
+  state: "rented" | "stopped" | "deleted";
+  /** GPUtw's own state, for a machine not ended: DEPLOYING, RUNNING, STOPPED… */
+  status?: string;
+  endedAt?: string;
+}
 
 /** What connecting to the SSH host found of this app's worker there, and whether it can be installed from here. */
 export interface WorkerPairing {
@@ -288,6 +426,8 @@ export interface PairedComparison {
   slices: (PairedSummary & { name: string })[];
   items: { sampleId: string; trial: number; slice: string; delta: number | null; change: string; reason: string | null; left: SampleLine | null; right: SampleLine | null }[];
   next: number | null; total: number; note: string;
+  /** What differs between the Pythons the two runs used, or null when either is not known. */
+  environment?: EnvironmentChanges | null;
   saved?: ResearchRecord & { title: string; members: unknown[] };
 }
 
@@ -337,6 +477,7 @@ export type Verdict = "undecided" | "supported" | "refuted" | "inconclusive";
 
 export interface Question extends ResearchRecord {
   title: string;
+  earlier?: EarlierState[];
 }
 
 /** A hypothesis. Only its `verdict` says whether it holds; a run's status does not. */
@@ -346,6 +487,7 @@ export interface Hypothesis extends ResearchRecord {
   /** Who set the verdict; one from before verdicts said so is the person's. */
   verdictBy?: SetBy;
   questionId?: string;
+  earlier?: EarlierState[];
 }
 
 /** A set of weights. `floating` means no revision pins it. */
@@ -366,6 +508,7 @@ export interface ModelNode extends ResearchRecord {
 
 /** How an experiment measures: what two runs must share to be compared. */
 export interface EvaluationSpec {
+  analysis?: import("./audit.js").AnalysisPlan;
   dataset?: string;
   split?: string;
   sampleSet?: string;
@@ -394,6 +537,7 @@ export interface AcrossRow {
 }
 
 export interface RunLabels {
+  runId: string;
   labels: Record<string, { sampleId: string; trial: number; modelId?: string | null; label: string; note?: string; by?: SetBy; agreesWithScorer?: boolean | null }>;
   agreement: { labeled: number; compared: number; agreed: number };
   /** The raters who labelled apart from the adjudicated labels, and how many samples each did. */
@@ -425,8 +569,8 @@ export function lockedPathOf(event: ResearchEvent): string | null {
 
 export type ResearchEvent =
   | { kind: "refused"; path: string; tool: string; reason: string; runId: string; at: string }
-  | { kind: "integrity_changed"; paths: string[]; afterTool: string; runId: string; at: string }
-  | { kind: "assisted"; path: string; tool: string; policyRevision: number; runId: string; at: string };
+  | { kind: "integrity_changed"; differences?:unknown[]; paths: string[]; afterTool: string; runId: string; at: string }
+  | { kind: "assisted"; recordRevision?:number; changeSha256?:string; path: string; tool: string; policyRevision: number; runId: string; at: string };
 
 /** The evaluation fields two versions share: stated in the spec, and neither different nor missing. */
 export function heldFixed(spec: EvaluationSpec | null | undefined, comparison: Comparison): { field: string; value: string }[] {
@@ -451,11 +595,41 @@ export function comparisonFactors(spec: EvaluationSpec | null | undefined, compa
   });
 }
 
+/** What each part of how a run measured is called; the records name them in code. */
+export const EVALUATION_FIELD_LABELS: Record<string, string> = {
+  dataset: t("Dataset"),
+  split: t("Split"),
+  sampleSet: t("Sample set"),
+  scorer: t("Scorer"),
+  promptFormat: t("Prompt format"),
+  chatTemplate: t("Chat template"),
+  generation: t("Generation settings"),
+  "data files": t("The data files"),
+  "scorer files": t("Scorer files"),
+};
+
+/** What several comparisons with one run come to: a part that differs from any of them differs. */
+export function everyComparison(comparisons: Comparison[]): Comparison | null {
+  if (!comparisons.length) return null;
+  const differs = [...new Set(comparisons.flatMap((comparison) => comparison.differs))];
+  const missing = [...new Set(comparisons.flatMap((comparison) => comparison.missing))];
+  return { result: differs.length ? "not_comparable" : missing.length ? "unknown" : "comparable", differs, missing };
+}
+
+/** Which of a sample's failures count: what went wrong, in words. */
+export function sampleErrorText(error: { kind: string; message?: string | null }): string {
+  const kinds: Record<string, string> = { infrastructure: t("Infrastructure error"), model: t("Model error"), scorer: t("Scorer error") };
+  const kind = kinds[error.kind] ?? t("{kind} error", { kind: error.kind });
+  return error.message ? t("{kind}: {message}", { kind, message: error.message }) : kind;
+}
+
 /** Why two runs cannot be compared, in words. */
 export function comparisonText(comparison: Comparison): string {
+  // Inside a sentence, so without the capital each has as a heading.
+  const named = (fields: string[]) => fields.map((field) => EVALUATION_FIELD_LABELS[field]?.toLowerCase() ?? field).join(t(", "));
   if (comparison.result === "comparable") return t("Measured the same way");
-  if (comparison.result === "not_comparable") return t("Not comparable, these differ: {fields}", { fields: comparison.differs.join(", ") });
-  return t("Cannot tell: {fields} not stated", { fields: comparison.missing.join(", ") });
+  if (comparison.result === "not_comparable") return t("Not comparable, these differ: {fields}", { fields: named(comparison.differs) });
+  return t("Cannot tell: {fields} not stated", { fields: named(comparison.missing) });
 }
 
 /** Models as a forest: each with its depth, parents before their children. */
@@ -522,9 +696,24 @@ export function runHasResults(status: RunStatus): boolean {
   return status === "completed" || status === "stopped" || status === "interrupted" || status === "protocol_error";
 }
 
+/** What each kind of finding is called. */
+export const FINDING_LABELS: Record<FindingKind, string> = { observation: t("Observation"), ai_suggestion: t("AI suggestion"), conclusion: t("Conclusion") };
+
 /** A score for showing: enough digits to tell runs apart. */
 export function scoreText(value: number | null | undefined): string {
-  return value === null || value === undefined ? t("No score") : Number(value.toFixed(3)).toString();
+  return value === null || value === undefined ? t("No score") : Number(Math.abs(value)<0.1?value.toPrecision(4):value.toFixed(3)).toString();
+}
+
+/** A score as the number it is counted as: right is 1 and wrong is 0, as in the runtime's means; a scorer's word is none. */
+export function scoreNumber(score: unknown): number | null {
+  if (typeof score === "boolean") return Number(score);
+  return typeof score === "number" && Number.isFinite(score) ? score : null;
+}
+
+/** A score in a column of them: always as many decimals, so that the points line up; a small one keeps its digits. */
+export function scoreCell(value: number | null | undefined): string {
+  if (value === null || value === undefined) return "—";
+  return value === 0 || Math.abs(value) >= 0.1 ? value.toFixed(3) : scoreText(value);
 }
 
 /**
@@ -544,6 +733,11 @@ export function sampleModel(modelId: string | null | undefined, version: Pick<Fr
     name: t("Model not recorded"),
     note: bound.length ? t("The line names no model, and the version has {count}. Have the program write modelId on each line.", { count: bound.length }) : t("The line names no model, and the version names none. Add the model to the experiment, or have the program write modelId."),
   };
+}
+
+/** Whether a run is on a host that does not answer. A machine that was rented and has ended itself never does. */
+export function isSilent(run: Pick<ExperimentRun, "remote" | "remoteConnection">): boolean {
+  return Boolean(run.remote) && (run.remoteConnection === "disconnected" || run.remoteConnection === "unresponsive");
 }
 
 /** Whether a run can still change. */
@@ -1072,9 +1266,37 @@ export function changeRereadsList(only: "all" | "disputed" | "errors"): boolean 
 /** Where a screen was asked to open: a sample in a run, or a file. */
 export type OpenTarget = { kind: "sample"; runId: string; sampleId?: string; only?: "disputed" | "errors" | "all" } | { kind: "file"; path: string } | { kind: "experiment"; experimentId: string };
 
-/** The version a run on this computer starts from: the newest one frozen here that nothing has archived. */
-export function runnableVersion<T extends Pick<FrozenVersion, "archived" | "imported">>(versions: readonly T[]): T | undefined {
-  return versions.filter((item) => !item.archived && !item.imported).at(-1);
+/** Whether a version can run on this computer: it was frozen here, not described by an import, and nothing archived it. */
+export function isRunnable(version: Pick<FrozenVersion, "archived" | "imported">): boolean {
+  return !version.archived && !version.imported;
+}
+
+/** A file a run's program wrote. One that is not on this computer is on the run's host, or stayed where the run was made. */
+export interface RunFile {
+  path: string;
+  size?: number;
+  link?: boolean;
+  here?: boolean;
+}
+
+/** How a file of a run's output is shown, by its name: as a picture, a paper, a table's rows, formatted text or as it is. */
+export function outputView(path: string): "picture" | "paper" | "table" | "markdown" | "text" {
+  const ending = /\.([a-z0-9]+)$/i.exec(path)?.[1].toLowerCase() ?? "";
+  if (["png", "jpg", "jpeg", "webp", "gif", "svg"].includes(ending)) return "picture";
+  if (ending === "pdf") return "paper";
+  if (["csv", "tsv", "jsonl", "parquet", "arrow"].includes(ending)) return "table";
+  return ending === "md" ? "markdown" : "text";
+}
+
+/** Whether a run has samples to look at. One that compiled a paper has a PDF to show for it, in Deliverables, and an analysis of other runs its files. */
+export function isResult(run: Pick<ExperimentRun, "build" | "kind" | "samples">): boolean {
+  return run.build !== "paper" && (run.kind !== "analysis" || Boolean(run.samples));
+}
+
+/** The version a run on this computer starts from: the newest one that can run. One made for a seed of another version is not what the experiment holds now. */
+export function runnableVersion<T extends Pick<FrozenVersion, "archived" | "imported" | "seedOf">>(versions: readonly T[]): T | undefined {
+  const own = versions.filter(isRunnable);
+  return own.filter((version) => !version.seedOf).at(-1) ?? own.at(-1);
 }
 
 /** The run an experiment bar speaks of: the one it holds when that run belongs to its experiment, or to none chosen yet. */

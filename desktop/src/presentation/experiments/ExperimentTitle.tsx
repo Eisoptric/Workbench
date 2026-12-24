@@ -24,11 +24,12 @@ export function ExperimentTitle(props: { title: string; onRename: (title: string
     }
   }
   return (
-    <form className="mt-3 flex items-end gap-2" onSubmit={(event) => { event.preventDefault(); void save(); }}>
-      <Field label={t("Experiment name")} className="flex-1" hint={!name ? t("An experiment needs a name.") : undefined}>
+    <form className="mt-3 flex flex-wrap items-end gap-2" onSubmit={(event) => { event.preventDefault(); void save(); }}>
+      <Field label={t("Experiment name")} className="flex-[1_1_180px]">
         <Input value={text} aria-invalid={!name} onChange={(event) => setText(event.target.value)} onKeyDown={(event) => { if (event.key === "Escape") setText(props.title); }} />
       </Field>
-      {changed ? <Button type="submit" disabled={!name || saving}>{t("Rename")}</Button> : null}
+      {changed ? <Button type="submit" variant="outline" disabled={!name || saving}>{t("Rename")}</Button> : null}
+      {!name ? <p className="basis-full text-xs text-destructive">{t("An experiment needs a name.")}</p> : null}
     </form>
   );
 }

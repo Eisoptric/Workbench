@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-notification-access"
+description = "Enables the notification_access command without any pre-configured scope."
+commands.allow = ["notification_access"]
+
+[[permission]]
+identifier = "deny-notification-access"
+description = "Denies the notification_access command without any pre-configured scope."
+commands.deny = ["notification_access"]

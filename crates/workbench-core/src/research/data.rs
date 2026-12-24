@@ -483,11 +483,19 @@ impl Kernel {
         project: &str,
         requested: &str,
         split: Option<&str>,
+        run: Option<&str>,
     ) -> Result<Place, CoreError> {
         if requested.trim().is_empty() {
             return Err(CoreError::new(400, "This names a \"path\"."));
         }
-        let root = self.research_source(project, None)?;
+        // A table is in the project, or among the files that a run wrote.
+        let root = match run {
+            Some(run) => {
+                self.output_file(project, run, requested).await?;
+                self.output_folder(project, run).await?
+            }
+            None => self.research_source(project, None)?,
+        };
         let (path, relative) = checked_path(&root, requested).await?;
         let info = tokio::fs::metadata(&path)
             .await
@@ -831,7 +839,7 @@ impl Kernel {
         })
     }
 
-    /// A page of a file's rows, read from `cursor` without holding the file in memory.
+    /// A page of a file's rows, read from `cursor` without holding the file in memory. With `run` it is a file that run wrote.
     pub async fn research_data_preview(
         &self,
         project: &str,
@@ -839,8 +847,9 @@ impl Kernel {
         cursor: u64,
         limit: Option<usize>,
         split: Option<&str>,
+        run: Option<&str>,
     ) -> Result<Value, CoreError> {
-        let place = self.data_place(project, requested, split).await?;
+        let place = self.data_place(project, requested, split, run).await?;
         let limit = limit.unwrap_or(DEFAULT_PAGE).clamp(1, LARGEST_PAGE);
         let (stamp, format, relative) = (
             stamp_of(&place.path).await?,
@@ -884,7 +893,7 @@ impl Kernel {
         requested: &str,
         split: Option<&str>,
     ) -> Result<Value, CoreError> {
-        let place = self.data_place(project, requested, split).await?;
+        let place = self.data_place(project, requested, split, None).await?;
         let key = (place.path.clone(), place.split.clone());
         let memory = &self.research.data;
         let remembered = |stamp: &Stamp| {
@@ -949,10 +958,10 @@ impl Kernel {
         request: &DataOverlapRequest<'_>,
     ) -> Result<Value, CoreError> {
         let left = self
-            .data_place(project, request.left, request.left_split)
+            .data_place(project, request.left, request.left_split, None)
             .await?;
         let right = self
-            .data_place(project, request.right, request.right_split)
+            .data_place(project, request.right, request.right_split, None)
             .await?;
         let columns: Vec<String> = request
             .columns

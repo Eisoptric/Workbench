@@ -4,14 +4,13 @@ import { desktop } from "../../application/desktop";
 import type { CodexStatus, ProgramStatus } from "../../application/admin";
 import { askToConfirm } from "../../infrastructure/confirm";
 import { Button } from "../ui/base/Button.js";
-import { LinkButton, RowActions, RowDescription, RowError, RowLabel, RowText, SettingsRow, Status } from "./Parts";
+import { classes } from "../ui/base/classes.js";
+import { CommandText, LinkButton, REMOVE, ROW_END, RowActions, RowDescription, RowError, RowLabel, RowText, SettingsRow, Status } from "./Parts";
 import { t } from "../../domain/i18n";
-
-const COMMAND_BOX = "my-1.5 mb-1 flex items-center gap-2 rounded-lg border border-border bg-muted px-2.5 py-2";
 
 /**
  * Claude Code and Codex are separate official programs that the app no longer ships in its installer. Until one is
- * found (The app's download, or the user's own install on the PATH), this offers the download; once it is, it shows
+ * found (the app's download, or the user's own install on the PATH), this offers the download; once it is, it shows
  * where it comes from and then the sign-in (children).
  */
 export function ProgramGate(props: { id: ProgramStatus["id"]; children: ReactNode }) {
@@ -77,17 +76,14 @@ export function ProgramGate(props: { id: ProgramStatus["id"]; children: ReactNod
                   : t("The app downloads the official {program} program from the npm registry and checks it against a checksum pinned in the app, or uses one you have installed yourself.", { program: label })}
             </RowDescription>
             {busy ? (
-              <div className="mt-2 h-1 overflow-hidden rounded-full bg-border" role="progressbar" aria-valuenow={percent} aria-valuemin={0} aria-valuemax={100}>
+              <div className="mt-2 h-1 max-w-[34rem] overflow-hidden rounded-full bg-muted" role="progressbar" aria-valuenow={percent} aria-valuemin={0} aria-valuemax={100}>
                 <div className="h-full rounded-[inherit] bg-primary transition-[width] duration-400" style={{ width: `${progress!.state === "downloading" ? percent : 100}%` }} />
               </div>
             ) : null}
           </RowText>
-          <RowActions>
-            <Status ok={false} label={t("Not installed")} />
-            <Button type="button" variant="default" size="small" disabled={Boolean(busy) || !status.downloadVersion} onClick={() => void install()}>
-              {busy ? t("Downloading…") : progress?.state === "failed" ? t("Try Again") : megabytes ? t("Download ({size})", { size: megabytes }) : t("Download")}
-            </Button>
-          </RowActions>
+          <Button type="button" variant="outline" size="small" disabled={Boolean(busy) || !status.downloadVersion} onClick={() => void install()}>
+            {busy ? t("Downloading…") : progress?.state === "failed" ? t("Try Again") : megabytes ? t("Download ({size})", { size: megabytes }) : t("Download")}
+          </Button>
         </SettingsRow>
         {error || progress?.state === "failed" ? <RowError>{error || progress?.error}</RowError> : null}
       </>
@@ -104,10 +100,10 @@ export function ProgramGate(props: { id: ProgramStatus["id"]; children: ReactNod
           <RowLabel>{t("Program")}</RowLabel>
           <RowDescription title={status.path ?? ""}>{where}</RowDescription>
         </RowText>
-        <RowActions>
-          <Status ok label={t("Installed")} />
+        <RowActions className="gap-3">
+          <Status state="good">{t("Installed")}</Status>
           {status.source === "workbench" ? (
-            <Button type="button" variant="outline" size="small" onClick={() => void remove()}>{t("Remove")}</Button>
+            <Button type="button" variant="ghost" size="small" className={classes(REMOVE, ROW_END)} onClick={() => void remove()}>{t("Remove")}</Button>
           ) : null}
         </RowActions>
       </SettingsRow>
@@ -193,10 +189,10 @@ export function CodexLogin() {
                 : t("Not signed in. You sign in to the official Codex program, which uses your ChatGPT plan; the app never sees your credentials.")}
           </RowDescription>
         </RowText>
-        <RowActions>
-          {status ? <Status ok={status.loggedIn} label={status.loggedIn ? t("Signed in") : t("Signed out")} /> : null}
-          {status?.loggedIn ? (
-            <Button type="button" variant="default" size="small" disabled={busy !== null} onClick={() => void signOut()}>
+        <RowActions className="gap-3">
+          {status ? <Status state={status.loggedIn ? "good" : "idle"}>{status.loggedIn ? t("Signed in") : t("Signed out")}</Status> : null}
+          {status?.external ? <span className="text-xs text-muted-foreground">{t("Managed by the selected Codex CLI")}</span> : status?.loggedIn ? (
+            <Button type="button" variant="outline" size="small" disabled={busy !== null} onClick={() => void signOut()}>
               {busy === "signing_out" ? t("Signing out…") : t("Sign Out")}
             </Button>
           ) : waiting ? (
@@ -204,7 +200,7 @@ export function CodexLogin() {
               {t("Cancel")}
             </Button>
           ) : (
-            <Button type="button" variant="default" size="small" disabled={busy !== null || status === null} onClick={() => void run("starting", () => desktop.admin.codexSignIn("device"), t("Could not start sign-in"))}>
+            <Button type="button" variant="outline" size="small" disabled={busy !== null || status === null} onClick={() => void run("starting", () => desktop.admin.codexSignIn("device"), t("Could not start sign-in"))}>
               {busy === "starting" ? t("Starting…") : t("Sign In to Codex")}
             </Button>
           )}
@@ -215,12 +211,11 @@ export function CodexLogin() {
           {signIn.mode === "device" ? (
             <>
               <RowDescription>{t("Codex shows this one-time code: open the OpenAI page, sign in, and enter it. It expires in 15 minutes; this card updates once you're done.")}</RowDescription>
-              <div className={COMMAND_BOX}>
-                <code className="min-w-0 flex-1 overflow-x-auto text-[15px] font-semibold tracking-widest whitespace-nowrap">{signIn.code ?? t("Waiting for a code…")}</code>
+              <div className="flex flex-wrap items-center gap-2">
+                <CommandText className={signIn.code ? "text-base font-semibold tracking-widest" : undefined}>{signIn.code ?? t("Waiting for a code…")}</CommandText>
                 {signIn.code ? <Button type="button" variant="outline" size="small" onClick={() => void copyCode()}>{copied ? t("Copied") : t("Copy")}</Button> : null}
-                {signIn.url ? (
-                  <Button type="button" variant="default" size="small" onClick={() => void openPage()}>{t("Open Page")}</Button>
-                ) : null}
+                {/* The one thing on this page that waits for the person. */}
+                {signIn.url ? <Button type="button" size="small" onClick={() => void openPage()}>{t("Open Page")}</Button> : null}
               </div>
               <RowDescription>
                 {t("Device codes must be allowed in your ChatGPT security settings. If they aren't,")}{" "}
@@ -319,10 +314,10 @@ export function ClaudeCodeLogin() {
                 : t("Not signed in. Claude (via Claude Code) models run on your own Claude login; the app never sees your credentials.")}
           </RowDescription>
         </RowText>
-        <RowActions>
-          {status ? <Status ok={status.loggedIn} label={status.loggedIn ? t("Signed in") : t("Signed out")} /> : null}
+        <RowActions className="gap-3">
+          {status ? <Status state={status.loggedIn ? "good" : "idle"}>{status.loggedIn ? t("Signed in") : t("Signed out")}</Status> : null}
           {status?.loggedIn ? (
-            <Button type="button" variant="default" size="small" disabled={busy !== null} onClick={() => void signOut()}>
+            <Button type="button" variant="outline" size="small" disabled={busy !== null} onClick={() => void signOut()}>
               {busy === "signing_out" ? t("Signing out…") : t("Sign Out")}
             </Button>
           ) : (
@@ -338,8 +333,8 @@ export function ClaudeCodeLogin() {
             {t("To sign in, run this in Terminal and keep that window open until it says you're signed in. This card updates on its own.")}
             {t(" If the browser says it can't connect to localhost, that terminal sign-in had already ended: run the command again and use the new browser page.")}
           </RowDescription>
-          <div className={COMMAND_BOX}>
-            <code className="min-w-0 flex-1 overflow-x-auto text-[11.5px] whitespace-nowrap">{status.loginCommand}</code>
+          <div className="flex items-start gap-2">
+            <CommandText className="flex-1">{status.loginCommand}</CommandText>
             <Button type="button" variant="outline" size="small" onClick={() => void copy()}>{copied ? t("Copied") : t("Copy")}</Button>
           </div>
         </SettingsRow>

@@ -1,9 +1,11 @@
 import { useState, useRef, type ReactNode } from "react";
+import { Badge } from "./ui/base/Badge.js";
 import { Button } from "./ui/base/Button.js";
 import { classes } from "./ui/base/classes.js";
 import { Input } from "./ui/base/Input.js";
 import { Notice } from "./ui/base/Notice.js";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "./ui/base/Dialog.js";
+import { PlusMark } from "./ui/Icons.js";
 import { t } from "../domain/i18n";
 import type { Project } from "../domain/model";
 import type { RuntimeStatus } from "../infrastructure/runtime-status";
@@ -13,8 +15,10 @@ declare global {
     /** Exposed by preload.cjs in the desktop app; absent in a plain browser. */
     workbenchDesktop?: {
       pickFolders(options?: { title?: string; multiple?: boolean }): Promise<string[]>;
-      notify?(options: { title: string; body?: string; agentId?: string; threadId?: string; silent?: boolean }): void;
-      onOpenThread?(listener: (payload: { agentId?: string; threadId?: string }) => void): () => void;
+      notify?(options: { title: string; body?: string; agentId?: string; threadId?: string; projectId?: string; experimentId?: string; silent?: boolean }): void;
+      notificationAccess?(ask: boolean): Promise<"allowed" | "refused" | "unasked">;
+      onOpenThread?(listener: (payload: { agentId?: string; threadId?: string; projectId?: string; experimentId?: string }) => void): () => void;
+      onDownloaded?(listener: (payload: { name: string; saved: boolean }) => void): () => void;
       isFocused?(): boolean;
       setWindowControls?(colors: { color: string; symbolColor: string }): void;
       runtimeStatus?(): Promise<RuntimeStatus>;
@@ -47,18 +51,18 @@ export async function chooseFolder(): Promise<string | undefined> {
 }
 
 /** What each folder in a list looks like: its icon, its name, and under that its path. */
-const FOLDER_ROW = "flex w-full items-center gap-3 px-3 py-[11px] text-left text-[13.5px] text-foreground [&>svg]:shrink-0 [&>svg]:text-muted-foreground";
+const FOLDER_ROW = "flex w-full items-center gap-3 px-3.5 py-3 text-left text-sm text-foreground [&>svg]:shrink-0 [&>svg]:text-muted-foreground";
 
 /** A list of folders with a line between them. */
 function FolderList(props: { children: ReactNode }) {
-  return <div className="divide-y divide-border overflow-hidden rounded-[10px] border border-input">{props.children}</div>;
+  return <div className="divide-y divide-border overflow-hidden rounded-lg bg-card">{props.children}</div>;
 }
 
 /** A folder's name and path, side by side with its icon and whatever follows. The whole path shows, wrapping when long. */
 function FolderText(props: { name: ReactNode; path: string }) {
   return (
     <div className="flex min-w-0 flex-1 flex-col gap-px">
-      <span className="flex items-center gap-2 [overflow-wrap:anywhere]">{props.name}</span>
+      <span className="flex items-center gap-2 font-medium [overflow-wrap:anywhere]">{props.name}</span>
       <span className="text-xs text-muted-foreground [overflow-wrap:anywhere]">{props.path}</span>
     </div>
   );
@@ -92,20 +96,20 @@ export function AccessDialog(props: { path: string; name?: string; onAllow: () =
           <DialogTitle>{t("Allow access to “{name}”?", { name })}</DialogTitle>
           <DialogDescription>{t("Agents in this project work inside this folder.")}</DialogDescription>
         </DialogHeader>
-        <div className="flex flex-col gap-3">
+        <div className="flex flex-col gap-4">
           <FolderList>
             <div className={FOLDER_ROW}>
               <FolderIcon />
               <FolderText name={name} path={props.path} />
             </div>
           </FolderList>
-          <ul className="m-0 flex flex-col gap-1 pl-[18px] text-[13px] text-foreground">
+          <ul className="m-0 flex flex-col gap-1.5 pl-[18px] text-sm text-foreground marker:text-(--subtle)">
             <li>{t("Read the files in this folder and its subfolders")}</li>
             <li>{t("Create, change and delete files there")}</li>
             <li>{t("Run commands with this folder as the working directory")}</li>
           </ul>
           <p className="text-xs text-muted-foreground">
-            {t("You can revoke access any time from the project's menu.")}
+            {t("You can remove the project from the app any time, in Settings.")}
             {/Mac/i.test(navigator.platform) ? ` ${t("macOS may also ask once to let the app read this location.")}` : null}
           </p>
           {error ? <Notice tone="bad">{error}</Notice> : null}
@@ -124,7 +128,7 @@ export function AccessDialog(props: { path: string; name?: string; onAllow: () =
 export function FolderIcon() {
   return (
     <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-      <path d="M1.75 4.25c0-.69.56-1.25 1.25-1.25h3l1.5 1.5h5.5c.69 0 1.25.56 1.25 1.25v6.5c0 .69-.56 1.25-1.25 1.25H3c-.69 0-1.25-.56-1.25-1.25v-8z" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" />
+      <path d="M1.75 4.25c0-.69.56-1.25 1.25-1.25h3l1.5 1.5h5.5c.69 0 1.25.56 1.25 1.25v6.5c0 .69-.56 1.25-1.25 1.25H3c-.69 0-1.25-.56-1.25-1.25v-8z" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" />
     </svg>
   );
 }
@@ -198,7 +202,7 @@ export function EditWorkspaceDialog(props: {
                   name={
                     <>
                       {folderName(folder)}
-                      {idx === 0 ? <span className="rounded-full border border-input px-1.5 text-[10.5px] text-muted-foreground">{t("Primary")}</span> : null}
+                      {idx === 0 ? <Badge size="small">{t("Primary")}</Badge> : null}
                     </>
                   }
                   path={folder}
@@ -206,7 +210,8 @@ export function EditWorkspaceDialog(props: {
                 {folders.length > 1 ? (
                   <Button
                     variant="ghost"
-                    className="size-[26px] shrink-0 p-0 text-muted-foreground"
+                    size="icon-small"
+                    className="-my-1 -mr-1 text-muted-foreground"
                     title={t("Remove folder")}
                     aria-label={t("Remove folder")}
                     onClick={() => setFolders((prev) => prev.filter((_, i) => i !== idx))}
@@ -226,7 +231,7 @@ export function EditWorkspaceDialog(props: {
                 }
               }}
             >
-              <PlusSmallIcon />
+              <PlusMark />
               <div className="flex min-w-0 flex-1 flex-col gap-px">
                 <span className="flex items-center gap-2">{t("Add Folder…")}</span>
               </div>
@@ -249,18 +254,11 @@ export function EditWorkspaceDialog(props: {
   );
 }
 
-function PlusSmallIcon() {
+/** Takes something away for good. */
+export function TrashIcon() {
   return (
-    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-      <path d="M8 3v10M3 8h10" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-    </svg>
-  );
-}
-
-function TrashIcon() {
-  return (
-    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-      <path d="M2.5 4h11M6 4V2.75h4V4M4 4l.7 9.25h6.6L12 4M6.75 6.5v4.5M9.25 6.5v4.5" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path d="M3 4.5h10M6.2 4.5V3h3.6v1.5M4.4 4.5l.6 8.5h6l.6-8.5M6.9 7v3.6M9.1 7v3.6" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
     </svg>
   );
 }

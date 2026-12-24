@@ -5,7 +5,7 @@ import { readFile, writeFile, mkdir, realpath } from "node:fs/promises";
 import path from "node:path";
 import { after, before, test } from "node:test";
 import { bench, cannotPause, until, write } from "./files-support.mjs";
-import { startWithPrograms, runToEnd } from "./programs.mjs";
+import { placeProgram, startWithPrograms, runToEnd } from "./programs.mjs";
 
 let workbench;
 before(async () => { workbench = await bench(); });
@@ -58,6 +58,23 @@ for (const x of [1, 2, 3, 4]) {
 }
 `;
 
+test("a model reads the whole list of skills and the whole of a starting program, however long", async () => {
+  const setup = await bed();
+  /** The newest tool answer as the model was sent it. */
+  const heard = () => {
+    const sent = JSON.parse(setup.model.requests.at(-1).messages.filter((message) => message.role === "tool").at(-1).content).result;
+    return typeof sent === "string" ? sent : JSON.stringify(sent);
+  };
+  const listed = await call(setup, "research_skill", {});
+  assert.ok(JSON.stringify(listed).length > 8_000, "longer than what is sent of another tool's answer");
+  assert.equal(heard(), JSON.stringify(listed));
+  const { templates } = await call(setup, "research_template", {});
+  for (const template of templates) {
+    const program = await call(setup, "research_template", { name: template.name });
+    assert.equal(heard(), JSON.stringify(program), template.name);
+  }
+});
+
 test("a whole study: a question to a finding, training and evaluation, through the tools alone", async () => {
   const setup = await bed();
   const listed = await call(setup, "research_skill", {});
@@ -108,7 +125,8 @@ test("a whole study: a question to a finding, training and evaluation, through t
   assert.equal(status.runs.length, 2);
   assert.equal(status.models.length, 2);
   assert.equal(status.findings[0].kind, "ai_suggestion");
-  assert.deepEqual((await workbench.api("GET", `${setup.route}/events`)).items, [], "nothing it did through the tools reads as unexplained");
+  const events=(await workbench.api("GET", `${setup.route}/events`)).items;
+  assert.deepEqual(events.map(e=>[e.kind,e.tool,e.recordRevision,e.path]),[["assisted","research_write",1,`.workbench/research/hypotheses/${hypothesis.id}.json`]], "only the attributed hypothesis write appears");
 });
 
 test("freezing and running a task use the task's own worktree, and its records are the project's", async () => {
@@ -134,6 +152,25 @@ test("freezing and running a task use the task's own worktree, and its records a
   assert.notEqual(await realpath(evidence.observed.snapshot.source), await realpath(folder));
   assert.equal(evidence.verdicts.inputs, "verified");
   await readFile(path.join(folder, ".workbench/research/runs", run.id, "run.json"));
+});
+
+test("of a run's packages the assistant is told those that matter and how many there are, and all of them when it asks", async () => {
+  const packages = Object.fromEntries([...Array.from({ length: 260 }, (_, index) => [`package-${index}`, "1.0"]), ["torch", "2.5.1"], ["transformers", "4.44.0"]]);
+  const setup = await bed({ "probe.py": "", "packages.json": JSON.stringify({ version: "3.12.4", packages, from: {} }) });
+  await placeProgram(path.join(setup.folder, "python"), `#!${process.execPath}
+    const fs = require("node:fs");
+    if (process.argv[2] === "-") { fs.readFileSync(0); console.log(fs.readFileSync("packages.json", "utf8")); }
+    else fs.appendFileSync(process.env.WORKBENCH_RUN_SAMPLES, JSON.stringify({ schemaVersion: 1, sampleId: "a", error: null }) + "\\n");
+  `);
+  const experiment = await call(setup, "research_write", { collection: "experiments", fields: { title: "E", command: "./python probe.py", inputs: { code: ["probe.py"] } } });
+  const { version } = await call(setup, "research_run", { action: "freeze", experiment: experiment.id });
+  const { run } = await call(setup, "research_run", { action: "start", version: version.id });
+  assert.equal((await call(setup, "research_wait", { run: run.id, seconds: 60 })).run.status, "completed");
+  const { python } = (await call(setup, "research_read", { what: "evidence", run: run.id })).observed;
+  assert.deepEqual([python.packages, python.count], [{ torch: "2.5.1", transformers: "4.44.0" }, 262]);
+  assert.match(python.packagesLeftOut, /packages: true/);
+  const whole = (await call(setup, "research_read", { what: "evidence", run: run.id, packages: true })).observed.python;
+  assert.equal(Object.keys(whole.packages).length, 262);
 });
 
 test("a start repeated in one turn starts once, and a new attempt runs the version again", async () => {
@@ -191,6 +228,9 @@ test("the assistant sets verdicts, conclusions and labels, each recorded as its 
   assert.equal(hypothesis.verdict, "supported");
   assert.equal(hypothesis.verdictBy, "assistant");
   const edited = await call(setup, "research_write", { collection: "hypotheses", id: hypothesis.id, expectedRevision: 1, fields: { title: "H, sharper", verdict: "refuted" } });
+  const timeline=await workbench.api("GET",setup.route+"/events");
+  assert.ok(timeline.items.some(e=>e.tool==="research_write" && e.recordRevision===2 && e.changeSha256));
+  assert.ok(!timeline.items.some(e=>e.kind==="integrity_changed"));
   assert.deepEqual([edited.title, edited.verdict, edited.verdictBy], ["H, sharper", "refuted", "assistant"]);
   const byPerson = await workbench.api("PATCH", `${setup.route}/hypotheses/${hypothesis.id}`, { expectedRevision: 2, verdict: "inconclusive" });
   assert.equal(byPerson.verdictBy, "person", "the person's change is theirs again");
@@ -558,4 +598,27 @@ test("the assistant deletes a task only once it has ended and its worktree is me
   assert.ok(!(await workbench.api("GET", `/agents/${setup.agent.id}/threads`)).some((thread) => thread.id === begun.task));
   const unknown = (await setup.turn([["research_task_delete", { task: "thread_nothere" }]])).actions[0];
   assert.match(JSON.stringify(unknown), /No task thread_nothere/);
+});
+
+test("a fresh project can check the system Python for a study without choosing or installing an interpreter", async (t) => {
+  const setup = await bed({ "sitecustomize.py": "import sys; sys.exit(42)" });
+  const before = await workbench.api("GET", setup.route + "/environment");
+  if (!before.tools.python3) return t.skip("needs a system Python 3");
+  assert.equal(before.python, null);
+  const probe = await call(setup, "research_environment_action", { action: "check", python: "./ignored" });
+  assert.equal(probe.temporary, true);
+  assert.equal(probe.checkedWith, before.tools.python3);
+  assert.match(probe.report.version, /^3\./);
+  const after = await workbench.api("GET", setup.route + "/environment");
+  assert.equal(after.python, null);
+  assert.equal(after.report, null);
+  assert.equal(after.revision, before.revision);
+  assert.equal(after.tools.managed.exists, false);
+});
+
+test("agent-created experiments inherit an offline command policy even when sandbox was omitted", async()=>{
+ const setup=await bed();
+ await workbench.api("PATCH","/projects/"+setup.project.id,{sandbox:{mode:"workspace-write",network:false}});
+ const draft=await call(setup,"research_write",{collection:"experiments",fields:{title:"Local only",command:"node offline.mjs"}});
+ assert.deepEqual(draft.sandbox,{isolated:true,network:false});
 });

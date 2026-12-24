@@ -3,10 +3,10 @@ import { desktop } from "../../application/desktop";
 import { EFFORT_LABELS, removalQuestion, runsLocally, supportsEffort, type LlmProvider, type Model, type ProviderModels } from "../../domain/model";
 import { askToConfirm } from "../../infrastructure/confirm";
 import { Button } from "../ui/base/Button.js";
-import { Card } from "../ui/base/Card.js";
+import { classes } from "../ui/base/classes.js";
 import { Choice, Field } from "../ui/base/Field.js";
 import { Input } from "../ui/base/Input.js";
-import { CardRow, Status, SubTitle } from "./Parts";
+import { FormHint, REMOVE, ROW_END, RowActions, RowDescription, RowLabel, RowText, Section, SettingsCard, SettingsRow, Status } from "./Parts";
 import { t } from "../../domain/i18n";
 
 /** The model choice that opens a field for a model ID of the person's own. */
@@ -137,89 +137,84 @@ export function LlmPage(props: {
     }
   }
 
-  const choices = runsLocally(providerId) ? studioModels : listed?.models ?? provider?.models ?? [];
+  /** Takes a model away, after saying which agents use it and what they move to. */
+  async function remove(item: Model) {
+    try {
+      const users = (await desktop.catalog.listAgents()).filter((agent) => agent.modelConnectionId === item.id).map((agent) => agent.name);
+      const replacement = props.models.find((model) => model.id !== item.id) ?? null;
+      if (!await askToConfirm(removalQuestion(item.name, users, "model", replacement?.name ?? null))) return;
+      await desktop.admin.deleteModel(item.id, users.length ? (replacement?.id ?? "none") : undefined);
+      await props.onChanged();
+    } catch (reason) {
+      props.onError(reason instanceof Error ? reason.message : t("Failed to remove model"));
+    }
+  }
+
+  async function chooseEffort(item: Model, next: string) {
+    try {
+      await desktop.admin.updateModelEffort(item.id, next === DEFAULT_EFFORT ? null : next);
+      await props.onChanged();
+    } catch (reason) {
+      props.onError(reason instanceof Error ? reason.message : t("Could not change the effort"));
+    }
+  }
+
+  const local = runsLocally(providerId);
+  const choices = local ? studioModels : listed?.models ?? provider?.models ?? [];
   const needsKey = provider?.needsKey ?? true;
   const savedKey = props.models.some((item) => item.provider === providerId && item.hasSecret);
 
   return (
     <>
-      <SubTitle>{t("Connected models")}</SubTitle>
-      {props.models.length === 0 ? (
-        <p className="mb-3.5 text-[12.5px] text-muted-foreground">{t("No models connected yet. Add a cloud model below, or one from a model server on this computer.")}</p>
-      ) : (
-        props.models.map((item) => {
-          return (
-            <Card key={item.id}>
-              <CardRow>
-                <div>
-                  <div className="flex items-center gap-2">
-                    <strong>{item.name}</strong>
-                  </div>
-                  <div className="text-[12.5px] text-muted-foreground">{providerLabel(providers, item)}{item.model ? ` · ${item.model}` : ""}</div>
-                </div>
-                <div className="flex items-center gap-2">
-                  {supportsEffort(item.provider) ? (
-                    <div title={(item.provider && EFFORT_HINTS[item.provider]) || t("How much the model reasons before answering")}>
-                      <Choice
-                        className="min-w-33"
-                        ariaLabel={t("Effort for {name}", { name: item.name })}
-                        value={item.effort || DEFAULT_EFFORT}
-                        options={[{ value: DEFAULT_EFFORT, label: t("Default effort") }, ...Object.entries(EFFORT_LABELS).map(([value, label]) => ({ value, label: t("{level} effort", { level: EFFORT_NAMES[value] ?? label }) }))]}
-                        onChange={async (next) => {
-                          try {
-                            await desktop.admin.updateModelEffort(item.id, next === DEFAULT_EFFORT ? null : next);
-                            await props.onChanged();
-                          } catch (err) {
-                            props.onError(err instanceof Error ? err.message : t("Could not change the effort"));
-                          }
-                        }}
-                      />
-                    </div>
-                  ) : null}
-                  <Status
-                    ok={runsLocally(item.provider) || item.provider === "claude-code" || item.provider === "codex" || item.hasSecret}
-                    label={runsLocally(item.provider) ? t("Local Server") : item.provider === "claude-code" ? t("Claude plan") : item.provider === "codex" ? t("ChatGPT plan") : item.hasSecret ? t("Key stored") : t("No key")}
-                  />
-                  {!runsLocally(item.provider) && item.provider !== "claude-code" && item.provider !== "codex" && editingKey !== item.id ? (
-                    <Button
-                      variant="outline" size="small"
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setEditingKey(item.id);
-                        setKeyDraft("");
-                      }}
-                    >
-                      {item.hasSecret ? t("Replace Key") : t("Add Key")}
-                    </Button>
-                  ) : null}
-                  <Button
-                    variant="ghost" size="small" className="text-muted-foreground hover:bg-destructive/12 hover:text-destructive"
-                    type="button"
-                    title={t("Remove model")}
-                    onClick={async (e) => {
-                      e.stopPropagation();
-                      try {
-                        const users = (await desktop.catalog.listAgents()).filter((agent) => agent.modelConnectionId === item.id).map((agent) => agent.name);
-                        const replacement = props.models.find((model) => model.id !== item.id) ?? null;
-                        if (!await askToConfirm(removalQuestion(item.name, users, "model", replacement?.name ?? null))) return;
-                        await desktop.admin.deleteModel(item.id, users.length ? (replacement?.id ?? "none") : undefined);
-                        await props.onChanged();
-                      } catch (err) {
-                        props.onError(err instanceof Error ? err.message : t("Failed to remove model"));
-                      }
-                    }}
-                  >
-                    {t("Remove")}
+      <Section title={t("Connected models")}>
+        <SettingsCard>
+          {props.models.length === 0 ? (
+            <SettingsRow>
+              <RowDescription>{t("No models connected yet. Add a cloud model below, or one from a model server on this computer.")}</RowDescription>
+            </SettingsRow>
+          ) : null}
+          {props.models.map((item) => (
+            <SettingsRow key={item.id}>
+              <RowText className="flex-[1_1_180px]">
+                <RowLabel>{item.name}</RowLabel>
+                <span className="flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
+                  {/* A model here is said once: its server is its access, and its name is often its id. */}
+                  {runsLocally(item.provider) && item.model === item.name ? null : (
+                    <span className="[overflow-wrap:anywhere]">
+                      {runsLocally(item.provider) ? null : providerLabel(providers, item)}
+                      {item.model && item.model !== item.name ? <>{runsLocally(item.provider) ? null : " · "}<code>{item.model}</code></> : null}
+                    </span>
+                  )}
+                  <ModelAccess model={item} />
+                </span>
+              </RowText>
+              <RowActions className="gap-1.5">
+                {usesKey(item) && editingKey !== item.id ? (
+                  <Button variant="outline" size="small" type="button" onClick={() => { setEditingKey(item.id); setKeyDraft(""); }}>
+                    {item.hasSecret ? t("Replace Key") : t("Add Key")}
                   </Button>
-                </div>
-              </CardRow>
+                ) : null}
+                {supportsEffort(item.provider) ? (
+                  <div title={(item.provider && EFFORT_HINTS[item.provider]) || t("How much the model reasons before answering")}>
+                    <Choice
+                      className="w-34"
+                      triggerClassName="h-7 text-xs"
+                      ariaLabel={t("Effort for {name}", { name: item.name })}
+                      value={item.effort || DEFAULT_EFFORT}
+                      options={[{ value: DEFAULT_EFFORT, label: t("Default effort") }, ...Object.entries(EFFORT_LABELS).map(([value, label]) => ({ value, label: t("{level} effort", { level: EFFORT_NAMES[value] ?? label }) }))]}
+                      onChange={(next) => void chooseEffort(item, next)}
+                    />
+                  </div>
+                ) : null}
+                <Button variant="ghost" size="small" className={classes(REMOVE, ROW_END)} type="button" title={t("Remove model")} onClick={() => void remove(item)}>
+                  {t("Remove")}
+                </Button>
+              </RowActions>
               {editingKey === item.id ? (
                 <form
-                  className="mt-2.5 flex items-center gap-2 border-t border-border pt-2.5"
-                  onClick={(e) => e.stopPropagation()}
-                  onSubmit={(e) => {
-                    e.preventDefault();
+                  className="flex w-full items-center gap-2"
+                  onSubmit={(event) => {
+                    event.preventDefault();
                     void bindKey(item.id);
                   }}
                 >
@@ -232,117 +227,120 @@ export function LlmPage(props: {
                     value={keyDraft}
                     onChange={(event) => setKeyDraft(event.target.value)}
                     onKeyDown={(event) => {
-                      if (event.key === "Escape") setEditingKey(null);
+                      if (event.key !== "Escape") return;
+                      // Closes this field, and not Settings around it.
+                      event.stopPropagation();
+                      setEditingKey(null);
                     }}
                   />
-                  <Button variant="outline" size="small" type="button" onClick={() => setEditingKey(null)}>{t("Cancel")}</Button>
-                  <Button variant="default" size="small" type="submit" disabled={!keyDraft.trim()}>{t("Save Key")}</Button>
+                  <Button variant="outline" type="submit" disabled={!keyDraft.trim()}>{t("Save Key")}</Button>
+                  <Button variant="ghost" type="button" className="-mr-3" onClick={() => setEditingKey(null)}>{t("Cancel")}</Button>
                 </form>
               ) : null}
-            </Card>
-          );
-        })
-      )}
+            </SettingsRow>
+          ))}
+        </SettingsCard>
+      </Section>
 
-      <SubTitle className="mt-5">{t("Connect a model")}</SubTitle>
-      <Card className="gap-3.5">
-        <div className="grid grid-cols-2 gap-3 max-[860px]:grid-cols-1">
-          <Choice label={t("Provider")} value={providerId} options={providers.map((item) => ({ value: item.id, label: item.label }))} onChange={chooseProvider} />
-          {runsLocally(providerId) && choices.length === 0 ? (
-            <Field label={t("Model")}>
-              <Input id="llm-model" value={modelId} placeholder={t("Model ID, as the server names it")} onChange={(event) => setModelId(event.target.value)} />
-            </Field>
-          ) : choices.length === 0 ? (
-            <Field label={t("Model")}>
-              <Input id="llm-model" value={modelId} placeholder={t("Model ID, as the provider names it")} onChange={(event) => setModelId(event.target.value)} />
-            </Field>
-          ) : typing ? (
-            <Field label={t("Model")}>
-              <div className="flex gap-2">
-                <Input id="llm-model" value={modelId} placeholder={t("Model ID, as the provider names it")} onChange={(event) => setModelId(event.target.value)} />
-                <Button variant="outline" size="small" type="button" onClick={() => { setTyping(false); setModelId(choices[0]?.id ?? ""); }}>{t("Back to the list")}</Button>
+      <Section title={t("Connect a model")}>
+        <SettingsCard className="flex flex-col gap-4 py-4">
+          {/* Who runs it and what lets the app in, then which model: a provider lists its models for the key beside it. */}
+          <div className={FORM_PAIR}>
+            <Choice label={t("Provider")} value={providerId} options={providers.map((item) => ({ value: item.id, label: item.label }))} onChange={chooseProvider} />
+            {local ? (
+              <Field label={t("Server address")}>
+                <Input id="llm-host" value={baseUrl} onChange={(event) => setBaseUrl(event.target.value)} />
+              </Field>
+            ) : null}
+            {needsKey ? (
+              <Field label={t("API Key")} hint={savedKey ? t("Using your saved {provider} key — paste to replace", { provider: provider?.label ?? "" }) : undefined}>
+                <Input
+                  id="llm-key"
+                  type="password"
+                  value={secret}
+                  placeholder={t("Paste provider API key…")}
+                  autoComplete="off"
+                  onChange={(event) => setSecret(event.target.value)}
+                />
+              </Field>
+            ) : null}
+          </div>
+          {local ? <FormHint>{t("Any model server on this computer with OpenAI-compatible endpoints: LM Studio (port 1234), Ollama (11434), vLLM and llama.cpp (8000), mlx_lm.server (8080). The models it has loaded are listed here; to be the research assistant, a model needs tool calling and a context of 32K or more.")}</FormHint> : null}
+          {providerId === "claude-code" ? <FormHint>{t("Runs through the official Claude Code program on your own Claude login (Settings → General → Claude Code). The app never sends API requests for it, takes no API key, and does not schedule it.")}</FormHint> : null}
+          {providerId === "codex" ? <FormHint>{t("Runs through the official Codex on your own ChatGPT login (Settings → General → Codex). No API key.")}</FormHint> : null}
+
+          <div className={FORM_PAIR}>
+            <div className="flex min-w-0 flex-col gap-1.5">
+              {choices.length === 0 || typing ? (
+                <Field label={t("Model")}>
+                  <Input id="llm-model" value={modelId} placeholder={local ? t("Model ID, as the server names it") : t("Model ID, as the provider names it")} onChange={(event) => setModelId(event.target.value)} />
+                </Field>
+              ) : (
+                <Choice
+                  label={t("Model")}
+                  value={modelId}
+                  options={[...choices.map((item) => ({ value: item.id, label: item.label })), ...(local ? [] : [{ value: OTHER_MODEL, label: t("Other model ID…"), separated: true }])]}
+                  onChange={(next) => {
+                    if (next !== OTHER_MODEL) return setModelId(next);
+                    setTyping(true);
+                    setModelId("");
+                  }}
+                />
+              )}
+              {typing && choices.length > 0 ? (
+                <Button variant="ghost" size="small" type="button" className="-ml-2.75 self-start text-muted-foreground" onClick={() => { setTyping(false); setModelId(choices[0]?.id ?? ""); }}>{t("Back to the list")}</Button>
+              ) : null}
+              {!local && listed ? (
+                <FormHint title={listed.note}>
+                  {listed.source === "provider"
+                    ? typedKey
+                      ? t("Listed by {provider} for the API key you entered.", { provider: provider?.label ?? "" })
+                      : t("Listed by {provider} for your saved API key.", { provider: provider?.label ?? "" })
+                    : listed.source === "program"
+                      ? t("These names follow the program's newest models, so none goes out of date. Choose Other model ID to use any model the program accepts.")
+                      : typedKey || savedKey
+                        ? t("{provider} did not list its models for this key. Type the model ID as {provider} names it.", { provider: provider?.label ?? "" })
+                        : t("Enter your API key, and {provider} lists the models it can use. You can also type a model ID.", { provider: provider?.label ?? "" })}
+                </FormHint>
+              ) : null}
+            </div>
+            {supportsEffort(providerId) ? (
+              <div className="flex min-w-0 flex-col gap-1.5">
+                <Choice
+                  label={t("Effort")}
+                  value={effort || DEFAULT_EFFORT}
+                  options={[{ value: DEFAULT_EFFORT, label: t("Model default") }, ...Object.entries(EFFORT_LABELS).map(([value, label]) => ({ value, label: EFFORT_NAMES[value] ?? label }))]}
+                  onChange={(next) => setEffort(next === DEFAULT_EFFORT ? "" : next)}
+                />
+                <FormHint>{EFFORT_HINTS[providerId] ?? t("How much the model reasons before answering. Higher is slower and costs more.")}</FormHint>
               </div>
-            </Field>
-          ) : (
-            <Choice
-              label={t("Model")}
-              value={modelId}
-              options={[...choices.map((item) => ({ value: item.id, label: item.label })), ...(runsLocally(providerId) ? [] : [{ value: OTHER_MODEL, label: t("Other model ID…") }])]}
-              onChange={(next) => {
-                if (next !== OTHER_MODEL) return setModelId(next);
-                setTyping(true);
-                setModelId("");
-              }}
-            />
-          )}
-        </div>
-        {!runsLocally(providerId) && listed ? (
-          <p className="m-0 text-[12.5px] leading-snug text-muted-foreground" title={listed.note}>
-            {listed.source === "provider"
-              ? typedKey
-                ? t("Listed by {provider} for the API key you entered.", { provider: provider?.label ?? "" })
-                : t("Listed by {provider} for your saved API key.", { provider: provider?.label ?? "" })
-              : listed.source === "program"
-                ? t("These names follow the program's newest models, so none goes out of date. Choose Other model ID to use any model the program accepts.")
-                : typedKey || savedKey
-                  ? t("{provider} did not list its models for this key. Type the model ID as {provider} names it.", { provider: provider?.label ?? "" })
-                  : t("Enter your API key below and {provider} lists the models it can use. You can also type a model ID.", { provider: provider?.label ?? "" })}
-          </p>
-        ) : null}
-
-        {supportsEffort(providerId) ? (
-          <div className="flex flex-col gap-1.5">
-            <Choice
-              label={t("Effort")}
-              value={effort || DEFAULT_EFFORT}
-              options={[{ value: DEFAULT_EFFORT, label: t("Model default") }, ...Object.entries(EFFORT_LABELS).map(([value, label]) => ({ value, label: EFFORT_NAMES[value] ?? label }))]}
-              onChange={(next) => setEffort(next === DEFAULT_EFFORT ? "" : next)}
-            />
-            <p className="m-0 text-[12.5px] leading-snug text-muted-foreground">
-              {EFFORT_HINTS[providerId] ?? t("How much the model reasons before answering. Higher is slower and costs more.")}
-              {providerId === "claude-code" ? " " + t("Runs through the official Claude Code program on your own Claude login (Settings → General → Claude Code). The app never sends API requests for it, takes no API key, and does not schedule it.") : ""}
-              {providerId === "codex" ? " " + t("Runs through the official Codex on your own ChatGPT login (Settings → General → Codex). No API key.") : ""}
-            </p>
+            ) : null}
           </div>
-        ) : null}
 
-        {runsLocally(providerId) ? (
-          <div className="flex flex-col gap-1.5">
-            <Field label={t("Server address")}>
-              <Input id="llm-host" value={baseUrl} onChange={(event) => setBaseUrl(event.target.value)} />
-            </Field>
-            <p className="m-0 text-[12.5px] leading-snug text-muted-foreground">
-              {t("Any model server on this computer with OpenAI-compatible endpoints: LM Studio (port 1234), Ollama (11434), vLLM and llama.cpp (8000), mlx_lm.server (8080). The models it has loaded are listed here; to be the research assistant, a model needs tool calling and a context of 32K or more.")}
-            </p>
-          </div>
-        ) : null}
-
-        {needsKey ? (
-          <Field label={t("API Key")}>
-            <Input
-              id="llm-key"
-              type="password"
-              value={secret}
-              placeholder={savedKey ? t("Using your saved {provider} key — paste to replace", { provider: provider?.label ?? "" }) : t("Paste provider API key…")}
-              autoComplete="off"
-              onChange={(event) => setSecret(event.target.value)}
-            />
-          </Field>
-        ) : null}
-
-        <div className="flex items-center gap-2">
-          <Button
-            variant="default"
-            type="button"
-            disabled={!modelId.trim() || (needsKey && !savedKey && !secret.trim())}
-            onClick={() => void add()}
-          >
+          <Button className="self-start" type="button" disabled={!modelId.trim() || (needsKey && !savedKey && !secret.trim())} onClick={() => void add()}>
             {t("Connect Model")}
           </Button>
-        </div>
-      </Card>
+        </SettingsCard>
+      </Section>
     </>
   );
+}
+
+/** Two fields of the form beside each other, their labels on one line. */
+const FORM_PAIR = "grid grid-cols-2 items-start gap-x-4 gap-y-3 max-[760px]:grid-cols-1";
+
+/** Whether a model is reached with an API key, and not on a plan of the person's own or from this computer. */
+function usesKey(model: Model) {
+  return !runsLocally(model.provider) && model.provider !== "claude-code" && model.provider !== "codex";
+}
+
+/** What a model runs on: a saved key, a plan, or a server here. A cloud model with no key cannot answer until it has one. */
+function ModelAccess(props: { model: Model }) {
+  const { model } = props;
+  if (runsLocally(model.provider)) return <Status state="good">{t("Local Server")}</Status>;
+  if (model.provider === "claude-code") return <Status state="good">{t("Claude plan")}</Status>;
+  if (model.provider === "codex") return <Status state="good">{t("ChatGPT plan")}</Status>;
+  return model.hasSecret ? <Status state="good">{t("Key stored")}</Status> : <Status state="wait">{t("No key")}</Status>;
 }
 
 /** The effort choice that stands for the model's own default, which is stored as no effort at all. */

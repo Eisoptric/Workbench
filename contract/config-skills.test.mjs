@@ -67,6 +67,19 @@ test("the user's own skills folder may hold a link to elsewhere, since it is the
   assert.equal((await workbench.api("GET", "/skills/linked")).instructions, "Linked instructions.");
 });
 
+test("a project with many skills has every one of them named in the prompt, with shorter descriptions", async () => {
+  const names = Array.from({ length: 40 }, (_, index) => `skill-${String(index).padStart(2, "0")}`);
+  const long = (name) => `---\nname: ${name}\ndescription: >-\n${"  Use this when the task is about something this one is for.\n".repeat(8)}---\n\nSteps.\n`;
+  const root = await workbench.folder("many", Object.fromEntries(names.map((name) => [`.agents/skills/${name}/SKILL.md`, long(name)])));
+  const setup = await workbench.chat({ root, autonomy: "bypass", mcpConnectionIds: ["general-skills"], steps: [] });
+  const seen = await workbench.api("GET", `/projects/${setup.project.id}/instructions`);
+  await workbench.api("POST", `/projects/${setup.project.id}/instructions/approve`, { fingerprint: seen.fingerprint });
+  await workbench.finished((await workbench.start(setup, "go")).id);
+  const system = setup.model.requests.find((body) => body.tools?.length).messages.find((item) => item.role === "system").content;
+  assert.deepEqual(names.filter((name) => !system.includes(`- ${name}: Use this when`)), []);
+  assert.doesNotMatch(system, /more \(call skill/);
+});
+
 test("an agent sees the skills in its prompt and loads one with the skill tool; a new skill goes in the project", async () => {
   const root = await workbench.folder("in-a-run", { ".agents/skills/ship/SKILL.md": skill("ship", "Ship a preview build", "Run the build, then upload.") });
   const setup = await workbench.chat({
@@ -94,5 +107,6 @@ test("an agent sees the skills in its prompt and loads one with the skill tool; 
   assert.match(missing.reason, /ship/, "it names the ones there are");
   assert.equal(made.status, "completed");
   assert.ok(await stat(path.join(root, ".agents/skills/made-here/SKILL.md")), "in the project, not the runtime's folder");
-  assert.ok((await workbench.api("GET", `/skills?projectId=${setup.project.id}`)).some((item) => item.name === "made-here"));
+  const known = await workbench.api("GET", `/skills?projectId=${setup.project.id}`);
+  assert.equal(known.find((item) => item.name === "made-here").description, "Made by the agent");
 });

@@ -6,7 +6,10 @@ use serde_json::{Map, Value, json};
 
 use crate::http::{Http, LlmError};
 use crate::openai::{chat_tools, tool_calls_of, tool_calls_param};
-use crate::shared::{OptionalField, choice, count, endpoint, trimmed, with_optional_fields};
+use crate::shared::{
+    OptionalField, chat_cut_short, choice, count, cut_short, endpoint, trimmed, with_choices,
+    with_optional_fields,
+};
 use crate::{ChatMessage, ChatRequest, Completion, Role, TokenUsage};
 
 const DEFAULT_BASE_URL: &str = "https://api.deepseek.com";
@@ -80,6 +83,7 @@ pub async fn complete(http: &Http, request: &ChatRequest) -> Result<Completion, 
         },
     )
     .await?;
+    let completion = with_choices(completion)?;
     let message = &completion["choices"][0]["message"];
     let non_empty = |name: &str| message[name].as_str().filter(|text| !text.is_empty());
     let thinking = non_empty("reasoning_content")
@@ -87,7 +91,7 @@ pub async fn complete(http: &Http, request: &ChatRequest) -> Result<Completion, 
         .unwrap_or_default()
         .trim();
     let usage = &completion["usage"];
-    Ok(choice(
+    let reply = choice(
         message["content"].as_str().unwrap_or_default(),
         tool_calls_of(message),
         thinking,
@@ -99,5 +103,6 @@ pub async fn complete(http: &Http, request: &ChatRequest) -> Result<Completion, 
             cache_write: None,
         },
         None,
-    ))
+    );
+    Ok(cut_short(reply, chat_cut_short(&completion["choices"][0])))
 }

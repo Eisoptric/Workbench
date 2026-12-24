@@ -5,10 +5,11 @@ import { t } from "../../domain/i18n";
 import type { PermissionLayer, PermissionRule, PermissionScope, Project } from "../../domain/model";
 import { patternHint } from "../../domain/permissions";
 import { Button } from "../ui/base/Button.js";
+import { classes } from "../ui/base/classes.js";
 import { Choice } from "../ui/base/Field.js";
 import { Input } from "../ui/base/Input.js";
 import { Explained } from "./Explained";
-import { FormHint, RowDescription, RowLabel, RowText, RuleCode, RuleEffect, RuleForm, RuleItem, RuleList, SectionTitle, SettingsCard, SettingsRow } from "./Parts";
+import { FormHint, REMOVE, ROW_END, RowDescription, RowLabel, RowText, RULE_COLUMNS, RuleCode, RuleEffect, RuleItem, RuleList, Section, SettingsCard, SettingsRow, Status } from "./Parts";
 
 const EFFECTS: { id: PermissionRule["effect"]; label: string; hint: string }[] = [
   { id: "allow", label: t("allow"), hint: t("Allow runs without asking, in every approval mode.") },
@@ -21,6 +22,9 @@ const EFFECT_WORDS: Record<PermissionRule["effect"], string> = { allow: t("allow
 
 /** The common tools, for the rule form; any other tool id can be typed. */
 const TOOLS = ["code", "files", "web", "*"];
+
+/** A rule's columns: what it does, the tool, the pattern, and taking it away. The form that adds one stands on the same. */
+const COLUMNS = "grid-cols-[88px_104px_minmax(0,1fr)_auto]";
 
 /**
  * One layer's rules, with a form to add one. Rules from the project's own files (`.workbench/settings.json`,
@@ -76,16 +80,16 @@ export function RulesEditor(props: { layer: PermissionLayer; target: { projectId
   }
 
   return (
-    <div className="flex w-full flex-col gap-2">
+    <>
       {props.layer.rules.length ? (
         <RuleList>
           {props.layer.rules.map((rule, index) => (
-            <RuleItem key={`${rule.tool}:${rule.pattern}:${index}`}>
-              <RuleEffect kind={rule.effect}>{EFFECT_WORDS[rule.effect] ?? rule.effect}</RuleEffect>
-              <RuleCode>{rule.tool}</RuleCode>
-              <RuleCode pattern>{rule.pattern}</RuleCode>
+            <RuleItem className={COLUMNS} key={`${rule.tool}:${rule.pattern}:${index}`}>
+              <RuleEffect effect={rule.effect}>{EFFECT_WORDS[rule.effect] ?? rule.effect}</RuleEffect>
+              <RuleCode className="text-muted-foreground">{rule.tool}</RuleCode>
+              <RuleCode>{rule.pattern}</RuleCode>
               {props.layer.editable ? (
-                <Button type="button" variant="ghost" size="small" className="text-muted-foreground hover:bg-destructive/12 hover:text-destructive" disabled={busy} onClick={() => void remove(rule)} aria-label={t("Remove {tool} {pattern}", { tool: rule.tool, pattern: rule.pattern })}>
+                <Button type="button" variant="ghost" size="small" className={classes(REMOVE, ROW_END)} disabled={busy} onClick={() => void remove(rule)} aria-label={t("Remove {tool} {pattern}", { tool: rule.tool, pattern: rule.pattern })}>
                   {t("Remove")}
                 </Button>
               ) : null}
@@ -96,48 +100,52 @@ export function RulesEditor(props: { layer: PermissionLayer; target: { projectId
         <RowDescription>{props.layer.editable ? t("No rules yet.") : t("No rules.")}</RowDescription>
       )}
       {props.layer.editable ? (
-        <RuleForm onSubmit={(event) => void add(event)}>
-          <Choice ariaLabel={t("Effect")} value={effect} options={EFFECTS.map((item) => ({ value: item.id, label: item.label }))} onChange={(next) => setEffect(next as PermissionRule["effect"])} />
-          <Choice ariaLabel={t("Tool")} value={tool} options={[...TOOLS.map((item) => ({ value: item, label: item === "*" ? t("any tool") : item })), { value: "other", label: t("other…") }]} onChange={setTool} />
-          {tool === "other" ? <Input className="w-auto flex-none" aria-label={t("Tool id")} placeholder={t("tool id, e.g. github_*")} value={custom} onChange={(event) => setCustom(event.target.value)} /> : null}
-          <Input className="w-55 flex-none font-mono" aria-label={t("Pattern")} placeholder={toolId === "files" ? "write src/**" : toolId === "code" ? "npm test *" : "*"} value={pattern} onChange={(event) => setPattern(event.target.value)} />
-          <Button type="submit" disabled={busy || !toolId || !pattern.trim()}>{t("Add rule")}</Button>
+        <form className="flex flex-col gap-1.5" onSubmit={(event) => void add(event)}>
+          <div className={classes(RULE_COLUMNS, COLUMNS)}>
+            <Choice ariaLabel={t("Effect")} value={effect} options={EFFECTS.map((item) => ({ value: item.id, label: item.label }))} onChange={(next) => setEffect(next as PermissionRule["effect"])} />
+            <Choice ariaLabel={t("Tool")} value={tool} options={[...TOOLS.map((item) => ({ value: item, label: item === "*" ? t("any tool") : item })), { value: "other", label: t("other…") }]} onChange={setTool} />
+            <div className="flex min-w-0 gap-2">
+              {tool === "other" ? <Input aria-label={t("Tool id")} placeholder={t("tool id, e.g. github_*")} value={custom} onChange={(event) => setCustom(event.target.value)} /> : null}
+              <Input className="font-mono text-xs" aria-label={t("Pattern")} placeholder={toolId === "files" ? "write src/**" : toolId === "code" ? "npm test *" : "*"} value={pattern} onChange={(event) => setPattern(event.target.value)} />
+            </div>
+            <Button type="submit" disabled={busy || !toolId || !pattern.trim()}>{t("Add rule")}</Button>
+          </div>
           <FormHint>{patternHint(toolId)} {EFFECTS.find((item) => item.id === effect)?.hint}</FormHint>
-        </RuleForm>
+        </form>
       ) : (
         <>
           {props.layer.held?.length ? (
-            <div className="my-1.5 flex flex-col items-start gap-2 rounded-lg border border-wait/30 bg-wait/10 px-3 py-2.5">
-              <p className="m-0 text-xs text-muted-foreground">
-                <strong>{t("Waiting for you.")}</strong> {t("These allow rules came with the folder, so they apply only after you allow them; until then these commands ask like any other. Allow them only if you trust whoever wrote this file:")} <code>{props.layer.path}</code>
-              </p>
+            <div className="flex flex-col gap-2.5">
+              <RowDescription>
+                <strong className="text-wait">{t("Waiting for you.")}</strong> {t("These allow rules came with the folder, so they apply only after you allow them; until then these commands ask like any other. Allow them only if you trust whoever wrote this file:")} <code>{props.layer.path}</code>
+              </RowDescription>
               <RuleList>
                 {props.layer.held.map((rule, index) => (
-                  <RuleItem key={`held:${rule.tool}:${rule.pattern}:${index}`}>
-                    <RuleEffect kind="allow">{EFFECT_WORDS.allow}</RuleEffect>
-                    <RuleCode>{rule.tool}</RuleCode>
-                    <RuleCode pattern>{rule.pattern}</RuleCode>
+                  <RuleItem className={COLUMNS} key={`held:${rule.tool}:${rule.pattern}:${index}`}>
+                    <Status state="wait">{EFFECT_WORDS.allow}</Status>
+                    <RuleCode className="text-muted-foreground">{rule.tool}</RuleCode>
+                    <RuleCode>{rule.pattern}</RuleCode>
                   </RuleItem>
                 ))}
               </RuleList>
-              <Button type="button" size="small" disabled={busy || !props.target.projectId} onClick={() => void decideFile(true)}>{t("Allow these rules")}</Button>
+              <Button type="button" variant="outline" size="small" className="self-start" disabled={busy || !props.target.projectId} onClick={() => void decideFile(true)}>{t("Allow these rules")}</Button>
             </div>
           ) : null}
           {props.layer.approved ? (
-            <p className="m-0 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-              {t("You allowed this file's allow rules; a change to them asks again.")}{" "}
+            <div className="flex flex-wrap items-center justify-between gap-x-5 gap-y-2">
+              <RowDescription>{t("You allowed this file's allow rules; a change to them asks again.")}</RowDescription>
               <Button type="button" variant="outline" size="small" disabled={busy} onClick={() => void decideFile(false)}>{t("Revoke")}</Button>
-            </p>
+            </div>
           ) : null}
           {props.layer.refused?.length ? (
-            <p className="m-0 text-xs text-muted-foreground">
+            <RowDescription>
               {t("Never applied, since they would allow every call:")} {props.layer.refused.map((rule) => <code key={`${rule.tool}:${rule.pattern}`}>{rule.tool} {rule.pattern}</code>)}
-            </p>
+            </RowDescription>
           ) : null}
-          <p className="m-0 text-xs text-muted-foreground">{t("Read from this file in the project folder; edit it to change them:")} <code>{props.layer.path}</code></p>
+          <RowDescription>{t("Read from this file in the project folder; edit it to change them:")} <code>{props.layer.path}</code></RowDescription>
         </>
       )}
-    </div>
+    </>
   );
 }
 
@@ -164,15 +172,14 @@ export function PermissionsPage(props: { projects: Project[]; agents: { id: stri
 
   const shown = layers.filter((layer) => (target === "user" ? layer.scope === "user" : layer.scope !== "user"));
   return (
-    <div className="flex max-w-[760px] flex-col gap-5">
+    <>
       <Explained summary={t("Rules decide which tool calls run, wait for you, or are refused, before any approval setting applies.")}>
         <li>{t("A rule names a tool and a pattern. Deny refuses the call, ask shows an approval card, and allow runs it without asking. Deny beats ask, and ask beats allow.")}</li>
         <li>{t("When no rule applies, the approval setting decides. In the default setting, sensitive commands always ask:")} <code>rm -rf</code>, <code>sudo</code>, <code>git push --force</code>, {t("deleting files, and paths outside the project.")}</li>
         <li>{t("Rules in these project files apply too:")} <code>.workbench/settings.json</code>, <code>.claude/settings.json</code> (<code>permissions</code>). {t("They come with the folder (a cloned repository, say), so their deny and ask rules apply at once, but their allow rules only after you allow them in the project's rules here.")}</li>
         <li>{t("A rule that allows every command is never applied.")}</li>
       </Explained>
-      <div>
-        <SectionTitle>{t("Rules for")}</SectionTitle>
+      <Section title={t("Rules for")}>
         <SettingsCard>
           <SettingsRow>
             <RowText>
@@ -180,6 +187,7 @@ export function PermissionsPage(props: { projects: Project[]; agents: { id: stri
               <RowDescription>{t("Everywhere applies to every agent in every project; a project's or an agent's rules add to it.")}</RowDescription>
             </RowText>
             <Choice
+              className="w-48"
               ariaLabel={t("Rules for")}
               value={target}
               options={[
@@ -190,15 +198,15 @@ export function PermissionsPage(props: { projects: Project[]; agents: { id: stri
               onChange={setTarget}
             />
           </SettingsRow>
-          {loading ? <RowDescription>{t("Loading…")}</RowDescription> : shown.map((layer) => (
+          {loading ? <SettingsRow><RowDescription>{t("Loading…")}</RowDescription></SettingsRow> : shown.map((layer) => (
             <SettingsRow stacked key={layer.scope}>
-              <RowLabel>{layer.scope === "user" ? t("Everywhere") : layer.label}</RowLabel>
+              <RowLabel className={layer.path ? "font-mono text-xs" : undefined}>{layer.scope === "user" ? t("Everywhere") : layer.label}</RowLabel>
               <RulesEditor layer={layer} target={selection} onChanged={setLayers} onError={props.onError} />
             </SettingsRow>
           ))}
         </SettingsCard>
-      </div>
-    </div>
+      </Section>
+    </>
   );
 }
 
@@ -219,18 +227,17 @@ export function ProjectPermissions(props: { project: Project; onError: (message:
   });
   const setLayers = (next: PermissionLayer[]) => queryClient.setQueryData(queryKey, next);
   return (
-    <div>
-      <SectionTitle>{t("Permissions")}</SectionTitle>
+    <Section title={t("Permissions")}>
       <SettingsCard>
         {layers.filter((layer) => layer.scope !== "user").map((layer) => (
           <SettingsRow stacked key={layer.scope}>
-            <RowLabel>{layer.scope === "project" ? t("This project") : layer.label}</RowLabel>
+            <RowLabel className={layer.path ? "font-mono text-xs" : undefined}>{layer.scope === "project" ? t("This project") : layer.label}</RowLabel>
             <RulesEditor layer={layer} target={{ projectId: props.project.id }} onChanged={setLayers} onError={props.onError} />
           </SettingsRow>
         ))}
-        {layers.length ? null : <RowDescription>{t("Loading…")}</RowDescription>}
+        {layers.length ? null : <SettingsRow><RowDescription>{t("Loading…")}</RowDescription></SettingsRow>}
       </SettingsCard>
-    </div>
+    </Section>
   );
 }
 

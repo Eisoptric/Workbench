@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { desktop } from "../../application/desktop.js";
+import { whenTime } from "../../application/when.js";
 import { t } from "../../domain/i18n.js";
 import { canResume, type ExperimentRun } from "../../domain/research.js";
 import { Button } from "../ui/base/Button.js";
@@ -18,8 +19,8 @@ function durationText(seconds: number): string {
  * What can be done to a local run from its row: pause a running one and continue it, stop it, and resume one that
  * ended before its work was done with a new run of the same version. Remote runs keep their own stop request.
  */
-export function RunControls(props: { projectId: string; run: ExperimentRun; changed: () => void; notify: (text: string) => void; compact?: boolean }) {
-  const { projectId, run } = props;
+export function RunControls(props: { projectId: string; run: ExperimentRun; changed: () => void; notify: (text: string) => void; compact?: boolean; size?: "default" | "small" }) {
+  const { projectId, run, size = "small" } = props;
   const [busy, setBusy] = useState(false);
   async function act(action: () => Promise<unknown>) {
     setBusy(true);
@@ -41,25 +42,23 @@ export function RunControls(props: { projectId: string; run: ExperimentRun; chan
   ) : null;
   const paused = run.pausedSeconds ? <span className="text-muted-foreground"> · {t("paused {time} in all", { time: durationText(run.pausedSeconds) })}</span> : null;
   if (run.remote || run.imported) return props.compact ? null : <>{resumed}</>;
-  if (props.compact) {
-    // In a bar: the buttons alone, for a run that is going; what it carried and how long it paused are on its row.
-    return (
-      <div className="flex flex-none gap-1">
-        {run.status === "running" ? <Button variant="outline" size="small" disabled={busy} onClick={() => void act(() => service.pauseRun(projectId, run.id))}>{t("Pause")}</Button> : null}
-        {run.status === "paused" ? <Button variant="outline" size="small" disabled={busy} onClick={() => void act(() => service.continueRun(projectId, run.id))}>{t("Continue")}</Button> : null}
-        {run.status === "running" || run.status === "paused" ? <Button variant="outline" size="small" disabled={busy} onClick={() => void act(() => service.stopRun(projectId, run.id))}>{t("Stop")}</Button> : null}
-      </div>
-    );
-  }
+  const going = (
+    <>
+      {run.status === "running" ? <Button variant="outline" size={size} disabled={busy} onClick={() => void act(() => service.pauseRun(projectId, run.id))}>{t("Pause")}</Button> : null}
+      {run.status === "paused" ? <Button variant="outline" size={size} disabled={busy} onClick={() => void act(() => service.continueRun(projectId, run.id))}>{t("Continue")}</Button> : null}
+      {run.status === "running" || run.status === "paused" ? <Button variant="outline" size={size} disabled={busy} onClick={() => void act(() => service.stopRun(projectId, run.id))}>{t("Stop")}</Button> : null}
+    </>
+  );
+  // In a bar: the buttons alone, for a run that is going; what it carried and how long it paused are on its row.
+  if (props.compact) return <div className="flex flex-none gap-1.5">{going}</div>;
+  if (!resumed && run.status !== "running" && run.status !== "paused" && !canResume(run)) return null;
   return (
     <div className="my-1 flex flex-col gap-1">
       {resumed}
-      {run.status === "paused" ? <div className="text-muted-foreground">{run.pausedAt ? t("Paused since {time}. It keeps its memory, and the GPU's, until it is continued or stopped.", { time: new Date(run.pausedAt).toLocaleTimeString() }) : t("Paused. It keeps its memory, and the GPU's, until it is continued or stopped.")}{paused}</div> : null}
-      <div className="flex flex-wrap gap-1">
-        {run.status === "running" ? <Button variant="outline" size="small" disabled={busy} onClick={() => void act(() => service.pauseRun(projectId, run.id))}>{t("Pause")}</Button> : null}
-        {run.status === "paused" ? <Button variant="outline" size="small" disabled={busy} onClick={() => void act(() => service.continueRun(projectId, run.id))}>{t("Continue")}</Button> : null}
-        {run.status === "running" || run.status === "paused" ? <Button variant="outline" size="small" disabled={busy} onClick={() => void act(() => service.stopRun(projectId, run.id))}>{t("Stop")}</Button> : null}
-        {canResume(run) ? <Button variant="outline" size="small" disabled={busy} title={t("Starts the same version again, keeping the samples this run finished, or from the last checkpoint it listed.")} onClick={() => void act(() => service.resumeRun(projectId, run.id, crypto.randomUUID()))}>{t("Resume")}</Button> : null}
+      {run.status === "paused" ? <div className="text-muted-foreground">{run.pausedAt ? t("Paused since {time}. It keeps its memory, and the GPU's, until it is continued or stopped.", { time: whenTime(run.pausedAt) }) : t("Paused. It keeps its memory, and the GPU's, until it is continued or stopped.")}{paused}</div> : null}
+      <div className="flex flex-wrap gap-1.5">
+        {going}
+        {canResume(run) ? <Button variant="outline" size={size} disabled={busy} title={t("Starts the same version again, keeping the samples this run finished, or from the last checkpoint it listed.")} onClick={() => void act(() => service.resumeRun(projectId, run.id, crypto.randomUUID()))}>{t("Resume")}</Button> : null}
       </div>
     </div>
   );

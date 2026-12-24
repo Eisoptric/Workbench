@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { desktop } from "../application/desktop";
 import { t } from "../domain/i18n";
 import { Button } from "./ui/base/Button.js";
@@ -72,21 +72,24 @@ export function RecordingPlayer(props: { runId: string; name: string; frames: nu
     }
   }
 
-  const frame = urls[Math.min(at, urls.length - 1)];
+  const last = Math.max(0, urls.length - 1);
+  const shown = Math.min(at, last);
+  const frame = urls[shown];
   return (
-    <div className="mt-1.5 mb-2 ml-7 max-w-[640px] overflow-hidden rounded-lg border border-border bg-card">
+    <div className="my-1 max-w-[640px] min-w-0 overflow-hidden rounded-lg bg-card">
       <div className="flex min-h-30 items-center justify-center bg-black">
-        {frame ? <img className="block h-auto w-full" src={frame} alt={t("Recording {name}, frame {frame}", { name: props.name, frame: at + 1 })} /> : <span className="text-xs text-muted-foreground">{loading ? t("Loading frames…") : t("No frames")}</span>}
+        {frame ? <img className="block h-auto w-full" src={frame} alt={t("Recording {name}, frame {frame}", { name: props.name, frame: at + 1 })} /> : <span className="text-xs text-white/75">{loading ? t("Loading frames…") : t("No frames")}</span>}
       </div>
-      <div className="flex items-center gap-2 px-2 py-1.5 text-[11.5px]">
-        <Button variant="ghost" size="small" disabled={!urls.length} onClick={() => { if (at + 1 >= urls.length) setAt(0); setPlaying((value) => !value); }}>
+      <div className="flex flex-wrap items-center gap-x-2 p-1.5 text-xs text-muted-foreground">
+        <Button variant="ghost" size="small" className="text-foreground" disabled={!urls.length} onClick={() => { if (at + 1 >= urls.length) setAt(0); setPlaying((value) => !value); }}>
           {playing ? t("Pause") : t("Play")}
         </Button>
-        <input className="min-w-20 flex-1" type="range" min={0} max={Math.max(0, urls.length - 1)} value={Math.min(at, urls.length - 1)} onChange={(event) => { setPlaying(false); setAt(Number(event.target.value)); }} aria-label={t("Frame")} />
-        <span className="text-xs text-muted-foreground">{urls.length ? `${at + 1} / ${props.frames}` : ""}{props.seconds ? ` · ${t("{seconds}s", { seconds: props.seconds })}` : ""}</span>
-        {exported ? <span className="text-xs text-muted-foreground" title={exported}>{t("MP4 saved")}</span> : <Button variant="ghost" size="small" onClick={() => void exportMp4()}>{t("Export MP4")}</Button>}
+        {/* On a line of its own, over the buttons: beside them it left no room for a long recording's time. */}
+        <input className="order-first mx-2.75 mt-0.5 flex-[1_0_calc(100%-22px)]" type="range" disabled={!urls.length} min={0} max={last} value={shown} style={{ "--at": `${last ? (shown / last) * 100 : 0}%` } as CSSProperties} onChange={(event) => { setPlaying(false); setAt(Number(event.target.value)); }} aria-label={t("Frame")} />
+        <span className="ml-auto px-2.5 tabular-nums empty:hidden">{[urls.length ? `${at + 1} / ${props.frames}` : "", props.seconds ? t("{seconds}s", { seconds: props.seconds }) : ""].filter(Boolean).join(" · ")}</span>
+        {exported ? <span className="px-2.5" title={exported}>{t("MP4 saved")}</span> : <Button variant="ghost" size="small" onClick={() => void exportMp4()}>{t("Export MP4")}</Button>}
       </div>
-      {error ? <Notice tone="bad" className="m-2">{error}</Notice> : null}
+      {error ? <Notice tone="bad" className="rounded-none">{error}</Notice> : null}
     </div>
   );
 }

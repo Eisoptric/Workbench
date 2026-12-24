@@ -6,17 +6,17 @@ import { t } from "../../domain/i18n";
 import { Button } from "../ui/base/Button.js";
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "../ui/base/Menu.js";
 import { Notice } from "../ui/base/Notice.js";
+import { Switch } from "../ui/base/Switch.js";
 import { Tabs, TabsList, TabsTrigger } from "../ui/base/Tabs.js";
-import { formatDuration, homeRelative } from "./TelemetryFormat";
+import { ChevronMark, RefreshMark } from "../ui/Icons.js";
+import { homeRelative } from "./TelemetryFormat";
 import { TraceDetail, TraceList } from "./TelemetryTraces";
-import { Dot, HINT, Logs, Metrics, Network } from "./TelemetryViews";
-
-export { formatDuration };
+import { HINT, Logs, Metrics, Network } from "./TelemetryViews";
 
 type Tab = "traces" | "metrics" | "logs" | "network";
 
 const EXPORTS: { format: TelemetryExportFormat; label: string; detail: string }[] = [
-  { format: "workbench", label: "The app JSON", detail: t("telemetry.json as saved, for this page") },
+  { format: "workbench", label: "JSON", detail: t("telemetry.json as saved, for this page") },
   { format: "otlp", label: "OTLP JSON", detail: t("JSON Lines for the OpenTelemetry Collector (otlpjsonfile)") },
   { format: "siem", label: "SIEM · ECS NDJSON", detail: t("One event per line for Elastic, Splunk, Sentinel") },
 ];
@@ -89,29 +89,23 @@ export function Telemetry() {
   }
 
   return (
-    <div className="flex flex-col gap-3">
-      <div className="flex flex-wrap items-center justify-between gap-2.5">
+    <div className="flex flex-col gap-5">
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2.5">
         <Tabs value={tab} onValueChange={(id) => setTab(id as Tab)}>
           <TabsList>
             {(["traces", "metrics", "logs", "network"] as Tab[]).map((id) => (
-              <TabsTrigger key={id} value={id} className="px-3.5">
+              <TabsTrigger key={id} value={id}>
                 {id === "traces" ? t("Traces") : id === "metrics" ? t("Metrics") : id === "logs" ? t("Logs") : t("Network")}
               </TabsTrigger>
             ))}
           </TabsList>
         </Tabs>
         <div className="flex items-center gap-1.5">
-          <Button
-            type="button"
-            variant={live ? "soft" : "outline"}
-            size="small"
-            onClick={() => setLive((value) => !value)}
-            title={t("Refresh every 3 seconds")}
-          >
-            <Dot tone={live ? "good" : "idle"} pulse={live} />
+          <label className="mr-1.5 inline-flex cursor-pointer items-center gap-2 text-xs text-muted-foreground" title={t("Refresh every 3 seconds")}>
             {t("Live")}
-          </Button>
-          <Button type="button" variant="outline" size="small" onClick={refresh}>{t("Refresh")}</Button>
+            <Switch checked={live} onCheckedChange={setLive} aria-label={t("Live")} />
+          </label>
+          <Button type="button" variant="ghost" size="icon-small" className="text-muted-foreground" onClick={refresh} title={t("Refresh")} aria-label={t("Refresh")}><RefreshMark /></Button>
           <DownloadMenu
             disabled={!status || status.mode === "disabled"}
             busy={downloading}
@@ -164,22 +158,17 @@ function DownloadMenu(props: {
         render={<Button type="button" variant="outline" size="small" />}
       >
         {props.busy ? t("Saving…") : t("Download")}
-        <svg width="10" height="10" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-          <path d="M4 6l4 4 4-4" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-        </svg>
+        <ChevronMark className="size-3.5 rotate-90 text-muted-foreground" />
       </MenuTrigger>
       <MenuContent className="w-72">
         {EXPORTS.map((item) => (
-          <MenuItem key={item.format} className="flex-col items-start gap-px px-2.5 py-1.75" onClick={() => props.onPick(item.format)}>
-            <strong className="text-[12.5px] font-medium">{item.label}</strong>
-            <span className="text-[11.5px] text-muted-foreground">{item.detail}</span>
+          <MenuItem key={item.format} className="flex-col items-start gap-0.5" onClick={() => props.onPick(item.format)}>
+            <span className="font-medium">{item.label}</span>
+            <span className="text-xs text-muted-foreground">{item.detail}</span>
           </MenuItem>
         ))}
-        {props.savedTo ? <div className="mt-1 border-t border-border px-2.5 pt-1.5 pb-1 text-[11px] text-muted-foreground">{t("Saved to {path}", { path: props.savedTo })}</div> : null}
+        {props.savedTo ? <div className="mt-1 border-t border-border px-2.5 pt-2 pb-1 text-xs text-muted-foreground [overflow-wrap:anywhere]">{t("Saved to {path}", { path: props.savedTo })}</div> : null}
       </MenuContent>
     </Menu>
   );
 }
-
-/* ─── Traces ─── */
-

@@ -342,12 +342,7 @@ impl Kernel {
                         ),
                     ));
                 }
-                if self
-                    .research_locked_paths(project)
-                    .await?
-                    .iter()
-                    .any(|locked| locked == &relative)
-                {
+                if self.research_is_locked(project, &relative).await? {
                     return Err(CoreError::new(
                         403,
                         format!(
@@ -367,6 +362,7 @@ impl Kernel {
             project,
             &python,
             &["-".to_owned(), ask.to_string()],
+            &source,
             &working_folder,
         )?;
         let output = command
@@ -677,6 +673,7 @@ impl Kernel {
             project,
             python,
             &["-".to_owned(), ask.to_string()],
+            &source,
             &working_folder,
         )?;
         let child = command

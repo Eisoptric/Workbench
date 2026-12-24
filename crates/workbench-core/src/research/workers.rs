@@ -167,7 +167,7 @@ impl Kernel {
             answer["state"] = json!("missing");
             if source_for(kind).is_none() {
                 answer["reason"] = json!(
-                    "This build of the app has no checked worker for that system. Install workbench-server of the same version on the host yourself, or use a released the app."
+                    "This build of the app has no checked worker for that system. Install workbench-server of the same version on the host yourself, or use a released version of the app."
                 );
             }
             return Ok(answer);

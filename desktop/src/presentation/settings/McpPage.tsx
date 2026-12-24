@@ -4,13 +4,14 @@ import { removalQuestion, splitCommandLine, type Agent, type Mcp, type Rag } fro
 import { ConfigureMcpModal } from "./ConfigureMcpModal";
 import { askToConfirm } from "../../infrastructure/confirm";
 import { Button } from "../ui/base/Button.js";
-import { Card } from "../ui/base/Card.js";
+import { classes } from "../ui/base/classes.js";
+import { Field } from "../ui/base/Field.js";
 import { Input } from "../ui/base/Input.js";
-import { Notice } from "../ui/base/Notice.js";
+import { Switch } from "../ui/base/Switch.js";
 import { Tabs, TabsList, TabsTrigger } from "../ui/base/Tabs.js";
 import { Textarea } from "../ui/base/Textarea.js";
-import { CardRow, RowActions, SubTitle } from "./Parts";
-import { Chevron } from "./SettingsIcons";
+import { ChevronMark } from "../ui/Icons.js";
+import { CommandText, FormHint, REMOVE, ROW_END, RowActions, RowDescription, RowLabel, RowText, Section, SettingsCard, SettingsRow } from "./Parts";
 import { t } from "../../domain/i18n";
 
 /** What each of the app's own tool servers is for. */
@@ -135,153 +136,184 @@ export function McpPage(props: {
   const builtinServers = props.mcp.filter(isBuiltin);
   const installedServers = props.mcp.filter((item) => !isBuiltin(item));
 
-  function renderMcpCard(item: Mcp) {
+  /** What a server is and where it runs, in the line under its name. */
+  function about(item: Mcp) {
+    const tools = item.tools.length === 1 ? t("1 tool") : t("{count} tools", { count: item.tools.length });
+    if (!item.command) return isBuiltin(item) ? `${tools} · ${BUILT_IN_SUMMARIES[item.id] ?? t("Built in")}` : <>{tools} · <code>{item.url}</code></>;
+    // One that waits to be allowed shows its command in full under it.
+    return item.approval === "approved" ? <>{tools} · {t("Local Program")} · <code>{item.commandLine ?? item.command.program}</code></> : t("Local Program");
+  }
+
+  /** A server as a row: its name opens the list of its tools, and what can be done with it stands on the right edge. */
+  function renderServer(item: Mcp) {
     const on = props.agent?.mcpConnectionIds.includes(item.id) ?? false;
     const builtin = isBuiltin(item);
-    const removable = !builtin;
     const expanded = open[item.id] ?? false;
+    const waiting = item.command !== undefined && item.approval !== "approved";
     return (
-      <Card key={item.id}>
-        <CardRow>
-          <button
-            className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 border-0 bg-transparent p-0 text-left text-foreground"
-            type="button"
-            aria-expanded={expanded}
-            onClick={() => setOpen((current) => ({ ...current, [item.id]: !current[item.id] }))}
-          >
-            <Chevron open={expanded} />
-            <span className="min-w-0">
-              <strong className="block truncate">{item.name}</strong>
-              <span className="block truncate text-[12.5px] text-muted-foreground">
-                {item.command
-                  ? item.approval === "approved"
-                    ? t("{count} tools · Local program · {command}", { count: item.tools.length, command: item.commandLine ?? item.command.program })
-                    : t("Local program · {command}", { command: item.commandLine ?? item.command.program })
-                  : t("{count} tools · {source}", { count: item.tools.length, source: builtin ? (BUILT_IN_SUMMARIES[item.id] ?? t("Built in")) : item.url })}
-              </span>
-            </span>
-          </button>
-          <RowActions>
-            {!builtin && !item.command && item.tools.length === 0 ? (
-              <Button variant="default" size="small" type="button" onClick={() => void connect(item)} title={t("List this server's tools, after signing in to it if it asked")}>
-                {t("Connect")}
-              </Button>
-            ) : null}
-            <Button
-              variant="outline" size="small"
-              type="button"
-              onClick={() => setConfiguringServer(item)}
-              title={t("Configure {name}", { name: item.name })}
-            >
-              {t("Configure")}
+      <SettingsRow key={item.id}>
+        <button
+          data-slot="row-text"
+          className="-ml-1 flex min-w-0 flex-[1_1_220px] cursor-pointer items-start gap-1.5 text-left"
+          type="button"
+          aria-expanded={expanded}
+          onClick={() => setOpen((current) => ({ ...current, [item.id]: !current[item.id] }))}
+        >
+          <ChevronMark className={classes("mt-0.5 size-4 flex-none text-(--subtle) transition-transform", expanded && "rotate-90")} />
+          <span className="flex min-w-0 flex-col gap-0.5">
+            <RowLabel>{item.name}</RowLabel>
+            <RowDescription className={expanded ? undefined : "truncate text-nowrap"}>{about(item)}</RowDescription>
+          </span>
+        </button>
+        <RowActions className="gap-1.5">
+          {!builtin && !item.command && item.tools.length === 0 ? (
+            <Button variant="outline" size="small" type="button" onClick={() => void connect(item)} title={t("List this server's tools, after signing in to it if it asked")}>
+              {t("Connect")}
             </Button>
-            {removable ? (
-              confirming === item.id ? (
-                <>
-                  <Button variant="outline" size="small" type="button" onClick={() => setConfirming(null)}>{t("Cancel")}</Button>
-                  <Button variant="danger" size="small" type="button" onClick={() => void removeServer(item.id)}>{t("Remove")}</Button>
-                </>
-              ) : (
-                <Button variant="outline" size="small" type="button" onClick={() => setConfirming(item.id)}>{t("Remove")}</Button>
-              )
-            ) : null}
-            {!builtin ? (
-              <Button
-                variant={on ? "default" : "outline"} size="small"
-                type="button"
-                disabled={!props.agent}
-                onClick={() =>
-                  void props.onToggle({
-                    mcpConnectionIds: on
-                      ? props.agent!.mcpConnectionIds.filter((id) => id !== item.id)
-                      : [...(props.agent?.mcpConnectionIds ?? []), item.id],
-                  })
-                }
-              >
-                {on ? t("Enabled") : t("Disabled")}
+          ) : null}
+          {confirming === item.id ? (
+            <>
+              <Button variant="danger" size="small" type="button" onClick={() => void removeServer(item.id)}>{t("Remove")}</Button>
+              <Button variant="ghost" size="small" type="button" onClick={() => setConfirming(null)}>{t("Cancel")}</Button>
+            </>
+          ) : (
+            <>
+              <Button variant="ghost" size="small" type="button" className={classes("text-muted-foreground enabled:hover:text-foreground", builtin && ROW_END)} onClick={() => setConfiguringServer(item)} title={t("Configure {name}", { name: item.name })}>
+                {t("Configure")}
               </Button>
-            ) : null}
-          </RowActions>
-        </CardRow>
-        {item.command && item.approval !== "approved" ? (
-          <Notice tone="wait" className="mt-2.5 grid gap-2 whitespace-normal">
-            <p className="m-0 text-[12.5px] leading-snug">
-              <strong>{t("This server runs a program on your computer")}</strong>
+              {builtin ? null : <Button variant="ghost" size="small" type="button" className={REMOVE} onClick={() => setConfirming(item.id)}>{t("Remove")}</Button>}
+            </>
+          )}
+          {builtin ? null : (
+            <Switch
+              className="ml-1.5"
+              checked={on}
+              aria-label={item.name}
+              disabled={!props.agent}
+              onCheckedChange={(next) =>
+                void props.onToggle({
+                  mcpConnectionIds: next
+                    ? [...(props.agent?.mcpConnectionIds ?? []), item.id]
+                    : props.agent!.mcpConnectionIds.filter((id) => id !== item.id),
+                })
+              }
+            />
+          )}
+        </RowActions>
+        {waiting ? (
+          <div className="flex w-full flex-col gap-2.5 pl-4.5">
+            <p className="max-w-[38rem] text-xs text-pretty text-muted-foreground">
+              <strong className="text-wait">{t("This server runs a program on your computer")}</strong>
               {t(", with your user account's permissions. Allow it only if you trust it. It starts with only a minimal environment, not the app's keys.")}
             </p>
-            <code className="block rounded-md bg-card px-2 py-1.5 text-xs whitespace-pre-wrap [overflow-wrap:anywhere]">{item.commandLine}</code>
-            {item.command.env?.length ? <p className="m-0 text-[12.5px] text-muted-foreground">{t("Environment variables: {names} (values hidden)", { names: item.command.env.join(", ") })}</p> : null}
-            <RowActions className="gap-1.5">
-              <Button variant="default" size="small" type="button" onClick={() => void allow(item)}>{t("Allow and Start")}</Button>
-              <Button variant="outline" size="small" type="button" onClick={() => void removeServer(item.id)}>{t("Remove")}</Button>
-            </RowActions>
-          </Notice>
-        ) : null}
-        {expanded ? (
-          <div className="flex flex-wrap gap-1.5 pt-1">
-            {item.tools.map((tool) => (
-              <code className="rounded-md border border-border bg-muted px-2 py-0.5 text-[11.5px]" key={tool.toolId}>{tool.toolId}</code>
-            ))}
+            <CommandText>{item.commandLine}</CommandText>
+            {item.command?.env?.length ? <RowDescription>{t("Environment variables: {names} (values hidden)", { names: item.command.env.join(", ") })}</RowDescription> : null}
+            <Button className="self-start" variant="outline" size="small" type="button" onClick={() => void allow(item)}>{t("Allow and Start")}</Button>
           </div>
         ) : null}
-      </Card>
+        {expanded && item.tools.length ? (
+          <div className="flex w-full flex-wrap gap-x-4 gap-y-1 pl-4.5 text-muted-foreground">
+            {item.tools.map((tool) => <code className="text-xs" key={tool.toolId}>{tool.toolId}</code>)}
+          </div>
+        ) : null}
+      </SettingsRow>
     );
   }
 
   return (
     <>
-      <SubTitle>{t("Connect an MCP server")}</SubTitle>
-      <Card>
-        <Tabs value={kind} onValueChange={(next) => setKind(next as "url" | "command")} className="mt-2 mb-1">
-          <TabsList aria-label={t("Kind of MCP server")}>
-            <TabsTrigger value="url">URL</TabsTrigger>
-            <TabsTrigger value="command">{t("Local Program")}</TabsTrigger>
-          </TabsList>
-        </Tabs>
-        {kind === "url" ? (
-          <>
-            <p className="text-[12.5px] text-muted-foreground">{t("An MCP server reached over HTTP(S). Tools are discovered automatically.")}</p>
-            <div className="flex gap-2">
-              <Input aria-label={t("MCP server address")} value={url} placeholder="https://mcp.example.com/mcp" onChange={(event) => setUrl(event.target.value)} />
-              <Button variant="default" type="button" disabled={!url.trim()} onClick={() => void addMcp()}>
-                {t("Connect MCP")}
-              </Button>
-            </div>
-          </>
-        ) : (
-          <>
-            <p className="text-[12.5px] text-muted-foreground">
-              {t("A server the app starts on this computer and talks to over stdio. It runs only after you allow its exact command. No shell is used, so ~, $VARIABLES and pipes are not expanded: write full paths.")}
-            </p>
-            <div className="mt-2 grid gap-2">
-              <Input aria-label={t("Server name")} value={commandName} placeholder={t("Name (optional)")} onChange={(event) => setCommandName(event.target.value)} />
-              <Input aria-label={t("Command")} value={commandText} placeholder="npx -y @modelcontextprotocol/server-filesystem /Users/you/Documents" onChange={(event) => setCommandText(event.target.value)} />
-              <Textarea aria-label={t("Environment variables")} className="resize-y font-mono text-xs field-sizing-fixed" value={envText} rows={2} placeholder={t("Environment variables, one per line (optional)\nGITHUB_TOKEN=…")} onChange={(event) => setEnvText(event.target.value)} />
-              <Button variant="default" className="justify-self-start" type="button" disabled={!commandText.trim()} onClick={() => void addLocal()}>
-                {t("Add Local Server")}
-              </Button>
-            </div>
-          </>
-        )}
-      </Card>
+      <Section title={t("Installed MCP Servers")}>
+        <SettingsCard>
+          {installedServers.length === 0 ? <SettingsRow><RowDescription>{t("No external MCP servers installed yet.")}</RowDescription></SettingsRow> : null}
+          {installedServers.map(renderServer)}
+        </SettingsCard>
+      </Section>
 
-      <SubTitle>{t("Built in")}</SubTitle>
-      {builtinServers.length === 0 ? (
-        <p className="text-[12.5px] text-muted-foreground">{t("No built-in skills available.")}</p>
-      ) : (
-        builtinServers.map(renderMcpCard)
-      )}
+      <Section title={t("Connect an MCP server")}>
+        <SettingsCard className="flex flex-col gap-3 py-4">
+          <Tabs value={kind} onValueChange={(next) => setKind(next as "url" | "command")}>
+            <TabsList aria-label={t("Kind of MCP server")}>
+              <TabsTrigger value="url">URL</TabsTrigger>
+              <TabsTrigger value="command">{t("Local Program")}</TabsTrigger>
+            </TabsList>
+          </Tabs>
+          {kind === "url" ? (
+            <form className="flex flex-col gap-3" onSubmit={(event) => { event.preventDefault(); if (url.trim()) void addMcp(); }}>
+              <FormHint>{t("An MCP server reached over HTTP(S). Tools are discovered automatically.")}</FormHint>
+              <div className="flex gap-2">
+                <Input className="font-mono text-xs" aria-label={t("MCP server address")} value={url} placeholder="https://mcp.example.com/mcp" onChange={(event) => setUrl(event.target.value)} />
+                <Button type="submit" disabled={!url.trim()}>{t("Connect MCP")}</Button>
+              </div>
+            </form>
+          ) : (
+            <form className="flex flex-col gap-3" onSubmit={(event) => { event.preventDefault(); if (commandText.trim()) void addLocal(); }}>
+              <FormHint>
+                {t("A server the app starts on this computer and talks to over stdio. It runs only after you allow its exact command. No shell is used, so ~, $VARIABLES and pipes are not expanded: write full paths.")}
+              </FormHint>
+              <Field label={t("Command")}>
+                <Input className="font-mono text-xs" value={commandText} placeholder="npx -y @modelcontextprotocol/server-filesystem /Users/you/Documents" onChange={(event) => setCommandText(event.target.value)} />
+              </Field>
+              <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.6fr)] gap-x-4 gap-y-3">
+                <Field label={t("Server name")}>
+                  <Input value={commandName} placeholder={t("Name (optional)")} onChange={(event) => setCommandName(event.target.value)} />
+                </Field>
+                <Field label={t("Environment variables")}>
+                  <Textarea className="resize-y font-mono text-xs field-sizing-fixed" value={envText} rows={2} placeholder={t("Environment variables, one per line (optional)\nGITHUB_TOKEN=…")} onChange={(event) => setEnvText(event.target.value)} />
+                </Field>
+              </div>
+              <Button className="self-start" type="submit" disabled={!commandText.trim()}>{t("Add Local Server")}</Button>
+            </form>
+          )}
+        </SettingsCard>
+      </Section>
 
-      <SubTitle className="mt-6">{t("Installed MCP Servers")}</SubTitle>
-      {installedServers.length === 0 ? (
-        <p className="text-[12.5px] text-muted-foreground">{t("No external MCP servers installed yet.")}</p>
-      ) : (
-        installedServers.map(renderMcpCard)
-      )}
+      <Section title={t("Built in")}>
+        <SettingsCard>
+          {builtinServers.length === 0 ? <SettingsRow><RowDescription>{t("No built-in skills available.")}</RowDescription></SettingsRow> : null}
+          {builtinServers.map(renderServer)}
+        </SettingsCard>
+      </Section>
+
+      <Section title={t("Knowledge & RAG Endpoints")}>
+        <SettingsCard>
+          {props.rag.map((item) => {
+            const on = props.agent?.ragConnectionIds.includes(item.id) ?? false;
+            return (
+              <SettingsRow key={item.id}>
+                <RowText>
+                  <RowLabel>{item.name}</RowLabel>
+                  <RowDescription className="font-mono">{item.url}</RowDescription>
+                </RowText>
+                <Switch
+                  checked={on}
+                  aria-label={item.name}
+                  disabled={!props.agent}
+                  onCheckedChange={(next) =>
+                    void props.onToggle({
+                      ragConnectionIds: next
+                        ? [...(props.agent?.ragConnectionIds ?? []), item.id]
+                        : props.agent!.ragConnectionIds.filter((id) => id !== item.id),
+                    })
+                  }
+                />
+              </SettingsRow>
+            );
+          })}
+          <SettingsRow stacked>
+            <form className="flex items-end gap-2" onSubmit={(event) => { event.preventDefault(); if (ragUrl.trim()) void addRag(); }}>
+              <Field className="flex-1" label={t("Connect Knowledge URL")}>
+                <Input className="font-mono text-xs" aria-label={t("Knowledge URL")} value={ragUrl} placeholder="http://127.0.0.1:4200/search" onChange={(event) => setRagUrl(event.target.value)} />
+              </Field>
+              <Button variant="outline" type="submit" disabled={!ragUrl.trim()}>{t("Connect Knowledge")}</Button>
+            </form>
+          </SettingsRow>
+        </SettingsCard>
+      </Section>
 
       {configuringServer && (
         <ConfigureMcpModal
           server={configuringServer}
+          about={about(configuringServer)}
           onClose={() => setConfiguringServer(null)}
           onSave={async (disabledTools) => {
             try {
@@ -303,45 +335,6 @@ export function McpPage(props: {
           }}
         />
       )}
-
-      <SubTitle className="mt-6">{t("Knowledge & RAG Endpoints")}</SubTitle>
-      <Card>
-        <div className="text-xs font-medium text-muted-foreground">{t("Connect Knowledge URL")}</div>
-        <div className="flex gap-2">
-          <Input aria-label={t("Knowledge URL")} value={ragUrl} placeholder="http://127.0.0.1:4200/search" onChange={(event) => setRagUrl(event.target.value)} />
-          <Button variant="default" type="button" disabled={!ragUrl.trim()} onClick={() => void addRag()}>
-            {t("Connect Knowledge")}
-          </Button>
-        </div>
-      </Card>
-      {props.rag.map((item) => {
-        const on = props.agent?.ragConnectionIds.includes(item.id) ?? false;
-        return (
-          <Card key={item.id}>
-            <CardRow>
-              <div>
-                <strong>{item.name}</strong>
-                <div className="text-[12.5px] text-muted-foreground">{item.url}</div>
-              </div>
-              <Button
-                variant={on ? "default" : "outline"} size="small"
-                type="button"
-                disabled={!props.agent}
-                onClick={() =>
-                  void props.onToggle({
-                    ragConnectionIds: on
-                      ? props.agent!.ragConnectionIds.filter((id) => id !== item.id)
-                      : [...(props.agent?.ragConnectionIds ?? []), item.id],
-                  })
-                }
-              >
-                {on ? t("Enabled") : t("Disabled")}
-              </Button>
-            </CardRow>
-          </Card>
-        );
-      })}
     </>
   );
 }
-

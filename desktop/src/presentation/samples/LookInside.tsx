@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { desktop } from "../../application/desktop.js";
+import { when, whenFull } from "../../application/when.js";
 import { t } from "../../domain/i18n.js";
 import type { ActivationView, ModelNode } from "../../domain/research.js";
 import { Button } from "../ui/base/Button.js";
@@ -61,73 +62,86 @@ export function LookInside(props: { projectId: string; runId: string; sampleId: 
   }
 
   return (
-    <div className="flex flex-col gap-2 py-2.5">
-      <div className="text-xs text-muted-foreground">{t("Runs with the Python the experiment's command names, in float32. The result is saved with the run and answered from there when asked again.")}</div>
-      <div className="flex flex-wrap items-end gap-2">
-        {candidates.length > 1 ? (
-          <Choice label={t("Model")} className="flex-[0_1_160px]" value={modelId ?? ""} options={candidates.map((id) => ({ value: id, label: nameOf(id) }))} onChange={(chosen) => { setModelId(chosen || null); setAnswer(null); }} />
-        ) : null}
-        <Button variant="outline" disabled={busy} onClick={() => void compare()}>
-          {busy ? t("Running…") : t("Read activations at every layer")}
-        </Button>
-      </div>
-      <div className="flex flex-wrap items-end gap-2">
-        <Field label={t("Patch layer")} className="flex-[0_1_160px]">
-          <Input value={layer} inputMode="numeric" onChange={(event) => setLayer(event.target.value.replace(/\D/g, ""))} />
-        </Field>
-        <Choice label={t("Patch from")} className="flex-[0_1_160px]" placeholder={t("Choose a model")} value={source} options={models.filter((model) => model.id !== modelId).map((model) => ({ value: model.id, label: model.name || model.source }))} onChange={setSource} />
-        <Button variant="outline" disabled={busy || !source || !modelId || !layer} onClick={() => void patch()}>
-          {t("Patch into {model}", { model: nameOf(modelId) })}
-        </Button>
+    <div className="flex flex-col gap-4">
+      <p className="text-xs text-muted-foreground">{t("Runs with the Python the experiment's command names, in float32. The result is saved with the run and answered from there when asked again.")}</p>
+      <div className="flex flex-wrap items-end gap-x-10 gap-y-4">
+        <div className="flex max-w-full flex-wrap items-end gap-2">
+          {candidates.length > 1 ? (
+            <Choice label={t("Model")} className="w-52" value={modelId ?? ""} options={candidates.map((id) => ({ value: id, label: nameOf(id) }))} onChange={(chosen) => { setModelId(chosen || null); setAnswer(null); }} />
+          ) : null}
+          <Button variant="outline" disabled={busy} onClick={() => void compare()}>
+            {busy ? t("Running…") : t("Read activations at every layer")}
+          </Button>
+        </div>
+        <div className="flex max-w-full flex-wrap items-end gap-2">
+          <Choice label={t("Patch from")} className="w-52" placeholder={t("Choose a model")} value={source} options={models.filter((model) => model.id !== modelId).map((model) => ({ value: model.id, label: model.name || model.source }))} onChange={setSource} />
+          <Field label={t("Patch layer")} className="w-20">
+            <Input value={layer} inputMode="numeric" onChange={(event) => setLayer(event.target.value.replace(/\D/g, ""))} />
+          </Field>
+          <Button variant="outline" disabled={busy || !source || !modelId || !layer} onClick={() => void patch()}>
+            {t("Patch into {model}", { model: nameOf(modelId) })}
+          </Button>
+        </div>
       </div>
       {answer?.kind === "unavailable" ? <Notice tone="wait">{answer.reason}</Notice> : null}
       {answer?.kind === "view" ? (
         <>
-          <ActivationGrid caption={answer.view.top !== undefined ? t("{measure}, layer by token; the model ends on {top}", { measure: answer.view.measure, top: JSON.stringify(answer.view.top) }) : t("{measure}, layer by token", { measure: answer.view.measure })} tokens={answer.view.tokens} layers={answer.view.layers} />
+          <ActivationGrid caption={answer.view.top !== undefined ? t("{measure}, layer by token; the model ends on {top}", { measure: answer.view.measure, top: JSON.stringify(answer.view.top) }) : t("{measure}, layer by token", { measure: answer.view.measure })} tokens={answer.view.tokens} layers={answer.view.layers} widest={widestOf(answer.view.layers, answer.view.patched?.layers ?? [])} />
           {answer.view.patched ? (
-            <ActivationGrid caption={t("The same with the residual stream after layer {layer} taken from {source}, so layers up to {layer} are its and the rest stay; it then ends on {top}", { layer: answer.view.patched.layer, source: nameOf(answer.view.patched.sourceModelId), top: JSON.stringify(answer.view.patched.top) })} tokens={answer.view.tokens} layers={answer.view.patched.layers} />
+            <ActivationGrid caption={t("The same with the residual stream after layer {layer} taken from {source}, so layers up to {layer} are its and the rest stay; it then ends on {top}", { layer: answer.view.patched.layer, source: nameOf(answer.view.patched.sourceModelId), top: JSON.stringify(answer.view.patched.top) })} tokens={answer.view.tokens} layers={answer.view.patched.layers} widest={widestOf(answer.view.layers, answer.view.patched.layers)} />
           ) : null}
-          {answer.view.recordedAt ? <div className="text-xs text-muted-foreground">{t("Recorded {when} and kept with the run.", { when: new Date(answer.view.recordedAt).toLocaleString() })}</div> : null}
+          {answer.view.recordedAt ? <p className="text-xs text-muted-foreground" title={whenFull(answer.view.recordedAt)}>{t("Recorded {when} and kept with the run.", { when: when(answer.view.recordedAt) })}</p> : null}
         </>
       ) : null}
     </div>
   );
 }
 
-/** Layers down, tokens across, each cell as dark as its value is large. Numbers are in the title, so nothing rests on color. */
-export function ActivationGrid(props: { caption: string; tokens: string[]; layers: ActivationView["layers"]; signed?: boolean; quietAtOrBelow?: number }) {
-  const view = props;
-  const widest = Math.max(...view.layers.flatMap((row) => row.values.map(Math.abs)), Number.EPSILON);
+/** The furthest from zero that any of these readings goes, where grids are read against each other and share a scale. */
+export function widestOf(...readings: ActivationView["layers"][]): number {
+  return Math.max(...readings.flat().flatMap((row) => row.values.map(Math.abs)), Number.EPSILON);
+}
+
+/**
+ * Layers down, tokens across, each cell as strong as its value is large: a neutral cell is nothing, and in a signed grid
+ * the two directions have a color each. The numbers are in each cell's name and title, in the scale, and in the line
+ * under the grid for the cell pointed at, so nothing rests on color.
+ */
+export function ActivationGrid(props: { caption: string; tokens: string[]; layers: ActivationView["layers"]; signed?: boolean; quietAtOrBelow?: number; widest?: number }) {
+  const { tokens, layers, signed, quietAtOrBelow } = props;
+  const [at, setAt] = useState<{ row: number; column: number } | null>(null);
+  const widest = props.widest ?? widestOf(layers);
+  const most = widest.toFixed(2);
+  const nameOf = (row: number, column: number) => t("layer {layer}, {token}: {value}", { layer: layers[row]?.layer ?? "", token: tokens[column] ?? column, value: layers[row]?.values[column]?.toFixed(3) ?? "" });
+  /** The heading of a row or a column, in ink while one of its cells is pointed at. */
+  const heading = (on: boolean) => classes("py-0.5 font-normal! whitespace-nowrap", on ? "text-foreground!" : "text-muted-foreground");
   return (
-    <figure className="m-0 flex flex-col gap-1.5">
-      <figcaption className="text-xs text-muted-foreground">{props.caption}</figcaption>
+    <figure className="m-0 flex flex-col gap-2">
+      <figcaption className="max-w-[46rem] text-xs text-pretty text-muted-foreground">{props.caption}</figcaption>
       <div className="overflow-x-auto">
-        <table className="w-full border-collapse text-xs" aria-label={props.caption}>
+        <table className="text-2xs" aria-label={props.caption} onPointerLeave={() => setAt(null)}>
           <thead>
             <tr>
-              <th scope="col" className="px-1 py-0.5 text-center font-medium whitespace-nowrap text-muted-foreground">{t("Layer")}</th>
-              {view.tokens.map((token, index) => (
-                <th scope="col" key={`${index}-${token}`} className="px-1 py-0.5 text-center font-medium whitespace-nowrap text-muted-foreground">
+              <th scope="col" className={classes(heading(false), "pr-3 text-right")}>{t("Layer")}</th>
+              {tokens.map((token, column) => (
+                <th scope="col" key={`${column}-${token}`} className={classes(heading(at?.column === column), "px-1 text-center")}>
                   <code>{token}</code>
                 </th>
               ))}
             </tr>
           </thead>
           <tbody>
-            {view.layers.map((row) => (
+            {layers.map((row, index) => (
               <tr key={row.layer}>
-                <th scope="row" className="px-1 py-0.5 text-center font-medium whitespace-nowrap text-muted-foreground">{row.layer}</th>
-                {row.values.map((value, index) => {
+                <th scope="row" className={classes(heading(at?.row === index), "pr-3 text-right tabular-nums")}>{row.layer}</th>
+                {row.values.map((value, column) => {
                   // No further from zero than the control went, so it says nothing: an outline, not a fill.
-                  const quiet = props.quietAtOrBelow !== undefined && Math.abs(value) <= props.quietAtOrBelow;
+                  const quiet = quietAtOrBelow !== undefined && Math.abs(value) <= quietAtOrBelow;
                   return (
-                    <td key={index} title={t("layer {layer}, {token}: {value}", { layer: row.layer, token: view.tokens[index] ?? index, value: value.toFixed(3) })} className="border-t border-border px-1 py-0.5 text-center align-top">
-                      <span
-                        className={classes("inline-block size-[18px] rounded-[3px] bg-primary", props.signed && value < 0 && "bg-destructive", props.signed && value >= 0 && "bg-info", quiet && "border border-input bg-transparent")}
-                        role="img"
-                        aria-label={value.toFixed(3)}
-                        style={{ opacity: quiet ? 1 : 0.15 + (Math.abs(value) / widest) * 0.85 }}
-                      />
+                    <td key={column} title={nameOf(index, column)} className="p-px" onPointerEnter={() => setAt({ row: index, column })}>
+                      <span role="img" aria-label={value.toFixed(3)} className={classes("block h-5 min-w-5 overflow-hidden rounded-[3px] hover:ring-1 hover:ring-foreground", quiet ? "border border-border" : "bg-muted")}>
+                        {quiet ? null : <span className={classes("block h-full", signed && value < 0 ? "bg-destructive" : "bg-series-1")} style={{ opacity: Math.abs(value) / widest }} />}
+                      </span>
                     </td>
                   );
                 })}
@@ -135,6 +149,20 @@ export function ActivationGrid(props: { caption: string; tokens: string[]; layer
             ))}
           </tbody>
         </table>
+      </div>
+      <div className="flex flex-wrap items-center gap-x-5 gap-y-1 text-2xs text-muted-foreground tabular-nums" aria-hidden="true">
+        <span className="flex items-center gap-2">
+          {signed ? `−${most}` : "0"}
+          <span className="h-2 w-28 rounded-full" style={{ background: signed ? "linear-gradient(90deg, var(--off), var(--card-solid), var(--series-1))" : "linear-gradient(90deg, var(--card-solid), var(--series-1))" }} />
+          {most}
+        </span>
+        {quietAtOrBelow === undefined ? null : (
+          <span className="flex items-center gap-1.5">
+            <span className="size-3 rounded-[3px] border border-input" />
+            {`≤ ${quietAtOrBelow.toFixed(2)}`}
+          </span>
+        )}
+        <span className="text-foreground">{at ? nameOf(at.row, at.column) : ""}</span>
       </div>
     </figure>
   );

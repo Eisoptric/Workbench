@@ -62,9 +62,15 @@ fn changes_the_interpreter(tool: &str, arguments: &Arguments) -> bool {
     tool == "research_environment_action" && argument_text(arguments, "action") == "set"
 }
 
+/// Research tool calls that spend the person's money: renting a machine. These ask in every approval mode, Agent's too,
+/// unless the person's own permission rule allows them.
+pub fn spends_money(tool: &str, arguments: &Arguments) -> bool {
+    tool == "research_compute" && argument_text(arguments, "action") == "create"
+}
+
 /// Whether a call is risky enough to ask about in the default approval mode.
 pub fn is_sensitive_operation(tool: &str, arguments: &Arguments) -> bool {
-    if changes_the_interpreter(tool, arguments) {
+    if changes_the_interpreter(tool, arguments) || spends_money(tool, arguments) {
         return true;
     }
     if tool == "code"

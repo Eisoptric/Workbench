@@ -38,8 +38,8 @@ async fn create(
     )
 }
 
-/// What the person sends from the app, marked as theirs: a verdict they set, a finding they change. A finding with no
-/// `by` is the person's. The assistant's tools mark their own instead.
+/// What the person sends from the app, marked as theirs: a verdict they set, a question or a hypothesis they word, a
+/// finding they change. A finding with no `by` is the person's. The assistant's tools mark their own instead.
 fn by_person(collection: &str, mut fields: serde_json::Value, made: bool) -> serde_json::Value {
     use workbench_domain::research::BY_PERSON;
     let Some(record) = fields.as_object_mut() else {
@@ -47,6 +47,9 @@ fn by_person(collection: &str, mut fields: serde_json::Value, made: bool) -> ser
     };
     if collection == "hypotheses" && record.contains_key("verdict") {
         record.insert("verdictBy".to_owned(), BY_PERSON.into());
+    }
+    if matches!(collection, "questions" | "hypotheses") && record.contains_key("title") {
+        record.insert("titleBy".to_owned(), BY_PERSON.into());
     }
     if collection == "findings" {
         record.remove("by");
@@ -151,6 +154,30 @@ async fn stop_run(State(kernel): Shared, Path((project, id)): Path<(String, Stri
     ok(kernel.research_stop_run(&project, &id).await?)
 }
 
+/// The project's queue of runs.
+async fn queue(State(kernel): Shared, Path(project): Path<String>) -> Answer {
+    ok(kernel.research_queue(&project).await?)
+}
+
+/// Queues versions to run, or one version with each of several seeds.
+async fn queue_add(State(kernel): Shared, Path(project): Path<String>, body: Body) -> Answer {
+    created(
+        kernel
+            .research_queue_add(&project, &body_of(body), None, None)
+            .await?,
+    )
+}
+
+/// Pauses, continues, stops or forgets a batch of the queue.
+async fn queue_change(
+    State(kernel): Shared,
+    Path((project, batch, action)): Path<(String, String, String)>,
+) -> Answer {
+    ok(kernel
+        .research_queue_change(&project, &batch, &action, None)
+        .await?)
+}
+
 async fn pause_run(State(kernel): Shared, Path((project, id)): Path<(String, String)>) -> Answer {
     ok(kernel.research_pause_run(&project, &id).await?)
 }
@@ -235,6 +262,11 @@ async fn samples(
         .await?)
 }
 
+/// How the project's tasks stand, for a list of them.
+async fn tasks(State(kernel): Shared, Path(project): Path<String>) -> Answer {
+    ok(kernel.research_tasks(&project).await?)
+}
+
 async fn log(
     State(kernel): Shared,
     Path((project, id)): Path<(String, String)>,
@@ -264,12 +296,16 @@ async fn label_agreement(
     ok(kernel.research_label_agreement(&project, &run).await?)
 }
 
-/// What a run's program wrote to its output folder: the files, or one file's text.
+/// What a run's program wrote to its output folder: the files, one file's text, or all of it with `as=document`.
 async fn output(
     State(kernel): Shared,
     Path((project, run)): Path<(String, String)>,
     Query(query): Query<HashMap<String, String>>,
 ) -> Answer {
+    if query.get("as").is_some_and(|form| form == "document") {
+        let path = query.get("path").map_or("", String::as_str);
+        return ok(kernel.research_run_document(&project, &run, path).await?);
+    }
     ok(kernel
         .research_run_output(&project, &run, query.get("path").map(String::as_str), None)
         .await?)
@@ -434,6 +470,7 @@ async fn data_preview(
             number("cursor").unwrap_or(0),
             number("limit").map(|limit| limit as usize),
             query.get("split").map(String::as_str),
+            query.get("run").map(String::as_str),
         )
         .await?)
 }
@@ -486,7 +523,7 @@ async fn notebook_status(
 async fn notebook_start(State(kernel): Shared, Path(project): Path<String>, body: Body) -> Answer {
     let body = body_of(body);
     let path = given(&body, "path").unwrap_or("");
-    ok(kernel.research_notebook_start(&project, path).await?)
+    ok(kernel.research_notebook_start(&project, path, None).await?)
 }
 
 async fn notebook_run(State(kernel): Shared, Path(project): Path<String>, body: Body) -> Answer {
@@ -503,7 +540,9 @@ async fn notebook_interrupt(
 ) -> Answer {
     let body = body_of(body);
     let path = given(&body, "path").unwrap_or("");
-    ok(kernel.research_notebook_interrupt(&project, path).await?)
+    ok(kernel
+        .research_notebook_interrupt(&project, path, None)
+        .await?)
 }
 
 async fn notebook_restart(
@@ -513,13 +552,19 @@ async fn notebook_restart(
 ) -> Answer {
     let body = body_of(body);
     let path = given(&body, "path").unwrap_or("");
-    ok(kernel.research_notebook_restart(&project, path).await?)
+    ok(kernel
+        .research_notebook_restart(&project, path, None)
+        .await?)
 }
 
 async fn notebook_stop(State(kernel): Shared, Path(project): Path<String>, body: Body) -> Answer {
     let body = body_of(body);
     let path = given(&body, "path").unwrap_or("");
-    ok(kernel.research_notebook_stop(&project, path).await?)
+    // Closing a notebook is not asking for its kernel to stop: the assistant may be using it.
+    if body["closed"] == true {
+        return ok(kernel.research_notebook_close(&project, path).await?);
+    }
+    ok(kernel.research_notebook_stop(&project, path, None).await?)
 }
 
 /// A notebook's kernel as it goes: each event is a line of JSON from the runtime, sent on as it is.
@@ -540,7 +585,14 @@ async fn notebook_events(
         .await?;
     let (sender, receiver) = mpsc::channel(32);
     tokio::spawn(async move {
-        while let Some(line) = lines.recv().await {
+        // A client that went is noticed at once, not at the next event: while it seems to follow, the runtime leaves
+        // the outputs to it.
+        loop {
+            let line = tokio::select! {
+                () = sender.closed() => return,
+                line = lines.recv() => line,
+            };
+            let Some(line) = line else { return };
             let event = Event::default().event("notebook").data(line);
             if sender.send(event).await.is_err() {
                 return;
@@ -584,8 +636,23 @@ async fn metrics(
         .await?)
 }
 
+/// A user-initiated search or exact DOI lookup.
+async fn literature(State(kernel): Shared, Path(project): Path<String>, body: Body) -> Answer {
+    ok(kernel.research_literature(&project, &body_of(body)).await?)
+}
+
+/// Preview or restore an archived version without starting its command.
+async fn rebuild(State(kernel): Shared, Path(project): Path<String>, body: Body) -> Answer {
+    ok(kernel.research_rebuild(&project, &body_of(body)).await?)
+}
+
 pub(crate) fn router(kernel: Arc<Kernel>) -> Router {
     Router::new()
+        .route(
+            "/projects/{id}/research/literature/search",
+            post(literature),
+        )
+        .route("/projects/{id}/research/bundles/rebuild", post(rebuild))
         .route(
             "/projects/{id}/research/bundles/export",
             post(export_bundle),
@@ -626,6 +693,12 @@ pub(crate) fn router(kernel: Arc<Kernel>) -> Router {
             "/projects/{id}/research/remote",
             get(remote_target).put(set_remote_target),
         )
+        .route("/compute/gputw", get(compute_settings).put(set_compute_key))
+        .route("/projects/{id}/research/compute", get(rented_machines))
+        .route(
+            "/projects/{id}/research/compute/{instance}/stop",
+            post(stop_rented_machine),
+        )
         .route(
             "/projects/{id}/research/remote/check",
             post(check_remote_target),
@@ -646,6 +719,7 @@ pub(crate) fn router(kernel: Arc<Kernel>) -> Router {
             "/projects/{id}/research/comparisons",
             post(paired_comparison),
         )
+        .route("/projects/{id}/research/claims", post(claims))
         .route(
             "/projects/{id}/research/imports/preview",
             post(import_preview),
@@ -741,7 +815,13 @@ pub(crate) fn router(kernel: Arc<Kernel>) -> Router {
         .route("/projects/{id}/research/runs/{run}/log", get(log))
         .route("/projects/{id}/research/runs/{run}/evidence", get(evidence))
         .route("/projects/{id}/research/runs", get(runs))
+        .route("/projects/{id}/research/tasks", get(tasks))
         .route("/projects/{id}/research/runs/{run}", get(run))
+        .route("/projects/{id}/research/queue", get(queue).post(queue_add))
+        .route(
+            "/projects/{id}/research/queue/{batch}/{action}",
+            post(queue_change),
+        )
         .route("/projects/{id}/research/runs/{run}/stop", post(stop_run))
         .route("/projects/{id}/research/runs/{run}/pause", post(pause_run))
         .route(
@@ -874,6 +954,39 @@ async fn set_remote_target(
         .await?)
 }
 
+/// Whether a GPUtw key is saved; never the key.
+async fn compute_settings(State(kernel): Shared) -> Answer {
+    ok(kernel.compute_settings())
+}
+
+/// Saves the GPUtw key the person pasted in Environment, or removes it with an empty `key`.
+async fn set_compute_key(State(kernel): Shared, body: Body) -> Answer {
+    let body = body_of(body);
+    ok(kernel
+        .set_compute_key(body["key"].as_str().unwrap_or_default())
+        .await?)
+}
+
+/// The machines the app rented for the project, with their state on GPUtw.
+async fn rented_machines(State(kernel): Shared, Path(project): Path<String>) -> Answer {
+    ok(kernel
+        .research_compute(&project, &serde_json::json!({ "action": "list" }))
+        .await?)
+}
+
+/// Stops a machine the app rented for the project, as the person asked from Environment.
+async fn stop_rented_machine(
+    State(kernel): Shared,
+    Path((project, instance)): Path<(String, String)>,
+) -> Answer {
+    ok(kernel
+        .research_compute(
+            &project,
+            &serde_json::json!({ "action": "stop", "instanceId": instance }),
+        )
+        .await?)
+}
+
 /// Checks the installed worker and working directory over SSH.
 async fn check_remote_target(State(kernel): Shared, Path(project): Path<String>) -> Answer {
     ok(kernel.research_remote_check(&project).await?)
@@ -903,6 +1016,15 @@ async fn start_remote_run(
 }
 
 /// Compares fixed samples across runs or selected models, and optionally keeps their regressions as a set.
+/// Which of a text's figures the records hold.
+async fn claims(State(kernel): Shared, Path(project): Path<String>, body: Body) -> Answer {
+    let body = body_of(body);
+    let said = body["text"]
+        .as_str()
+        .ok_or_else(|| workbench_core::CoreError::new(400, "Give the \"text\" to check."))?;
+    ok(kernel.research_claims(&project, said).await?)
+}
+
 async fn paired_comparison(
     State(kernel): Shared,
     Path(project): Path<String>,

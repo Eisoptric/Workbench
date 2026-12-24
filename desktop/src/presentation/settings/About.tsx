@@ -1,10 +1,9 @@
 import workbenchIcon from "../../assets/workbench-icon.png";
 import type { RuntimeInfo } from "../../domain/model";
 import { Button } from "../ui/base/Button.js";
-import { Card } from "../ui/base/Card.js";
 import { classes } from "../ui/base/classes.js";
 import { t } from "../../domain/i18n";
-import { SectionTitle } from "./Parts";
+import { Section, SettingsCard } from "./Parts";
 
 const PARTS: { name: string; role: string; body: string }[] = [
   {
@@ -46,79 +45,79 @@ const FEATURES: { title: string; body: string }[] = [
   },
 ];
 
-/** Settings → About: what Eisoptric Workbench is, what it is made of, and what it does; then this installation's details. */
+/** Settings → About: what Eisoptric Workbench is, this installation's details, then what it is made of and what it does. */
 export function About(props: { info: RuntimeInfo; version?: string; onRerunOnboarding?: () => void }) {
   const listen = props.info.listen.replace(/^https?:\/\//, "");
   return (
-    <div className="flex max-w-[760px] flex-col gap-5.5">
-      <header className="flex items-center gap-4">
-        <img className="size-16 shrink-0 rounded-[15px] shadow-md" src={workbenchIcon} alt="" width={64} height={64} />
-        <div>
-          <h3 className="m-0 text-[22px] font-semibold tracking-tight text-foreground">Eisoptric Workbench</h3>
-          <p className="mt-0.5 mb-0 text-[13.5px] text-muted-foreground">{t("A workbench for AI research, on your own computer.")}</p>
-        </div>
-        {props.onRerunOnboarding ? (
-          <Button type="button" variant="outline" size="small" className="ml-auto self-center" onClick={props.onRerunOnboarding} title={t("Show the tour again")}>
-            {t("Take the tour again")}
-          </Button>
-        ) : null}
-      </header>
-
-      <p className="m-0 text-[13.5px] leading-relaxed text-foreground">
-        {t("Eisoptric Workbench is a desktop workbench for AI research. Read the method, write the code yourself, run the experiment and inspect every sample, with as much help from AI as you choose. The app and its runtime run locally, and your records stay in your project.")}
-      </p>
-
-      <section className="flex flex-col">
-        <SectionTitle>{t("How it fits together")}</SectionTitle>
-        <div className="grid grid-cols-[repeat(auto-fit,minmax(200px,1fr))] gap-2.5">
-          {PARTS.map((part) => (
-            <Card className="gap-0 px-3.5 py-3" key={part.name}>
-              <div className="mb-1.5 flex items-baseline justify-between gap-2">
-                <span className="text-[13px] font-semibold text-foreground">{part.name}</span>
-                <span className="text-[11px] whitespace-nowrap text-muted-foreground">{part.role}</span>
-              </div>
-              <p className="m-0 text-xs leading-relaxed text-muted-foreground">{part.body}</p>
-            </Card>
-          ))}
-        </div>
-      </section>
-
-      <section className="flex flex-col">
-        <SectionTitle>{t("What it does")}</SectionTitle>
-        <div className="grid grid-cols-[repeat(auto-fit,minmax(240px,1fr))] gap-2.5">
-          {FEATURES.map((feature) => (
-            <Card className="gap-0 px-3.5 py-3" key={feature.title}>
-              <span className="mb-1 block text-[13px] font-semibold text-foreground">{feature.title}</span>
-              <p className="m-0 text-xs leading-relaxed text-muted-foreground">{feature.body}</p>
-            </Card>
-          ))}
-        </div>
-      </section>
-
-      <section className="flex flex-col">
-        <SectionTitle>{t("This installation")}</SectionTitle>
-        <Card className="gap-0 px-4.5 py-1">
-          <Fact label={t("Version")} value={props.version ?? props.info.version} />
-          <Fact label={t("Runtime")} value={listen} />
-          <Fact label={t("Workspace")} value={props.info.name} />
-          <Fact label={t("Data folder")} value="~/.workbench-app" />
-          {props.info.secrets ? (
-            <Fact label={t("API keys")} value={props.info.secrets.encrypted ? t("Encrypted (AES-256-GCM), key in the {store}", { store: props.info.secrets.label }) : t("Not encrypted")} />
+    <>
+      <div>
+        <header className="flex flex-wrap items-center gap-4">
+          <img className="size-14 flex-none" src={workbenchIcon} alt="" width={56} height={56} />
+          <div className="min-w-0 flex-[1_1_220px]">
+            <h3 className="study-heading">Eisoptric Workbench</h3>
+            <p className="text-muted-foreground">{t("A workbench for AI research, on your own computer.")}</p>
+          </div>
+          {props.onRerunOnboarding ? (
+            <Button type="button" variant="outline" size="small" onClick={props.onRerunOnboarding} title={t("Show the tour again")}>
+              {t("Take the tour again")}
+            </Button>
           ) : null}
-          <Fact label={t("Runtime ID")} value={props.info.runtimeId} mono />
-        </Card>
-      </section>
+        </header>
+        <p className="mt-4 max-w-[38rem] text-pretty">
+          {t("Eisoptric Workbench is a desktop workbench for AI research. Read the method, write the code yourself, run the experiment and inspect every sample, with as much help from AI as you choose. The app and its runtime run locally, and your records stay in your project.")}
+        </p>
+      </div>
+
+      <Section title={t("This installation")}>
+        <SettingsCard>
+          <Fact name={t("Version")}>{props.version ?? props.info.version}</Fact>
+          <Fact name={t("Runtime")} code>{listen}</Fact>
+          <Fact name={t("Workspace")}>{props.info.name}</Fact>
+          <Fact name={t("Data folder")} code>~/.workbench-app</Fact>
+          {props.info.secrets ? (
+            <Fact name={t("API keys")}>{props.info.secrets.encrypted ? t("Encrypted (AES-256-GCM), key in the {store}", { store: props.info.secrets.label }) : t("Not encrypted")}</Fact>
+          ) : null}
+          <Fact name={t("Runtime ID")} code>{props.info.runtimeId}</Fact>
+        </SettingsCard>
+      </Section>
+
+      <Section title={t("How it fits together")}>
+        <SettingsCard>
+          {PARTS.map((part) => <Part key={part.name} name={part.name} role={part.role}>{part.body}</Part>)}
+        </SettingsCard>
+      </Section>
+
+      <Section title={t("What it does")}>
+        <SettingsCard>
+          {FEATURES.map((feature) => <Part key={feature.title} name={feature.title}>{feature.body}</Part>)}
+        </SettingsCard>
+      </Section>
+    </>
+  );
+}
+
+/** A name in a column of its own, and what belongs to it beside it. */
+const LINE = "grid grid-cols-[172px_minmax(0,1fr)] gap-x-5 gap-y-0.5 py-2.75 not-first:border-t not-first:border-border max-[760px]:grid-cols-1";
+
+/** One fact about this installation; `code` is a path, an address or an id. */
+function Fact(props: { name: string; code?: boolean; children: string }) {
+  return (
+    <div className={classes(LINE, "items-baseline")}>
+      <span className="text-muted-foreground">{props.name}</span>
+      <span className={classes("min-w-0 [overflow-wrap:anywhere]", props.code && "font-mono text-xs")}>{props.children}</span>
     </div>
   );
 }
 
-function Fact(props: { label: string; value: string; mono?: boolean }) {
+/** One part of the app, or one thing it does, in a sentence or two. */
+function Part(props: { name: string; role?: string; children: string }) {
   return (
-    <div className="flex justify-between gap-4 py-2.25 text-[12.5px] not-first:border-t not-first:border-border">
-      <span className="text-muted-foreground">{props.label}</span>
-      <span className={classes("min-w-0 truncate text-foreground", props.mono && "font-mono text-[11.5px]")} title={props.value}>
-        {props.value}
+    <div className={LINE}>
+      <span className="font-medium">
+        {props.name}
+        {props.role ? <small className="block font-normal text-muted-foreground">{props.role}</small> : null}
       </span>
+      <span className="min-w-0 text-pretty text-muted-foreground">{props.children}</span>
     </div>
   );
 }

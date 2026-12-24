@@ -12,8 +12,9 @@ export function DocumentView(props: { path: string; mime: string; data: string }
 
   if (!address) return <PdfView path={props.path} bytes={bytes} />;
   return (
-    <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto bg-[repeating-conic-gradient(var(--muted)_0%_25%,transparent_0%_50%)] bg-[length:16px_16px] p-4">
-      <img className="max-h-full max-w-full object-contain" src={address} alt={props.path} />
+    <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto bg-panel p-6">
+      {/* White paper under it in both themes, faintly checkered so that a clear ground is seen to be one. */}
+      <img className="max-h-full max-w-full rounded-sm bg-white bg-[repeating-conic-gradient(#0000000a_0%_25%,transparent_0%_50%)] bg-[length:16px_16px] object-contain shadow-sm" src={address} alt={props.path} />
     </div>
   );
 }

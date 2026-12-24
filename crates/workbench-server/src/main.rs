@@ -111,8 +111,20 @@ fn start_wakeups(kernel: Arc<Kernel>) {
     });
 }
 
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// The stack each of the runtime's threads may use. A turn's tool goes through many layers of async code, and through all of
+/// them once more when it is woken, for which the usual 2 MiB is little. Only what is used of it takes memory.
+const STACK: usize = 16 * 1024 * 1024;
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .thread_stack_size(STACK)
+        .build()?
+        .block_on(serve())
+}
+
+/// The runtime, or whichever of its other jobs the command line asks for.
+async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     let arguments: Vec<String> = env::args().collect();
     // Started by itself as the Windows sandbox's launcher: runs the rest of the command line in an AppContainer.
     if arguments.get(1).map(String::as_str) == Some(workbench_appcontainer::FLAG) {
@@ -194,6 +206,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         })
     });
     kernel.recover_interrupted().await?;
+    kernel.follow_turns();
     kernel.research_recover().await;
     kernel.sweep_worktrees().await;
     start_wakeups(Arc::clone(&kernel));

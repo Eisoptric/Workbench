@@ -1,6 +1,7 @@
 //! Project folders agents may work in, once the user has allowed each one.
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::Arc;
 
 use serde_json::{Value, json};
 use workbench_domain::js;
@@ -180,7 +181,7 @@ impl Kernel {
             return Ok(None);
         };
         let root = self.workdir(text(thread, "projectId"))?;
-        Ok(Some(self.worktree_path(thread).unwrap_or(root)))
+        Ok(Some(self.worktree_folder(thread).unwrap_or(root)))
     }
 
     /// Where the default project points when there is none yet: this checkout's working folder in development, the agents' own
@@ -427,8 +428,9 @@ impl Kernel {
     }
 
     /// Removes the project and its chats from the app. The folder and its files are never touched.
-    pub async fn delete_project(&self, id: &str) -> Result<(), CoreError> {
+    pub async fn delete_project(self: &Arc<Self>, id: &str) -> Result<(), CoreError> {
         self.research_notebooks_stop_project(id).await;
+        self.research_stop_project(id).await;
         let stopped: Vec<String> = self
             .store
             .update(|state| {

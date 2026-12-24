@@ -62,7 +62,8 @@ Out of scope: a process already running as the same user can read the token file
 - **The person's decisions are not tools.** Verdicts, labels, the lock policy, the SSH host and merging have no agent tool; an agent's findings are always recorded as its suggestions, and a hypothesis it makes cannot be changed afterwards (`crates/workbench-core/src/research/agent.rs`, `crates/workbench-domain/src/research.rs`).
 - **Frozen inputs are locked against agents.** File tools refuse to write a frozen version's data and scorer; a shell can still write them, and Eisoptric Workbench records the change afterwards under Protection, so this is a workflow constraint, not a security boundary (`crates/workbench-core/src/research/policy.rs`, `crates/workbench-core/src/research/checks.rs`).
 - **A bundle brings evidence, never authority.** Import checks every file's size and hash, rejects symlinks and paths outside the research namespaces, refuses conflicting contents, and restores no permissions, credentials or settings; imported versions and sessions never execute and imported remote jobs never reconnect (`crates/workbench-core/src/research/bundles.rs`).
-- **Remote runs use the user's SSH, not Eisoptric Workbench's.** Eisoptric Workbench stores no SSH credentials; it runs `ssh` with batch authentication and the user's own host verification, and reconnects only to jobs this computer started, recorded in its own data folder (`crates/workbench-core/src/research/remote.rs`).
+- **Remote runs use the user's SSH, not Eisoptric Workbench's.** Eisoptric Workbench stores no SSH credentials; it runs `ssh` with batch authentication and the user's own host verification, and connects for a run, or for a file of one, only when this computer started it there: its own data folder says so, and where, never the project (`crates/workbench-core/src/research/remote/mod.rs`).
+- **What a run leaves is read through no link.** Its program may write in the run's folder and could put a link where a record or its output belongs, to have the app read out what the sandbox hides from it. Each part of such a path is opened from the one before, during the run and after it, here and on a host (`crates/workbench-tools/src/file.rs`, `open_beneath`).
 - **Notebook kernels and environment jobs run code as the user, in the project's sandbox**, like any command: the interpreter is named in the project's own files, and any interpreter runs its environment's `.pth` files as it starts, so the sandbox, not the choice of interpreter, keeps them from Eisoptric Workbench's data and the credential folders. For agents they are write tools, so an Ask chat cannot reach them and an Approve chat asks first; changing the project's interpreter asks in the default mode too (`crates/workbench-core/src/research/notebooks.rs`, `crates/workbench-core/src/research/environment.rs`).
 
 ### 5. Credentials
@@ -149,7 +150,7 @@ For an external audit, in priority order.
 | 2 | Hooks, plugins and local MCP servers: approval by fingerprint, environment passed | `crates/workbench-core/src/hooks.rs`, `plugins.rs`, `catalog.rs`, `crates/workbench-mcp/src/local.rs` |
 | 2 | Credential storage and use | `crates/workbench-store/src/key_store.rs`, `secrets.rs`, `crates/workbench-llm/src/broker.rs`, `crates/workbench-server/src/auth.rs` |
 | 2 | Desktop app: the Tauri shell and its bridge, its content security policy, permission requests, the updater | `desktop/src-tauri/src/main.rs`, `bridge.js`, `ui.rs`, `permissions.rs`, `update.rs` |
-| 2 | Research evidence: bundle import, artifact snapshots, imports, remote workers and the SSH exchange | `crates/workbench-core/src/research/bundles.rs`, `artifacts.rs`, `imports.rs`, `remote.rs` |
+| 2 | Research evidence: bundle import, artifact snapshots, imports, remote workers and the SSH exchange | `crates/workbench-core/src/research/bundles.rs`, `artifacts.rs`, `imports.rs`, `remote/` |
 | 3 | Agent browser and computer use: profile isolation, what reaches the model | `crates/workbench-browser/src/chrome.rs`, `safari.rs`, `crates/workbench-computer/src/lib.rs`, `macos.rs`, `windows.rs` |
 | 3 | Checkpoints and revert: writes outside the folder, path traversal | `crates/workbench-core/src/checkpoints.rs` |
 | 3 | Release and supply-chain workflows, downloads of Claude Code, Codex and uv | `.github/workflows/`, `crates/workbench-core/src/agent-programs.json`, `agent_programs.rs` |
@@ -222,7 +223,8 @@ loopback 不是信任邊界：任何本機程式，以及透過使用者瀏覽�
 - **人的決定不是工具。** 判定、標註、鎖定政策、SSH 主機與合併都沒有 Agent 工具；Agent 的發現一律記為它的建議，它建立的假說之後無法更改（`crates/workbench-core/src/research/agent.rs`、`crates/workbench-domain/src/research.rs`）。
 - **凍結的輸入對 Agent 鎖定。** 檔案工具拒絕寫入凍結版本的資料與評分器；shell 仍可能寫入，Eisoptric Workbench 會在事後記錄在「防護」中，所以這是工作流程約束，不是安全邊界（`crates/workbench-core/src/research/policy.rs`、`crates/workbench-core/src/research/checks.rs`）。
 - **研究包只帶來證據，不帶來權限。** 匯入時檢查每個檔案的大小與雜湊值，拒絕符號連結與研究命名空間以外的路徑，拒絕內容衝突，也不還原任何權限、憑證或設定；匯入的版本與工作階段永遠不會執行，匯入的遠端工作永遠不會重新連線（`crates/workbench-core/src/research/bundles.rs`）。
-- **遠端執行用的是使用者的 SSH，不是 Eisoptric Workbench 的。** Eisoptric Workbench 不儲存任何 SSH 憑證；它以批次驗證和使用者自己的主機驗證執行 `ssh`，而且只重新連線到這台電腦啟動、記錄在自己資料資料夾中的工作（`crates/workbench-core/src/research/remote.rs`）。
+- **遠端執行用的是使用者的 SSH，不是 Eisoptric Workbench 的。** Eisoptric Workbench 不儲存任何 SSH 憑證；它以批次驗證和使用者自己的主機驗證執行 `ssh`，而且只有在這台電腦自己啟動了某次執行時，才會為了它或它的檔案連線到主機：依據是自己的資料資料夾，不是專案裡的檔案（`crates/workbench-core/src/research/remote/mod.rs`）。
+- **讀取執行留下的內容時，不跟隨任何連結。** 執行的程式可以寫入自己的執行資料夾，可能在紀錄或輸出的位置放一個連結，讓 App 替它讀出沙箱不讓它看的檔案。這類路徑的每一段都從前一段開啟，執行中與結束後、本機與主機上都一樣（`crates/workbench-tools/src/file.rs` 的 `open_beneath`）。
 - **筆記本核心與環境工作以使用者身分、在專案的沙箱中執行程式碼**，與任何指令相同：直譯器寫在專案自己的檔案裡，而任何直譯器啟動時都會執行其環境中的 `.pth` 檔，所以真正把它們與 Eisoptric Workbench 的資料和憑證資料夾隔開的是沙箱，而不是選了哪個直譯器。對 Agent 來說它們是寫入工具，所以 Ask 對話碰不到，Approve 對話會先詢問；在預設模式下更換專案的直譯器也會詢問（`crates/workbench-core/src/research/notebooks.rs`、`crates/workbench-core/src/research/environment.rs`）。
 
 ### 5. 憑證
@@ -309,7 +311,7 @@ Eisoptric Workbench 的安全需求為何成立：每一項需求、論證，以
 | 2 | Hooks、外掛與本機 MCP 伺服器：依指紋核准、傳入的環境變數 | `crates/workbench-core/src/hooks.rs`、`plugins.rs`、`catalog.rs`、`crates/workbench-mcp/src/local.rs` |
 | 2 | 憑證的儲存與使用 | `crates/workbench-store/src/key_store.rs`、`secrets.rs`、`crates/workbench-llm/src/broker.rs`、`crates/workbench-server/src/auth.rs` |
 | 2 | 桌面應用程式：Tauri 外殼與其橋接、內容安全政策、權限請求、更新程式 | `desktop/src-tauri/src/main.rs`、`bridge.js`、`ui.rs`、`permissions.rs`、`update.rs` |
-| 2 | 研究證據：研究包匯入、產出快照、匯入結果、遠端 worker 與 SSH 交換 | `crates/workbench-core/src/research/bundles.rs`、`artifacts.rs`、`imports.rs`、`remote.rs` |
+| 2 | 研究證據：研究包匯入、產出快照、匯入結果、遠端 worker 與 SSH 交換 | `crates/workbench-core/src/research/bundles.rs`、`artifacts.rs`、`imports.rs`、`remote/` |
 | 3 | Agent 瀏覽器與電腦操作：設定檔隔離、哪些內容會送到模型 | `crates/workbench-browser/src/chrome.rs`、`safari.rs`、`crates/workbench-computer/src/lib.rs`、`macos.rs`、`windows.rs` |
 | 3 | 檢查點與還原：寫到資料夾外、路徑穿越 | `crates/workbench-core/src/checkpoints.rs` |
 | 3 | 發布與供應鏈 workflow、Claude Code 與 Codex 的下載 | `.github/workflows/`、`crates/workbench-core/src/agent-programs.json`、`agent_programs.rs` |

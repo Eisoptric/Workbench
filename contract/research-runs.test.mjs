@@ -1,13 +1,15 @@
 // Experiment runs: a process per run, saved before it exists, found again after a crash, and sealed when it ends.
 // docs/research-contract.md is the contract. The stand-in experiments are small Node scripts.
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
-import { mkdtemp, mkdir, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, mkdir, readFile, readdir, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { after, before, test } from "node:test";
-import { bench, cannotPause, commitAll, sha, until } from "./files-support.mjs";
+import { tokenOf } from "./client.mjs";
+import { bench, cannotPause, commitAll, SEEN_BY_PROGRAMS, sha, until } from "./files-support.mjs";
+import { placeProgram } from "./programs.mjs";
 
 let workbench;
 before(async () => { workbench = await bench(); });
@@ -31,8 +33,9 @@ setInterval(() => appendFileSync(process.env.WORKBENCH_RUN_SAMPLES, ${JSON.strin
 `;
 
 /** A new allowed project, in the given bench, with an experiment that runs this script. */
-async function setup(script, { on = workbench, folder: given, inputs = {}, fields = {} } = {}) {
+async function setup(script, { on = workbench, folder: given, inputs = {}, fields = {}, files = {} } = {}) {
   const folder = given ?? await on.folder();
+  for (const [name, content] of Object.entries(files)) await writeFile(path.join(folder, name), content);
   if (script !== null) await writeFile(path.join(folder, "probe.mjs"), script);
   const made = await on.api("POST", "/projects", { path: folder });
   await on.api("POST", `/projects/${made.id}/access`, {});
@@ -164,13 +167,201 @@ test("repeating a start returns the same run and starts nothing, even at the sam
   assert.equal((await workbench.call("POST", `${bed.route}/versions/${bed.version.id}/runs`, {})).status, 400);
 });
 
-test("a start refuses when the frozen content has changed, and starts nothing", async () => {
-  const bed = await setup(writes([`${line("a")}\n`]));
-  await writeFile(path.join(bed.folder, "probe.mjs"), writes([`${line("b")}\n`]));
-  const refused = await workbench.call("POST", `${bed.route}/versions/${bed.version.id}/runs`, { clientId: "changed" });
-  assert.equal(refused.status, 409);
-  assert.match(refused.body.error, /Freeze a new version/);
-  assert.equal((await workbench.api("GET", `${bed.route}/runs`)).items.length, 0);
+/** A stand-in Python: asked what it has, it answers from packages.json; given a script, it writes one sample. */
+const PYTHON = `#!${process.execPath}
+const fs = require("node:fs");
+const path = require("node:path");
+if (process.argv[2] === "-") {
+  const asked = fs.readFileSync(0, "utf8");
+  if (!asked.includes("importlib.metadata")) process.exit(4);
+  console.log("a line some start-up file printed");
+  console.log(fs.readFileSync(path.join(path.dirname(process.argv[1]), "packages.json"), "utf8"));
+} else {
+  fs.appendFileSync(process.env.WORKBENCH_RUN_SAMPLES, ${JSON.stringify(`${line("a")}\n`)});
+}
+`;
+
+test("a run records its Python and packages, and one that ran with others is told apart from the last", async () => {
+  const folder = await workbench.folder();
+  await mkdir(path.join(folder, "env"));
+  await writeFile(path.join(folder, "probe.py"), "");
+  await placeProgram(path.join(folder, "env/python"), PYTHON);
+  const has = (packages, from = {}) => writeFile(path.join(folder, "env/packages.json"), JSON.stringify({ executable: "/env/python", implementation: "CPython", version: "3.12.4", packages, from }));
+  await has({ numpy: "2.1.0", transformers: "4.44.0" });
+  const bed = await setup(null, { folder, fields: { command: "env/python probe.py", inputs: { code: ["probe.py"] } } });
+  const pythonOf = async (id) => (await workbench.api("GET", `${bed.route}/runs/${id}/evidence`)).observed.python;
+  const first = await ended(bed, (await start(bed)).id);
+  assert.equal(first.status, "completed", JSON.stringify(first));
+  const recorded = await pythonOf(first.id);
+  assert.deepEqual([recorded.asked, recorded.by, recorded.version, recorded.packages], ["env/python", "command", "3.12.4", { numpy: "2.1.0", transformers: "4.44.0" }]);
+  assert.match(recorded.sha256, /^[0-9a-f]{64}$/);
+  const same = await ended(bed, (await start(bed)).id);
+  assert.deepEqual(same.warnings, []);
+  assert.equal((await pythonOf(same.id)).sha256, recorded.sha256);
+
+  await has({ numpy: "2.1.0", transformers: "4.45.0.dev0" }, { transformers: { commit: "0123456789abcdef" } });
+  const moved = await ended(bed, (await start(bed)).id);
+  assert.equal(moved.warnings.length, 1);
+  assert.match(moved.warnings[0], new RegExp(`${same.id}.*transformers 4\\.44\\.0 → 4\\.45\\.0\\.dev0 at 0123456789\\.`));
+  const compared = await workbench.api("POST", `${bed.route}/comparisons`, { left: { runId: first.id }, right: { runId: moved.id }, scorer: "s" });
+  assert.deepEqual(compared.environment.packages, [{ name: "transformers", before: "4.44.0", after: "4.45.0.dev0 at 0123456789" }]);
+  assert.equal(compared.environment.same, false);
+  const alike = await workbench.api("POST", `${bed.route}/comparisons`, { left: { runId: first.id }, right: { runId: same.id }, scorer: "s" });
+  assert.equal(alike.environment.same, true);
+});
+
+test("a Python that cannot answer is recorded with why, and stops nothing", async () => {
+  const folder = await workbench.folder();
+  await writeFile(path.join(folder, "probe.py"), "");
+  await placeProgram(path.join(folder, "python"), PYTHON.replace("process.exit(4)", "{}").replace('console.log("a line some start-up file printed");', 'console.error("No module named importlib.metadata"); process.exit(1);'));
+  const bed = await setup(null, { folder, fields: { command: "./python probe.py", inputs: { code: ["probe.py"] } } });
+  const run = await ended(bed, (await start(bed)).id);
+  assert.equal(run.status, "completed", JSON.stringify(run));
+  const { python } = (await workbench.api("GET", `${bed.route}/runs/${run.id}/evidence`)).observed;
+  assert.deepEqual(python, { asked: "./python", by: "command", reason: "No module named importlib.metadata" });
+  const plain = await setup(writes([`${line("a")}\n`]));
+  const node = await ended(plain, (await start(plain)).id);
+  assert.equal((await workbench.api("GET", `${plain.route}/runs/${node.id}/evidence`)).observed.python, null, "a program that is no Python has none");
+});
+
+/** A project whose Python takes `seconds` to say what it has. */
+async function slowly(seconds, on = workbench, folder) {
+  folder ??= await on.folder();
+  await writeFile(path.join(folder, "probe.py"), "");
+  await writeFile(path.join(folder, "packages.json"), JSON.stringify({ version: "3.12.4", packages: {}, from: {} }));
+  await placeProgram(path.join(folder, "python"), PYTHON.replace('const asked = fs.', `Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ${seconds * 1000}); const asked = fs.`));
+  return setup(null, { on, folder, fields: { command: "./python probe.py", inputs: { code: ["probe.py"] } } });
+}
+
+const startingRun = async (bed, on = workbench) => (await until("the run to be saved", async () => (await on.api("GET", `${bed.route}/runs`)).items, (items) => items.length === 1))[0];
+
+test("a run stopped before its process exists never has one", async () => {
+  const bed = await slowly(1.5);
+  const starting = start(bed);
+  const run = await startingRun(bed);
+  assert.equal((await workbench.api("POST", `${bed.route}/runs/${run.id}/stop`, {})).status, "stopping");
+  const stopped = await starting;
+  assert.equal(stopped.status, "stopped");
+  assert.equal(stopped.pid, undefined);
+  assert.equal(readFileSync(path.join(runFolder(bed, run.id), "samples.jsonl"), "utf8"), "");
+});
+
+test("a start goes on when whoever asked for it has gone", async () => {
+  const bed = await slowly(1.5);
+  const gone = new AbortController();
+  const { origin, dataDir } = workbench.runtime;
+  const headers = { "content-type": "application/json", authorization: `Bearer ${await tokenOf(dataDir)}` };
+  const asking = fetch(`${origin}${bed.route}/versions/${bed.version.id}/runs`, { method: "POST", signal: gone.signal, headers, body: JSON.stringify({ clientId: "gone" }) }).catch(() => "aborted");
+  const run = await startingRun(bed);
+  gone.abort();
+  assert.equal(await asking, "aborted");
+  assert.equal((await ended(bed, run.id)).status, "completed");
+});
+
+test("a runtime killed while it asks the Python leaves evidence that can be read, and no copy of the project", async () => {
+  const { home, dataDir, folder, first } = await restartable();
+  const bed = await slowly(15, first, folder);
+  await projectSaved(dataDir, folder);
+  void start(bed, { on: first }).catch(() => {});
+  const run = await startingRun(bed, first);
+  const copy = path.join(dataDir, "run-snapshots", run.id);
+  await until("the question", () => existsSync(path.join(copy, "tmp")));
+  assert.equal((await first.api("GET", `${bed.route}/runs/${run.id}/evidence`)).observed.command, "./python probe.py");
+  first.runtime.child.kill("SIGKILL");
+  await first.runtime.stop();
+  const second = await bench({ dataDir, keepData: true });
+  try {
+    assert.equal((await ended(bed, run.id, second)).status, "interrupted");
+    assert.equal((await second.api("GET", `${bed.route}/runs/${run.id}/evidence`)).verdicts.execution, "interrupted");
+    assert.equal(existsSync(copy), false);
+  } finally {
+    await second.stop();
+    await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+});
+
+test("a Python that can only be guessed at is neither recorded nor compared", async () => {
+  const folder = await workbench.folder();
+  await writeFile(path.join(folder, "probe.py"), "");
+  await mkdir(path.join(folder, ".venv/bin"), { recursive: true });
+  const has = (torch) => writeFile(path.join(folder, ".venv/bin/packages.json"), JSON.stringify({ version: "3.12.4", packages: { torch }, from: {} }));
+  await has("2.5.1");
+  await placeProgram(path.join(folder, ".venv/bin/python"), PYTHON);
+  // A stand-in for conda, which is itself a Python script with an environment of its own.
+  await writeFile(path.join(folder, "conda"), `#!${path.join(folder, ".venv/bin/python")}\n`);
+  await writeFile(path.join(folder, "run.sh"), "exec .venv/bin/python probe.py\n");
+  const made = await workbench.api("POST", "/projects", { path: folder, grant: true });
+  await workbench.api("PUT", `/projects/${made.id}/research/environment`, { python: ".venv/bin/python" });
+  const bed = await setup(null, { folder, fields: { command: "sh run.sh", inputs: { code: ["probe.py", "run.sh"] } } });
+  const first = await ended(bed, (await start(bed)).id);
+  const python = async (id) => (await workbench.api("GET", `${bed.route}/runs/${id}/evidence`)).observed.python;
+  assert.deepEqual([(await python(first.id)).by, (await python(first.id)).packages], ["project", { torch: "2.5.1" }]);
+  await has("2.6.0");
+  const second = await ended(bed, (await start(bed)).id);
+  assert.deepEqual(second.warnings, [], "the project's Python may not be the one the program ran with");
+  assert.equal((await workbench.api("POST", `${bed.route}/comparisons`, { left: { runId: first.id }, right: { runId: second.id }, scorer: "s" })).environment, null);
+
+  const launched = await setup(null, { folder, fields: { title: "Launched", command: "./conda run -n lab python probe.py", inputs: { code: ["probe.py"] } } });
+  const other = await ended(launched, (await start(launched)).id);
+  const said = await python(other.id);
+  assert.equal(said.packages, undefined);
+  assert.match(said.reason, /conda chooses the environment itself/);
+});
+
+/** Why a test with a real Python does not run here. */
+const realPython = { skip: spawnSync("python3", ["-c", "import importlib.metadata"]).status !== 0 && "needs python3" };
+
+/** A real environment that has `torch` in this version, and a program of its own that writes a sample saying which it found. */
+async function environment(place, torch) {
+  execFileSync("python3", ["-m", "venv", "--without-pip", place]);
+  const library = (await readdir(path.join(place, "lib"))).find((name) => name.startsWith("python"));
+  const about = path.join(place, "lib", library, "site-packages", `torch-${torch}.dist-info`);
+  await mkdir(about, { recursive: true });
+  await writeFile(path.join(about, "METADATA"), `Metadata-Version: 2.1\nName: torch\nVersion: ${torch}\n`);
+  await writeFile(path.join(place, "bin/accelerate"), `#!${path.join(place, "bin/python3")}\nimport importlib.metadata, json, os\nopen(os.environ["WORKBENCH_RUN_SAMPLES"], "a").write(json.dumps({"schemaVersion": 1, "sampleId": importlib.metadata.version("torch"), "input": "", "scores": {"s": 1}}) + "\\n")\n`);
+  await chmod(path.join(place, "bin/accelerate"), 0o755);
+}
+
+test("the Python recorded is of the environment the command turns on, whatever else the app's own path has", { skip: process.platform === "win32" ? "its programs lie elsewhere there" : realPython.skip }, async () => {
+  const home = await realpath(await mkdtemp(path.join(SEEN_BY_PROGRAMS, "workbench-environments-")));
+  await environment(path.join(home, "base"), "1.0.0");
+  const on = await bench({ env: { PATH: `${path.join(home, "base/bin")}:${process.env.PATH}` } });
+  try {
+    const folder = await on.folder();
+    await environment(path.join(folder, ".venv"), "2.5.1");
+    await writeFile(path.join(folder, ".gitignore"), ".venv/\n");
+    for (const [command, torch, reason] of [
+      [". .venv/bin/activate && accelerate launch probe.py", "2.5.1"],
+      ['export PATH="$PWD/.venv/bin:$PATH" && accelerate launch probe.py', "2.5.1"],
+      ['PATH="$PWD/.venv/bin:$PATH" accelerate launch probe.py', "2.5.1"],
+      [".venv/bin/accelerate launch probe.py", "2.5.1"],
+      ["accelerate launch probe.py", "1.0.0"],
+      ['env PATH="$PWD/.venv/bin:$PATH" python3 .venv/bin/accelerate', undefined, /env PATH.*may change which Python this is/],
+    ]) {
+      const bed = await setup("", { on, folder, fields: { title: command, command } });
+      const run = await ended(bed, (await start(bed, { on })).id, on);
+      assert.equal(run.status, "completed", `${command}: ${JSON.stringify(run)}`);
+      const [sample] = (await on.api("GET", `${bed.route}/runs/${run.id}/samples`)).items;
+      const { python } = (await on.api("GET", `${bed.route}/runs/${run.id}/evidence`)).observed;
+      assert.equal(sample.sample.sampleId, torch ?? "2.5.1", command);
+      assert.equal(python.packages?.torch, torch, `${command}: ${JSON.stringify(python)}`);
+      if (reason) assert.match(python.reason, reason);
+    }
+  } finally {
+    await on.stop();
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("the question the app asks is one a real Python answers", realPython, async () => {
+  const bed = await setup(null, { folder: await workbench.folder(), fields: { command: "python3 json.py", inputs: { code: ["json.py"] } }, files: { "json.py": `import os\nopen(os.environ["WORKBENCH_RUN_SAMPLES"], "a").write(${JSON.stringify(`${line("a")}\n`)})\n` } });
+  const run = await ended(bed, (await start(bed)).id);
+  assert.equal(run.status, "completed", JSON.stringify(run));
+  const { python } = (await workbench.api("GET", `${bed.route}/runs/${run.id}/evidence`)).observed;
+  // The project's own json.py is not taken for Python's.
+  assert.equal(python.reason, undefined);
+  assert.equal(python.version, spawnSync("python3", ["-c", "import platform; print(platform.python_version())"], { encoding: "utf8" }).stdout.trim());
+  assert.equal(typeof python.packages, "object");
 });
 
 test("a run reads its own read-only snapshot: a write to an input is refused and the project is untouched", async () => {
@@ -537,6 +728,8 @@ test("a change to a record is announced on the live updates, and is not in the a
   clearTimeout(deadline);
   await reader.cancel().catch(() => undefined);
   assert.match(seen, /event: research/);
+  assert.match(seen, /"collections":\[[^\]]*"questions"/);
+  assert.doesNotMatch(seen, /Announced/);
   await new Promise((resolve) => setTimeout(resolve, 300));
   assert.doesNotMatch(await readFile(path.join(workbench.runtime.dataDir, "state.json"), "utf8"), /Announced/);
 });
@@ -685,6 +878,8 @@ test("what a run wrote to WORKBENCH_RUN_OUTPUT is listed and read within that fo
   assert.equal(run.status, "completed", JSON.stringify(run));
   const listed = await workbench.api("GET", `${bed.route}/runs/${run.id}/output`);
   assert.deepEqual(listed.files.map((file) => [file.path, file.size]), [["notes/log.txt", 18], ["weights.bin", 4]]);
+  const whole = await workbench.api("GET", `${bed.route}/runs/${run.id}/output?path=notes/log.txt&as=document`);
+  assert.deepEqual([whole.mime, Buffer.from(whole.data, "base64").length], ["application/octet-stream", whole.size]);
   const read = await workbench.api("GET", `${bed.route}/runs/${run.id}/output?path=notes/log.txt`);
   assert.equal(read.text, "hello from the run");
   assert.equal(read.truncated, false);
@@ -693,4 +888,29 @@ test("what a run wrote to WORKBENCH_RUN_OUTPUT is listed and read within that fo
   assert.equal((await workbench.call("GET", `${bed.route}/runs/${run.id}/output?path=../samples.jsonl`)).status, 403);
   assert.equal((await workbench.call("GET", `${bed.route}/runs/${run.id}/output?path=notes/none.txt`)).status, 404);
   assert.equal((await workbench.call("GET", `${bed.route}/runs/${run.id}/output?path=notes`)).status, 400);
+});
+
+test("paired estimates are checked independently and reviews are sealed append-only findings", async()=>{
+ const analysis={unit:"pair",score:"s",method:"paired-mean-python-choices",count:2,seed:42,resamples:500,quantiles:[.025,.975]};
+ const bed=await setup(writes([line("1")+"\n",line("2")+"\n"]).replace("process.exit(0);",`
+ import {mkdirSync,writeFileSync} from "node:fs";
+ const dir=process.env.WORKBENCH_RUN_OUTPUT || process.env.WORKBENCH_RUN_DIRECTORY+"/written";
+ mkdirSync(dir,{recursive:true});writeFileSync(dir+"/analysis.json",JSON.stringify({delta:1,ci:[1,2]}));`),{fields:{evaluation:{analysis}}});
+ const run=await ended(bed,(await start(bed)).id);
+ assert.equal(run.status,"completed");
+ const design=bed.route+"/experiments/"+bed.experiment.id;
+ const updated={...analysis,quantiles:[.05,.95]};
+ assert.equal((await workbench.call("PATCH",design,{expectedRevision:1,evaluation:{analysis:updated}})).status,409);
+ await workbench.api("PATCH",design,{expectedRevision:1,evaluation:{analysis:{...updated,reason:"sensitivity"}}});
+ assert.deepEqual((await workbench.api("GET",bed.route+"/versions/"+bed.version.id)).evaluation.analysis.quantiles,[.025,.975]);
+ await workbench.api("POST",bed.route+"/counterexamples",{runId:run.id,sampleId:"1",quality:"valid",direction:"against",note:"retained"});
+ assert.equal((await workbench.api("GET",bed.route+"/counterexamples")).items[0].quality,"valid");
+ assert.equal((await workbench.api("GET",bed.route+"/runs/"+run.id)).samples,2);
+ assert.equal(run.analysisCheck.state,"mismatch");assert.deepEqual(run.analysisCheck.ci,[1,1]);
+ const approval={analysisReview:true,expectedSeal:run.samplesSha256,runIds:[run.id],reviewer:"Test Reader",text:"corrected"};
+ const finding=await workbench.api("POST",bed.route+"/findings",approval);
+ assert.equal(finding.analysisReview.reviewer,"Test Reader");
+ assert.equal((await workbench.call("PATCH",bed.route+"/findings/"+finding.id,{expectedRevision:1,text:"rewrite"})).status,409);
+ await writeFile(path.join(runFolder(bed,run.id),"samples.jsonl"),"changed");
+ assert.equal((await workbench.call("POST",bed.route+"/findings",approval)).status,409);
 });

@@ -307,6 +307,21 @@ impl Kernel {
             .ok_or_else(|| CoreError::new(410, "This checkpoint's saved copy is missing"))
     }
 
+    /// Whether a file is no longer as a run left it: somebody else wrote it since. Not for a file it has not changed.
+    pub(crate) async fn changed_since(&self, run_id: &str, root: &Path, file: &str) -> bool {
+        let shown = root.to_string_lossy();
+        let left = self.find_run(run_id).and_then(|run| {
+            let checkpoint = run.get("checkpoint")?;
+            let files = checkpoint.get("files")?.as_array()?;
+            let entry = files.iter().find(|item| text(item, "path") == file)?;
+            (text(checkpoint, "root") == shown && text(entry, "review") != "reverted")
+                .then(|| entry.get("after").cloned())
+        });
+        let Some(left) = left else { return false };
+        let now = read_bytes(&root.join(file)).await;
+        now.map(|bytes| sha256(&bytes)).as_deref() != left.as_ref().and_then(Value::as_str)
+    }
+
     pub(crate) async fn capture_before(
         &self,
         run_id: &str,

@@ -10,14 +10,26 @@ export function useFollow<Pane extends HTMLElement>(key: unknown) {
   useEffect(() => {
     const element = pane.current;
     if (!element) return undefined;
-    // Decided when the content changes, from how long it was before: a scroll event can arrive later than the change it precedes.
+    // Decided when the content or the pane changes, from how it stood before: a scroll event can arrive later than the change it
+    // precedes, and a pane that changed its height (the message box under it grew) may have been moved along with it.
     let length = element.scrollHeight;
+    let height = element.clientHeight;
+    let top = element.scrollTop;
+    const remember = () => {
+      if (element.clientHeight === height) top = element.scrollTop;
+    };
     const keepUp = () => {
-      const reading = isAtEnd({ scrollTop: element.scrollTop, clientHeight: element.clientHeight, scrollHeight: length });
-      if (reading) element.scrollTop = element.scrollHeight;
+      // Hidden, it says nothing about where the reader is.
+      if (!element.clientHeight) return;
+      const stood = element.clientHeight === height ? element.scrollTop : top;
+      if (isAtEnd({ scrollTop: stood, clientHeight: height, scrollHeight: length })) element.scrollTop = element.scrollHeight;
       length = element.scrollHeight;
+      height = element.clientHeight;
+      top = element.scrollTop;
     };
     element.scrollTop = element.scrollHeight;
+    top = element.scrollTop;
+    element.addEventListener("scroll", remember, { passive: true });
     // Anything can make it longer: a new turn, a step opening, text arriving, or the pane itself changing size.
     const changes = new MutationObserver(keepUp);
     changes.observe(element, { childList: true, subtree: true, characterData: true, attributes: true });
@@ -26,6 +38,7 @@ export function useFollow<Pane extends HTMLElement>(key: unknown) {
     return () => {
       changes.disconnect();
       resizes.disconnect();
+      element.removeEventListener("scroll", remember);
     };
   }, [key]);
   return pane;

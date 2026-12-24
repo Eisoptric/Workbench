@@ -15,8 +15,9 @@ export const Dialog = DialogPrimitive.Root;
 export function DialogContent({ className, children, ...props }: DialogPrimitive.Popup.Props) {
   return (
     <DialogPrimitive.Portal>
-      <DialogPrimitive.Backdrop data-slot="dialog-overlay" className="fixed inset-0 isolate z-50 bg-black/25" />
-      <DialogPrimitive.Popup data-slot="dialog-content" className={classes("fixed top-1/2 left-1/2 z-50 grid w-full max-w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 grid-cols-[minmax(0,1fr)] gap-6 rounded-xl bg-popover p-6 text-sm text-popover-foreground ring-1 ring-foreground/10 outline-none sm:max-w-md", className)} {...props}>
+      {/* Also over a dialog it was opened from, which would otherwise stand at full strength around it. */}
+      <DialogPrimitive.Backdrop forceRender data-slot="dialog-overlay" className="fixed inset-0 isolate z-50 animate-[scrim-in_.15s_ease-out] bg-(--scrim)" />
+      <DialogPrimitive.Popup data-slot="dialog-content" className={classes("fixed top-1/2 left-1/2 z-50 grid w-full max-w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 animate-[float-in_.18s_var(--ease)] grid-cols-[minmax(0,1fr)] gap-6 rounded-xl bg-popover p-6 text-sm text-popover-foreground shadow-lg ring-1 ring-foreground/8 outline-none sm:max-w-md", className)} {...props}>
         {children}
       </DialogPrimitive.Popup>
     </DialogPrimitive.Portal>
@@ -25,7 +26,7 @@ export function DialogContent({ className, children, ...props }: DialogPrimitive
 
 /** A dialog's title and what it is about. */
 export function DialogHeader({ className, ...props }: ComponentProps<"div">) {
-  return <div data-slot="dialog-header" className={classes("flex flex-col gap-1", className)} {...props} />;
+  return <div data-slot="dialog-header" className={classes("flex flex-col gap-1.5", className)} {...props} />;
 }
 
 /** A dialog's buttons. */
@@ -35,7 +36,7 @@ export function DialogFooter({ className, ...props }: ComponentProps<"div">) {
 
 /** A dialog's title, which names it for assistive technology. */
 export function DialogTitle({ className, ...props }: DialogPrimitive.Title.Props) {
-  return <DialogPrimitive.Title data-slot="dialog-title" className={classes("text-base font-medium", className)} {...props} />;
+  return <DialogPrimitive.Title data-slot="dialog-title" className={classes("text-base font-semibold", className)} {...props} />;
 }
 
 /** A line under a dialog's title, which describes it for assistive technology. */

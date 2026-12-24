@@ -11,7 +11,7 @@ use std::time::{Duration, SystemTime};
 use serde_json::{Value, json};
 use tokio::sync::{Notify, oneshot};
 pub(crate) use workbench_programs::{Answer, Progress, ask_program, platform};
-use workbench_programs::{fetch_resumable, make_executable, sha512_base64, untar};
+use workbench_programs::{make_executable, sha512_base64, untar};
 
 use crate::agent_sessions::SkillsBridge;
 use crate::records::text;
@@ -129,6 +129,11 @@ impl Kernel {
 
     /// The app's own download first (the tested version), then the system's.
     pub(crate) fn resolve_program(&self, id: &str) -> Option<(PathBuf, &'static str)> {
+        if id == "codex"
+            && let Some(cli) = crate::codex::external_codex()
+        {
+            return (cli.is_absolute() && cli.is_file()).then_some((cli, "system"));
+        }
         let workbench = self.program_package(id).and_then(|item| {
             binary_in(
                 id,
@@ -288,7 +293,7 @@ impl Kernel {
             &format!("Downloading {} {version}", label(id)),
         );
         let size = item.get("size").and_then(Value::as_u64).unwrap_or(0);
-        fetch_resumable(text(item, "url"), size, &archive, progress, |last_error| {
+        crate::download::download(text(item, "url"), size, &archive, progress, |last_error| {
             log(
                 "admin",
                 "warning",

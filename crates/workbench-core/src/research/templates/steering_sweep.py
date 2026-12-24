@@ -49,7 +49,8 @@ def load_model(name):
         from transformers import AutoModelForCausalLM, AutoTokenizer
     except ImportError as error:
         raise SystemExit("steering_sweep.py needs torch and transformers: pip install torch transformers") from error
-    model = AutoModelForCausalLM.from_pretrained(name).eval().to("cuda" if torch.cuda.is_available() else "cpu")
+    device = "cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu"
+    model = AutoModelForCausalLM.from_pretrained(name).eval().to(device)
     return AutoTokenizer.from_pretrained(name), model
 
 
@@ -83,7 +84,7 @@ def residuals(model, tokenizer, prompts, layer, position):
 def steer(model, layer, vector):
     """A hook adding `vector` at every position of the residual stream leaving block `layer`; returns its handle."""
     import torch
-    added = torch.as_tensor(vector, device=model.device)
+    added = torch.as_tensor(np.asarray(vector, dtype=np.float32), device=model.device)  # Apple's GPU has no 64-bit floats
 
     def hook(module, inputs, output):
         if isinstance(output, tuple):

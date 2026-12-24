@@ -98,7 +98,7 @@ test("inspection sessions and notebooks are reached through the tools, and say w
   assert.match(await refused(setup, "research_inspect", { action: "features", modelId: "m", prompt: "a", layer: 1 }), /runId/);
   const status = await call(setup, "research_read", { what: "notebook", path: "explore.ipynb" });
   assert.ok(status && typeof status === "object");
-  assert.match(await refused(setup, "research_notebook", { action: "run", path: "explore.ipynb" }), /cells/);
+  assert.match(await refused(setup, "research_notebook", { action: "run", path: "explore.ipynb" }), /no code cells/);
 });
 
 test("an Ask chat reads the new things and is refused every new tool that writes", async () => {

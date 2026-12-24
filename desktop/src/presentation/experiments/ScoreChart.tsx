@@ -1,7 +1,8 @@
-import { useState } from "react";
+import { useState, type CSSProperties } from "react";
 import { Choice } from "../ui/base/Field.js";
+import { classes } from "../ui/base/classes.js";
 import { t } from "../../domain/i18n.js";
-import { comparisonText, lineageOrder, scoreText, type Comparison, type ExperimentRun, type FrozenVersion, type ModelNode, type RunSummary } from "../../domain/research.js";
+import { comparisonText, lineageOrder, scoreCell, scoreText, type Comparison, type ExperimentRun, type FrozenVersion, type ModelNode, type RunSummary } from "../../domain/research.js";
 
 /** One bar: a model in a run, and whether it measured the same way as the first bar. */
 interface Bar {
@@ -49,45 +50,67 @@ export function ScoreChart(props: { projectId: string; runs: ExperimentRun[]; ve
   );
   const shared = bars.filter((bar) => bar.comparison?.result === "comparable");
   const apart = bars.filter((bar) => bar.comparison?.result !== "comparable");
-  const widest = Math.max(...shared.map((bar) => Math.abs(bar.mean ?? 0)), Number.EPSILON);
+  const scores = shared.map((bar) => bar.mean ?? 0);
+  const lowest = Math.min(0, ...scores);
+  const span = Math.max(0, ...scores) - lowest || 1;
+  // Where versions have several models each, a little room says where one ends and the next begins.
+  const several = new Set(shared.map((bar) => bar.version)).size < shared.length;
+  const begins = (index: number) => several && index > 0 && shared[index - 1].version !== shared[index].version;
 
   return (
-    <>
-      <h2 className="mt-5! mb-2 text-sm font-semibold">{t("Mean score")}</h2>
-      <figure className="m-0 flex flex-col gap-2.5 rounded-lg bg-panel px-3.5 py-3" data-tour="experiments-score" aria-label={t("Mean {scorer} of each model", { scorer: chosen })}>
+    <figure className="m-0 rounded-lg bg-card px-4 pt-3.5 pb-4" data-tour="experiments-score" aria-label={t("Mean {scorer} of each model", { scorer: chosen })}>
+      <div className="mb-3 flex flex-wrap items-start justify-between gap-x-6 gap-y-2">
+        <figcaption>
+          <h2 className="text-sm font-semibold">{t("Mean score")}</h2>
+          <p className="text-xs text-muted-foreground">{t("{scorer}, measured the same way as the newest run", { scorer: chosen })}</p>
+        </figcaption>
         {scorers.length > 1 ? (
-          <Choice label={t("Scorer")} className="max-w-[220px]" value={chosen} options={scorers.map((name) => ({ value: name, label: name }))} onChange={setScorer} />
-        ) : (
-          <figcaption className="text-xs text-muted-foreground">{t("{scorer}, measured the same way as the newest run", { scorer: chosen })}</figcaption>
-        )}
-        <div className="flex flex-col gap-1">
-          {shared.map((bar) => (
-            <div className="grid min-h-[26px] grid-cols-[minmax(90px,200px)_minmax(60px,1fr)_56px_minmax(60px,110px)] items-center gap-2 text-xs" key={bar.key} title={t("{label}, v{version}: {score} from {count} samples", { label: bar.label, version: bar.version, score: scoreText(bar.mean), count: bar.count })}>
-              <span className="truncate">
-                {bar.label} <span className="text-muted-foreground">v{bar.version}</span>
-              </span>
-              <span className="block h-3.5 rounded-[3px] bg-muted">
-                <span className="block h-3.5 rounded-r-[4px] bg-primary" style={{ width: `${(Math.abs(bar.mean ?? 0) / widest) * 100}%` }} />
-              </span>
-              <span className="text-right font-mono">{scoreText(bar.mean)}</span>
-              <span className="text-muted-foreground">
-                n = {bar.count}
-                {bar.errors ? `, ${t("{count} errors", { count: bar.errors })}` : ""}
-              </span>
+          <Choice ariaLabel={t("Scorer")} triggerClassName="w-auto min-w-36" value={chosen} options={scorers.map((name) => ({ value: name, label: name }))} onChange={setScorer} />
+        ) : null}
+      </div>
+      {shared.map((bar, index) => (
+        <div
+          key={bar.key}
+          className={classes("grid min-h-7 grid-cols-[minmax(90px,220px)_minmax(60px,1fr)_64px_var(--counts)] items-center gap-3 text-xs", begins(index) && "mt-2.5")}
+          style={{ "--counts": shared.some((item) => item.errors) ? "124px" : "72px" } as CSSProperties}
+          title={t("{label}, v{version}: {score} from {count} samples", { label: bar.label, version: bar.version, score: scoreText(bar.mean), count: bar.count })}
+        >
+          <span className="truncate">
+            {bar.label} <span className="text-muted-foreground">v{bar.version}</span>
+          </span>
+          <span className="relative self-stretch">
+            {/* Zero is one line down the whole chart; a score below it goes the other way. */}
+            <span className={classes("absolute bottom-0 w-px bg-input", begins(index) ? "-top-2.5" : "top-0")} style={{ left: `${(-lowest / span) * 100}%` }} />
+            <span
+              className={classes("absolute top-1/2 h-2.5 -translate-y-1/2 bg-series-1", (bar.mean ?? 0) < 0 ? "rounded-l-[4px]" : "rounded-r-[4px]")}
+              style={{ left: `${((Math.min(0, bar.mean ?? 0) - lowest) / span) * 100}%`, width: `${(Math.abs(bar.mean ?? 0) / span) * 100}%` }}
+            />
+          </span>
+          <button
+            type="button"
+            className="cursor-pointer text-right font-medium tabular-nums hover:underline disabled:cursor-default disabled:no-underline"
+            title={t("Copy full value") + " · " + bar.mean}
+            disabled={bar.mean === null}
+            onClick={() => void navigator.clipboard.writeText(String(bar.mean))}
+          >
+            {scoreCell(bar.mean)}
+          </button>
+          <span className="text-right text-muted-foreground tabular-nums">
+            n = {bar.count}
+            {bar.errors ? `, ${t("{count} errors", { count: bar.errors })}` : ""}
+          </span>
+        </div>
+      ))}
+      {apart.length ? (
+        <div className="mt-3 border-t border-border pt-3 text-xs">
+          <div className="text-wait">{t("Not on this chart, because they were not measured the same way:")}</div>
+          {apart.map((bar) => (
+            <div key={bar.key} className="mt-0.5 text-muted-foreground">
+              {[`${bar.label} v${bar.version}`, scoreText(bar.mean), bar.comparison ? comparisonText(bar.comparison) : ""].filter(Boolean).join(" · ")}
             </div>
           ))}
         </div>
-        {apart.length ? (
-          <div className="flex flex-col gap-0.5">
-            <div className="text-xs text-wait">{t("Not on this chart, because they were not measured the same way:")}</div>
-            {apart.map((bar) => (
-              <div key={bar.key} className="text-xs text-muted-foreground">
-                {bar.label} v{bar.version}: {scoreText(bar.mean)}. {bar.comparison ? comparisonText(bar.comparison) : ""}
-              </div>
-            ))}
-          </div>
-        ) : null}
-      </figure>
-    </>
+      ) : null}
+    </figure>
   );
 }

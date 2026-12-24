@@ -88,6 +88,13 @@ impl Kernel {
         source: &Path,
         writable: &[String],
     ) -> Command {
+        // A chat's own copy of the project uses the project's environment, which it has no copy of.
+        let home = self.research_source(project, None).ok();
+        let readable: Vec<String> = home
+            .filter(|home| home != source)
+            .map(|home| home.to_string_lossy().into_owned())
+            .into_iter()
+            .collect();
         let invocation = super::isolation::research_invocation(
             self.project_sandbox(project),
             self.store.root(),
@@ -95,7 +102,7 @@ impl Kernel {
             args.to_vec(),
             source,
             writable,
-            &[],
+            &readable,
         );
         let mut command = Command::new(&invocation.file);
         command.args(&invocation.args);
@@ -112,18 +119,19 @@ impl Kernel {
     /// The project's interpreter with `args`, sandboxed like any other research program. The interpreter is named in the
     /// project's own files, which a cloned repository brings, and even an installed one runs the `.pth` files of the
     /// environment it belongs to as it starts: the sandbox, not the choice of interpreter, is what keeps it from the app's
-    /// data and the user's credentials.
+    /// data and the user's credentials. `source` is the folder it may write to: the project's, or a chat's own copy of it.
     pub(super) fn interpreter_command(
         &self,
         project: &str,
         python: &str,
         args: &[String],
+        source: &Path,
         cwd: &Path,
     ) -> Result<Command, CoreError> {
         let program = interpreter_program(python, cwd)?;
-        let source = self.research_source(project, None)?;
-        Ok(self.research_command(project, &program, args, &source, &[]))
+        Ok(self.research_command(project, &program, args, source, &[]))
     }
+
     /// The environment record: the interpreter the person set, what it last reported, and the lock files found now.
     pub async fn research_environment(&self, project: &str) -> Result<Value, CoreError> {
         let records = self.records_folder(project).await?;
@@ -229,11 +237,57 @@ impl Kernel {
         self.research_environment(project).await
     }
 
+    /// A new project needs no interpreter change for a standard-library experiment.
+    /// Probe the runtime's Python in isolated mode, without loading project modules or saving a selection.
+    pub(super) async fn check_for_study(&self, project: &str) -> Result<Value, CoreError> {
+        let environment = self.research_environment(project).await?;
+        if environment["python"].is_string() || environment["suggestedPython"].is_string() {
+            return self.research_check_environment(project).await;
+        }
+        let source = self.research_source(project, None)?;
+        let python = environment
+            .pointer("/tools/python3")
+            .and_then(Value::as_str)
+            .filter(|path| Path::new(path).is_absolute() && !Path::new(path).starts_with(&source))
+            .ok_or_else(|| {
+                CoreError::new(
+                    422,
+                    "No system Python 3 is available. Choose an interpreter in Environment.",
+                )
+            })?;
+        let args = [
+            "-I",
+            "-S",
+            "-B",
+            "-c",
+            "import sys; print(sys.version.split()[0])",
+        ]
+        .map(str::to_owned);
+        let mut command = self.research_command(project, python, &args, &source, &[]);
+        command.stdin(Stdio::null()).kill_on_drop(true);
+        let output = tokio::time::timeout(std::time::Duration::from_secs(10), command.output())
+            .await
+            .map_err(|_| CoreError::new(422, "The system Python check timed out."))??;
+        if !output.status.success() {
+            return Err(CoreError::new(
+                422,
+                "The system Python check failed. Choose an interpreter in Environment.",
+            ));
+        }
+        Ok(json!({
+            "temporary": true,
+            "checkedWith": python,
+            "report": {"executable": python, "version": String::from_utf8_lossy(&output.stdout).trim()},
+            "note": "Only the system Python version was checked. No project setting changed. For standard-library runs, start the experiment command with this interpreter. Do not call set."
+        }))
+    }
+
     /// Asks the interpreter what it is and has, and keeps the answer in the record.
     pub async fn research_check_environment(&self, project: &str) -> Result<Value, CoreError> {
         let python = self.research_python(project).await?;
         let source = self.research_source(project, None)?;
-        let mut command = self.interpreter_command(project, &python, &["-".to_owned()], &source)?;
+        let mut command =
+            self.interpreter_command(project, &python, &["-".to_owned()], &source, &source)?;
         let mut child = command
             .current_dir(&source)
             .stdin(Stdio::piped())

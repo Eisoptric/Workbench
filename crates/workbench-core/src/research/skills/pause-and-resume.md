@@ -21,7 +21,7 @@ research_run { action: "resume", run: "<id>", attempt: 1 }                      
 research_run { action: "resume", run: "<id>", checkpoint: "written/step-2000", step: 2000 }
 ```
 - Only a run that is `stopped`, `interrupted` or `failed` can be resumed. A completed run has nothing left; a paused one is continued.
-- The new run runs the same frozen version. If its code, data or models changed since, freeze a new version and start that instead: that is not a resume.
+- The new run runs the same frozen version, even when the project has changed since. To run changed code, freeze a new version and start that instead: that is not a resume. Data or local weights that changed since refuse it.
 - The new run says `resumes: "<id>"` and what it `carried`, and its evidence records the same with a hash.
 - Before resuming a failed run, find out why it failed (see `run-failures`). Resuming a crash that will happen again wastes the time a resume saves.
 - A repeated call with the same `attempt` starts nothing. Use a new attempt to resume the same run again.

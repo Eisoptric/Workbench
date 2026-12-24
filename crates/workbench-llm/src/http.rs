@@ -11,6 +11,8 @@ use workbench_telemetry::network::{SendNoted, client_builder};
 
 /// How long one request may take: a long answer from a slow model, as the providers' own SDKs allow.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(600);
+/// How many tokens a second the slowest model writes that is waited for: one on a computer without a large card.
+const SLOWEST: u64 = 5;
 /// More attempts after the first, and how long a provider's Retry-After is believed.
 const RETRIES: u32 = 2;
 const MAX_RETRY_AFTER: Duration = Duration::from_secs(30);
@@ -41,17 +43,35 @@ impl LlmError {
 
     fn from_transport(error: &reqwest::Error) -> Self {
         // A request that never got an answer. The address is left out, since a custom endpoint may hold anything.
-        let message = format!("could not reach the model: {}", without_address(error));
+        let message = if error.is_timeout() && !error.is_connect() {
+            "the model did not finish its reply in the time the app waits for one. Ask for less at once, or choose a faster model".to_owned()
+        } else {
+            format!("could not reach the model: {}", without_address(error))
+        };
         Self {
             status: None,
             message,
+            // One that got through and had no answer in all that time would have none the next time either.
             transient: error.is_connect()
-                || error.is_timeout()
-                || error.is_request()
-                || error.is_body(),
+                || !error.is_timeout() && (error.is_request() || error.is_body()),
             retry_after: None,
         }
     }
+}
+
+/// How long a request may take: as long as a slow model needs for the longest reply that it asks for.
+fn time_for(body: &Value) -> Duration {
+    let asked = [
+        "/max_tokens",
+        "/max_completion_tokens",
+        "/max_output_tokens",
+        "/generationConfig/maxOutputTokens",
+    ];
+    let longest = asked
+        .iter()
+        .filter_map(|field| body.pointer(field)?.as_u64())
+        .max();
+    REQUEST_TIMEOUT.max(Duration::from_secs(longest.unwrap_or(0) / SLOWEST))
 }
 
 fn without_address(error: &reqwest::Error) -> String {
@@ -127,7 +147,7 @@ impl Http {
         })?;
         let mut attempt = 0;
         loop {
-            let request = self.post(url, headers, &bytes).timeout(REQUEST_TIMEOUT);
+            let request = self.post(url, headers, &bytes).timeout(time_for(body));
             let error = match Self::answer(request).await {
                 Ok(value) => return Ok(value),
                 Err(error) => error,

@@ -7,7 +7,9 @@ description: Run a frozen experiment on the SSH host the person configured, leav
 The app can start a frozen version on an existing Linux or macOS host over SSH and follow it while the app is closed. It does not provision machines or copy the project there.
 
 ## What is the person's
-The host itself: its address and working folder, set in Environment, with the person's own SSH configuration and host keys, and installing the app's worker there. You never set or change the host, never install anything on it, and never handle SSH keys or passwords. If no host is configured, say what you would run there and ask the person to set one.
+The host itself: its address and working folder, set in Environment, with the person's own SSH configuration and host keys, and installing the app's worker there. You never set or change the host, never install anything on it, and never handle SSH keys or passwords. If no host is configured, say what you would run there and ask the person to set one, or rent one (`gputw-machines`) or hand the run to Colab (`colab-notebooks`).
+
+The one exception is a machine you rented with `research_compute` and connected to: nobody else set it up, so you may install the worker and put the code there. See `gputw-machines`. You still never handle SSH keys or passwords.
 
 ## Before starting
 1. `research_read` with `what: "remote"`: the configured host, and the remote runs so far.
@@ -20,6 +22,7 @@ The host itself: its address and working folder, set in Environment, with the pe
 - `research_remote` with `action: "start"`, `version`, `attempt` and `timeoutSeconds` (up to 7 days). It returns at once.
 - Follow it with `research_wait`, as a local run. A disconnected worker may still be computing: its status says so.
 - Stop it with `research_run` and `action: "stop"`. The stop stays pending until the worker acknowledges it.
+- "This worker is the app …" in `remoteError`: the app was updated since. A run that is going goes on there. Ask the person to press **Connect** and **Install worker** in Environment, and its results come in.
 - A new `attempt` is a new run. A run that was lost on the host is reported as interrupted and never started again on its own.
 
 ## When the host differs
@@ -31,4 +34,4 @@ version (with git, say) or you freeze a new version from what should run.
 It ran from a snapshot the host built and checked against the version. `what: "evidence"` shows it, with
 `executor: "ssh"`. That is what the host's worker recorded: the app here did not see the files itself. The host runs it
 in its own sandbox when it has one (bubblewrap on Linux); `observed.sandbox` says whether it did, and why not if not.
-Files written to `WORKBENCH_RUN_OUTPUT` stay on the host, in the job's `written/` folder. Say where it ran in any finding. Outputs stream back over one SSH connection while the run goes on, with hash checks at the end; a resume checkpoint reaches the program as `WORKBENCH_RESUME_FROM`, and the program must load its own state.
+Files of up to 1 MiB written to `WORKBENCH_RUN_OUTPUT` are here when the run has ended; `what: "output"` lists the larger ones with `here: false`, and brings one of up to 16 MiB when you read it. Say where it ran in any finding. Outputs stream back over one SSH connection while the run goes on, with hash checks at the end; a resume checkpoint reaches the program as `WORKBENCH_RESUME_FROM`, and the program must load its own state.

@@ -1,0 +1,2 @@
+# The example study is known by the hashes of its files: they are the same on every system.
+crates/workbench-core/src/research/example/** -text

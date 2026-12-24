@@ -143,41 +143,55 @@ pub fn client_builder() -> ClientBuilder {
 pub trait SendNoted {
     /// Sends it, as a client span of the active trace that the server is told about.
     fn send_noted(self) -> impl Future<Output = reqwest::Result<Response>> + Send;
+
+    /// Sends it, as a client span that the server is told nothing of: for a public service, which is sent what is asked of
+    /// it and no more.
+    fn send_noted_alone(self) -> impl Future<Output = reqwest::Result<Response>> + Send;
 }
 
 impl SendNoted for RequestBuilder {
     async fn send_noted(self) -> reqwest::Result<Response> {
-        let (client, request) = self.build_split();
-        let mut request = request?;
-        note(request.method().as_str(), request.url());
-        let span = Span::start(
-            request.method().as_str().to_owned(),
-            Kind::Client,
-            json!({
-                "http.request.method": request.method().as_str(),
-                "server.address": request.url().host_str().unwrap_or_default(),
-                "server.port": request.url().port_or_known_default(),
-            }),
-        );
-        if let Some(context) = span.context()
-            && let Ok(value) = HeaderValue::from_str(&context.traceparent())
-        {
-            request.headers_mut().insert("traceparent", value);
-        }
-        #[allow(clippy::disallowed_methods)]
-        let answer = client.execute(request).await;
-        match &answer {
-            Ok(response) => {
-                let status = response.status().as_u16();
-                span.set("http.response.status_code", status);
-                if status >= 400 {
-                    span.error_status();
-                }
-            }
-            Err(_) => span.fail("The request failed", "request_failed"),
-        }
-        answer
+        send(self, true).await
     }
+
+    async fn send_noted_alone(self) -> reqwest::Result<Response> {
+        send(self, false).await
+    }
+}
+
+/// Sends a request on the record and in a span of its own, which the server is told of when `traced`.
+async fn send(builder: RequestBuilder, traced: bool) -> reqwest::Result<Response> {
+    let (client, request) = builder.build_split();
+    let mut request = request?;
+    note(request.method().as_str(), request.url());
+    let span = Span::start(
+        request.method().as_str().to_owned(),
+        Kind::Client,
+        json!({
+            "http.request.method": request.method().as_str(),
+            "server.address": request.url().host_str().unwrap_or_default(),
+            "server.port": request.url().port_or_known_default(),
+        }),
+    );
+    if traced
+        && let Some(context) = span.context()
+        && let Ok(value) = HeaderValue::from_str(&context.traceparent())
+    {
+        request.headers_mut().insert("traceparent", value);
+    }
+    #[allow(clippy::disallowed_methods)]
+    let answer = client.execute(request).await;
+    match &answer {
+        Ok(response) => {
+            let status = response.status().as_u16();
+            span.set("http.response.status_code", status);
+            if status >= 400 {
+                span.error_status();
+            }
+        }
+        Err(_) => span.fail("The request failed", "request_failed"),
+    }
+    answer
 }
 
 /// The same for what must not make a span: the requests that send spans away.

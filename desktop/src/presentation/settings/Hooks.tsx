@@ -3,12 +3,12 @@ import { useState } from "react";
 import { desktop } from "../../application/desktop";
 import { t } from "../../domain/i18n";
 import type { Hook, HookEvent, HookSet, Project } from "../../domain/model";
-import { Badge } from "../ui/base/Badge.js";
 import { Button } from "../ui/base/Button.js";
+import { classes } from "../ui/base/classes.js";
 import { Input } from "../ui/base/Input.js";
 import { Choice } from "../ui/base/Field.js";
 import { Explained } from "./Explained";
-import { FormHint, RowDescription, RowLabel, RuleCode, RuleEffect, RuleForm, RuleItem, RuleList, SectionTitle, SettingsCard, SettingsRow } from "./Parts";
+import { FormHint, REMOVE, ROW_END, RowActions, RowDescription, RowLabel, RULE_COLUMNS, RuleCode, RuleItem, RuleList, Section, SettingsCard, SettingsRow, Status } from "./Parts";
 
 const EVENTS: { id: HookEvent; label: string; hint: string }[] = [
   { id: "pre_tool", label: t("Before a tool"), hint: t("Exit 2 blocks the call (stderr goes to the agent). Print {\"decision\": \"allow\" | \"ask\" | \"deny\"} to skip the card, ask, or refuse.") },
@@ -16,20 +16,27 @@ const EVENTS: { id: HookEvent; label: string; hint: string }[] = [
   { id: "stop", label: t("When a turn ends"), hint: t("Exit 2 sends stderr back to the agent as a follow-up, at most twice per message (insist on green tests).") },
 ];
 
-/** Each event as its word on a hook's badge. */
+/** Each event as the word a hook is listed under. */
 const EVENT_WORDS: Record<HookEvent, string> = { pre_tool: t("pre tool"), post_tool: t("post tool"), stop: t("stop") };
 
-function HookList(props: { hooks: Hook[]; onRemove?: (index: number) => void }) {
-  if (!props.hooks.length) return <p className="text-xs text-muted-foreground">{t("No hooks.")}</p>;
+/** A hook's columns: when it runs, for which tools, the command, and taking it away. The form that adds one stands on the same. */
+const COLUMNS = "grid-cols-[158px_minmax(72px,104px)_minmax(0,1fr)_auto]";
+
+/** The same where hooks are only read, so with no form to match. */
+const READ_COLUMNS = "grid-cols-[92px_88px_minmax(0,1fr)]";
+
+/** Hooks, one to a line. Those a file or a plugin brings are only read here. */
+export function HookList(props: { hooks: Hook[]; onRemove?: (index: number) => void }) {
+  if (!props.hooks.length) return <RowDescription>{t("No hooks.")}</RowDescription>;
   return (
     <RuleList>
       {props.hooks.map((hook, index) => (
-        <RuleItem key={`${hook.event}:${hook.command}:${index}`}>
-          <RuleEffect kind="hook">{EVENT_WORDS[hook.event] ?? hook.event}</RuleEffect>
-          {hook.event !== "stop" ? <RuleCode>{hook.matcher || t("any tool")}</RuleCode> : null}
-          <RuleCode pattern title={hook.command}>{hook.command}</RuleCode>
+        <RuleItem className={props.onRemove ? COLUMNS : READ_COLUMNS} key={`${hook.event}:${hook.command}:${index}`}>
+          <span className="font-medium">{EVENT_WORDS[hook.event] ?? hook.event}</span>
+          {hook.event === "stop" ? <span /> : <RuleCode className="text-muted-foreground">{hook.matcher || t("any tool")}</RuleCode>}
+          <RuleCode>{hook.command}</RuleCode>
           {props.onRemove ? (
-            <Button type="button" variant="ghost" size="small" className="text-muted-foreground hover:bg-destructive/12 hover:text-destructive" onClick={() => props.onRemove!(index)} aria-label={t("Remove {command}", { command: hook.command })}>{t("Remove")}</Button>
+            <Button type="button" variant="ghost" size="small" className={classes(REMOVE, ROW_END)} onClick={() => props.onRemove!(index)} aria-label={t("Remove {command}", { command: hook.command })}>{t("Remove")}</Button>
           ) : null}
         </RuleItem>
       ))}
@@ -104,53 +111,61 @@ export function HooksPage(props: { projects: Project[]; onError: (message: strin
 
   const withFiles = props.projects.filter((project) => (projectSets[project.id] ?? []).length);
   return (
-    <div className="flex max-w-[760px] flex-col gap-5">
+    <>
       <Explained summary={t("A hook is a shell command that runs around an agent's tool calls, or when its turn ends.")}>
         <li>{t("It runs in the chat's project folder, and gets the event as JSON on stdin: the tool, its arguments and result, and the turn's answer.")}</li>
         <li>{t("Your hooks below run in every project.")}</li>
         <li>{t("A project can bring its own hooks file:")} <code>.workbench/hooks.json</code>. {t("The hooks in its Claude Code settings are read too (PreToolUse, PostToolUse and Stop):")} <code>.claude/settings.json</code>. {t("Those run only after you allow them here, and any change to the file asks again.")}</li>
       </Explained>
 
-      <div>
-        <SectionTitle>{t("Your hooks")}</SectionTitle>
+      <Section title={t("Your hooks")}>
         <SettingsCard>
           <SettingsRow stacked>
             <HookList hooks={userHooks} onRemove={(index) => void save(userHooks.filter((_, at) => at !== index))} />
-            <RuleForm
+            <form
+              className="flex flex-col gap-1.5"
               onSubmit={(formEvent) => {
                 formEvent.preventDefault();
                 if (!command.trim()) return;
                 void save([...userHooks, { event, ...(event !== "stop" && matcher.trim() ? { matcher: matcher.trim() } : {}), command: command.trim() }]).then(() => { setCommand(""); setMatcher(""); });
               }}
             >
-              <Choice ariaLabel={t("Hook event")} value={event} options={EVENTS.map((item) => ({ value: item.id, label: item.label }))} onChange={(next) => setEvent(next as HookEvent)} />
-              {event !== "stop" ? <Input className="w-55 flex-none" aria-label={t("Tools")} placeholder={t("tools: code, files, github_* (empty: all)")} value={matcher} onChange={(changeEvent) => setMatcher(changeEvent.target.value)} /> : null}
-              <Input className="w-55 flex-none font-mono" aria-label={t("Command")} placeholder="./scripts/check.sh" value={command} onChange={(changeEvent) => setCommand(changeEvent.target.value)} />
-              <Button type="submit" disabled={busy || !command.trim()}>{t("Add hook")}</Button>
+              <div className={classes(RULE_COLUMNS, event === "stop" ? "grid-cols-[158px_minmax(0,1fr)_auto]" : COLUMNS)}>
+                <Choice ariaLabel={t("Hook event")} value={event} options={EVENTS.map((item) => ({ value: item.id, label: item.label }))} onChange={(next) => setEvent(next as HookEvent)} />
+                {event !== "stop" ? <Input aria-label={t("Tools")} placeholder={t("any tool")} value={matcher} onChange={(changeEvent) => setMatcher(changeEvent.target.value)} /> : null}
+                <Input className="font-mono text-xs" aria-label={t("Command")} placeholder="./scripts/check.sh" value={command} onChange={(changeEvent) => setCommand(changeEvent.target.value)} />
+                <Button type="submit" disabled={busy || !command.trim()}>{t("Add hook")}</Button>
+              </div>
+              {event !== "stop" ? <FormHint>{t("tools: code, files, github_* (empty: all)")}</FormHint> : null}
               <FormHint>{EVENTS.find((item) => item.id === event)?.hint}</FormHint>
-            </RuleForm>
+            </form>
           </SettingsRow>
         </SettingsCard>
-      </div>
+      </Section>
 
-      <div>
-        <SectionTitle>{t("Project hooks")}</SectionTitle>
+      <Section title={t("Project hooks")}>
         <SettingsCard>
           {withFiles.length ? withFiles.map((project) => (projectSets[project.id] ?? []).map((set) => (
             <SettingsRow stacked key={`${project.id}:${set.path}`}>
-              <div className="flex flex-wrap items-center gap-2">
-                <RowLabel className="min-w-0 flex-1">{project.name} · <code>{set.path}</code></RowLabel>
-                <Badge tone={set.approved ? "good" : "wait"}>{set.approved ? t("Allowed") : t("Not running: needs your approval")}</Badge>
-                <Button type="button" variant={set.approved ? "outline" : "default"} size="small" onClick={() => void allow(project.id, set, !set.approved)}>
-                  {set.approved ? t("Stop allowing") : t("Allow these hooks")}
-                </Button>
+              <div className="flex flex-wrap items-center justify-between gap-x-5 gap-y-2">
+                <RowLabel>{project.name} · <code className="text-xs font-normal">{set.path}</code></RowLabel>
+                <RowActions className="gap-3">
+                  <Status state={set.approved ? "good" : "wait"}>{set.approved ? t("Allowed") : t("Not running: needs your approval")}</Status>
+                  <Button type="button" variant="outline" size="small" onClick={() => void allow(project.id, set, !set.approved)}>
+                    {set.approved ? t("Stop allowing") : t("Allow these hooks")}
+                  </Button>
+                </RowActions>
               </div>
               <HookList hooks={set.hooks} />
               {!set.approved ? <RowDescription>{t("These commands come with the folder and run with your permissions. Read them before allowing.")}</RowDescription> : null}
             </SettingsRow>
-          ))) : <RowDescription>{t("No project has hooks in either file:")} <code>.workbench/hooks.json</code>, <code>.claude/settings.json</code></RowDescription>}
+          ))) : (
+            <SettingsRow>
+              <RowDescription>{t("No project has hooks in either file:")} <code>.workbench/hooks.json</code>, <code>.claude/settings.json</code></RowDescription>
+            </SettingsRow>
+          )}
         </SettingsCard>
-      </div>
-    </div>
+      </Section>
+    </>
   );
 }

@@ -1,3 +1,4 @@
+import { Study } from "./study.js";
 import { AdminService } from "./admin.js";
 import { AssistantService } from "./assistant.js";
 import { CatalogService } from "./catalog.js";
@@ -22,6 +23,18 @@ export class DesktopApp {
   readonly notebooks: NotebookService;
   readonly assistant: AssistantService;
   readonly live: LiveService;
+
+  private studies = new Map<string, Study>();
+
+  /** Navigating between screens does not interrupt a study. */
+  study(project: string) {
+    let study = this.studies.get(project);
+    if (!study) {
+      study = new Study(this, project);
+      this.studies.set(project, study);
+    }
+    return study;
+  }
 
   constructor(runtime: RuntimeClient = new RuntimeClient()) {
     this.catalog = new CatalogService(runtime);

@@ -18,7 +18,8 @@ description: Diagnose failed, interrupted and protocol-error runs without repeat
 - **Protocol error, partial line**: the process died mid-write, or did not write a final newline. Write whole lines and flush.
 - **Import error**: wrong interpreter. Start the command with the environment's Python. See `environment-setup`.
 - **File not found**: the command's `cwd`, or a path relative to the wrong folder. In a task, see `task-worktrees`.
-- **409 on start**: an input changed since freezing. Freeze again.
+- **409 on start**: a file the version keeps only by its hash, such as data or local weights, changed since freezing; the message names it. Put it back, or freeze again.
+- **It worked before**: a package may have changed. Compare the two runs' `python` in `what: "evidence"`.
 - **Model download fails**: network or a gated repo. Say which, and stop that line: you cannot sign in on the person's behalf.
 
 ## The rule for retrying

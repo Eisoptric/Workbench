@@ -48,6 +48,8 @@ AI 研究常在不知不覺中出錯：拿兩種不同評估的分數互相比�
 
 ## 畫面
 
+側欄分為概覽、文獻與知識、實驗、分析、論文發表和實驗室六個工作區。按 ⌘⌥1–6（Windows 為 Ctrl+Alt+1–6）切換，或用指令面板尋找個別畫面。從首頁點選數字或執行旁的證據，即可檢查來源。
+
 | 畫面 | 內容 |
 |---|---|
 | **首頁** | 工作停在哪裡、上次查看後有什麼變化，以及還有哪些需要決定：未判定的假說、失敗或中斷的執行、被拒絕的操作 |
@@ -59,7 +61,12 @@ AI 研究常在不知不覺中出錯：拿兩種不同評估的分數互相比�
 | **檢視** | 激活值、修補、逐層掃描、同一提示上的兩個模型，以及稀疏自編碼器特徵，可在某次執行上進行，或在獨立的檢視 session 中進行 |
 | **任務** | 交給 Agent 在獨立 git worktree 中進行的長時間工作：它可以動哪些東西、進度與核准、它的 diff，然後合併或捨棄 |
 | **防護** | 被拒絕的操作與無法解釋的變更集中在一處，以及每個後端能與不能強制執行什麼 |
-| **環境** | 執行使用的 Python、套件與裝置；可安裝的套件組（可解釋性、後訓練、分析、Notebook）；遠端執行用的 SSH 主機：按「連線」會找出主機上的 Eisoptric Workbench worker，缺少時可以直接安裝 |
+| **環境** | 執行使用的 Python、套件與裝置；可安裝的套件組（可解釋性、後訓練、分析、Notebook）；遠端執行用的 SSH 主機：按「連線」會找出主機上的 Eisoptric Workbench worker，缺少時可以直接安裝；你的 GPUtw 金鑰，以及助理用它租到的 GPU 機器 |
+| **研究工作室** | [規劃研究](docs/studio.md)、檢視證據、查核文獻、製圖、編譯論文、回放研究、執行消融實驗和監控已設定的 SSH Worker |
+
+研究工作室可串連文獻矩陣、研究分支、表格重現、筆記本轉換、運算佇列、圖表及審稿回覆。[查看研究流程](docs/studio.md#research-cycle)。
+
+配對研究可先凍結分析計畫，再到實驗頁核對獨立重算的結果並追加更正。匯入包含完整原始檔的研究包後，可預覽本機重建，再另行確認執行。詳見[研究審核流程](docs/studio.md#review-a-computational-result)。
 
 設定包含模型、MCP 伺服器與 skills、用量、記憶、權限、hooks、plugins、遙測、紀錄，以及介面語言（英文或繁體中文）。指令面板（⌘K）可用鍵盤到達任何地方，首次啟動時導覽會逐一框出介面的每個部分。
 
@@ -108,7 +115,7 @@ AI 研究常在不知不覺中出錯：拿兩種不同評估的分數互相比�
 
 在任何模式下，鎖定、策略、SSH 主機、合併與放寬執行沙箱都由你決定，你親自設定的判定與標籤也是。模式與鎖定是工作流程約束，不是安全邊界：任務中的 shell 仍可寫入被鎖定的檔案，Eisoptric Workbench 會事後記錄在防護中。[`docs/research-contract.md`](docs/research-contract.md) 精確說明每個後端強制執行什麼。
 
-**工具與 Skill。** 研究助理透過十四個 `research_*` 工具處理與你看到的相同紀錄：讀取任何內容；建立問題、假說、實驗與模型；凍結並執行（本機或 SSH 主機上）；暫停與續跑本機的執行；等待執行完成；設定 Python 環境；看進模型內部；匯入結果與研究包；保存分析輸出；執行 Notebook 儲存格；以及啟動、追蹤並清除任務。六十八個內建 skill 教它怎麼做，從界定問題範圍、撰寫假說，到資料洩漏稽核、逐層掃描與最終報告；它以 `research_skill` 讀取需要的那一個，專案自己的同名 skill 優先。[`docs/research-skills.md`](docs/research-skills.md) 列出全部 skill。
+**工具與 Skill。** 研究助理透過十六個 `research_*` 工具處理與你看到的相同紀錄：讀取任何內容；尋找論文並核對引用是否存在；拿紀錄核對回答或報告中的數字；建立問題、假說、實驗與模型；凍結並執行（本機或 SSH 主機上）；暫停與續跑本機的執行；將執行排入佇列，並在結束時收到回報；設定 Python 環境；看進模型內部；匯入結果與研究包；保存分析輸出；執行 Notebook 儲存格；經你核准、用你的金鑰在 GPUtw 租用 GPU；以及啟動、追蹤並清除任務。七十個內建 skill 教它怎麼做，從界定問題範圍、撰寫假說，到資料洩漏稽核、逐層掃描與最終報告；它以 `research_skill` 讀取需要的那一個，專案自己的同名 skill 優先。[`docs/research-skills.md`](docs/research-skills.md) 列出全部 skill。
 
 **任何後端皆可。** 研究助理可以在 API 模型上執行，也可以在使用你 Claude 方案的 Claude Code、使用你 ChatGPT 方案的 Codex，或本機模型伺服器（LM Studio、Ollama、vLLM、llama.cpp、mlx_lm.server）的模型上執行。研究工具在所有後端上都能使用。
 
@@ -156,7 +163,7 @@ macOS 版本尚未以 Apple Developer ID 簽章：首次開啟時請到 **系統
 
 **更新。** Eisoptric Workbench 啟動時會檢查新版本，在背景下載，並在你結束 App 時安裝。改寫為 Rust 與 Tauri 之前的版本無法更新到這一版：請手動安裝一次。`~/.workbench-app` 中的資料可繼續使用，之後的版本會自行更新。
 
-首次啟動時，簡短的導覽會告訴你各畫面和研究助理在哪裡，接著幫你選擇專案資料夾、連接模型、寫下第一個問題。之後，首頁上的清單會帶你完成第一項研究：檢查 Python、寫下問題與假說、匯入已有的結果或寫一個實驗、執行、閱讀並標註樣本，最後寫下發現。每一步都會依研究紀錄自動打勾；匯入既有結果可以交給研究助理，它會先預覽每個檔案，等你同意才匯入。框出介面每個部分的完整導覽，可在指令面板（⌘K）用「瀏覽導覽」開啟。研究助理（⌘J）也了解整個工作台：可以問它某個畫面的用途或某件事怎麼做，它能一步步帶你操作，框出每個位置，由你自己動手。Claude Code 與 Codex 不在安裝程式裡：Eisoptric Workbench 會使用你已安裝的版本，或在你第一次需要時下載官方程式（見[模型](#模型)）。
+首次啟動時，簡短的導覽會告訴你各畫面和研究助理在哪裡，接著幫你選擇專案資料夾、連接模型、寫下第一個問題。之後，首頁上的清單會帶你完成第一項研究：檢查 Python、寫下問題與假說、匯入已有的結果或寫一個實驗、執行、閱讀並標註樣本，最後寫下發現。每一步都會依研究紀錄自動打勾；匯入既有結果可以交給研究助理，它會先預覽每個檔案，等你同意才匯入。如果想先看看做完的研究，可以在那裡、導覽的最後一張卡片或指令面板開啟範例研究：七次執行、它們的樣本、一張圖和一份報告，會成為一個獨立的專案。框出介面每個部分的完整導覽，可在指令面板（⌘K）用「瀏覽導覽」開啟。研究助理（⌘J）也了解整個工作台：可以問它某個畫面的用途或某件事怎麼做，它能一步步帶你操作，框出每個位置，由你自己動手。Claude Code 與 Codex 不在安裝程式裡：Eisoptric Workbench 會使用你已安裝的版本，或在你第一次需要時下載官方程式（見[模型](#模型)）。
 
 ## 從原始碼建置
 
@@ -169,6 +176,7 @@ macOS 版本尚未以 Apple Developer ID 簽章：首次開啟時請到 **系統
 ### 開發模式執行
 
 ```bash
+git clone https://github.com/Eisoptric/workbench-sdk.git    # Runtime 的一部分，須與 Workbench 放在同一層資料夾
 git clone https://github.com/eisoptric/Workbench.git
 cd Workbench
 npm install --prefix desktop
@@ -294,7 +302,8 @@ Eisoptric Workbench 以兩種方式提供 OpenAI 的模型，和 Claude 一樣�
 
 Eisoptric Workbench 如何遵循 OpenAI 的[使用條款](https://openai.com/policies/terms-of-use/)、[Codex 驗證說明](https://learn.chatgpt.com/docs/auth)與[品牌指南](https://openai.com/brand/)：
 
-- **由 Codex 登入，不是 Eisoptric Workbench。** 設定頁會啟動 `codex login`（device code 或瀏覽器），並顯示 Codex 輸出的內容。Eisoptric Workbench 不是「Sign in with ChatGPT」App，沒有自己的 ChatGPT 登入，也從不讀取 Codex 的 `auth.json`；Codex 把它存放在 Eisoptric Workbench 專用的 `CODEX_HOME`。
+- **由 Codex 登入，不是 Eisoptric Workbench。** 設定頁會啟動 `codex login`（device code 或瀏覽器），並顯示 Codex 輸出的內容。Eisoptric Workbench 不是「Sign in with ChatGPT」App，沒有自己的 ChatGPT 登入，也從不讀取 Codex 的 `auth.json`；Codex 預設把它存放在 Eisoptric Workbench 專用的 `CODEX_HOME`。
+- **沿用 CLI 登入。** 啟動 Runtime 前，可將 `WORKBENCH_CODEX_CLI` 設成可信任的官方 Codex 執行檔絕對路徑，版本須支援 `--ignore-user-config` 和 `--no-subagents`。指定程式會優先於 App 下載的版本，沿用 CLI 預設目錄的登入，也可能在該目錄存放對話歷程。此時 App 會停用登入和登出按鈕，請透過 CLI 管理。移除環境變數後重啟即可回到獨立設定。
 - **官方程式。** Codex 以 Apache-2.0 開源，OpenAI 也發布了讓其他應用程式整合 Codex 的 SDK。Eisoptric Workbench 以該 SDK 的方式啟動程式：Eisoptric Workbench 固定的 npm 版本，並以固定的 SHA-512 驗證，或使用你自己安裝的版本。
 - **你自己的帳號。** OpenAI 的條款不允許分享帳號或憑證；每個人以自己的帳號登入，Eisoptric Workbench 不轉售或居中處理 ChatGPT 的用量。用量計入你方案的額度，Eisoptric Workbench 不會繞過。
 - **由程式強制。** 模型代理層會拒絕對 Codex 模型發出任何 API 請求，Codex 模型無法設定 API 金鑰，Eisoptric Workbench 也會從 Codex 的環境中移除 API 金鑰變數（`OPENAI_API_KEY`、`OPENAI_BASE_URL`、`CODEX_API_KEY`、`CODEX_ACCESS_TOKEN`），讓它一律使用你選擇的登入方式。
@@ -356,8 +365,11 @@ Eisoptric Workbench 在你的電腦上執行程式碼並持有你的供應商憑
 |---|---|---|
 | 你的模型供應商（Anthropic、OpenAI、Google、DeepSeek） | 研究助理與任務的回合 | 對話內容、你或 Agent 附加的檔案、工具結果。金鑰只送往該供應商。 |
 | 經由 Claude Code 與 Codex 連至 Anthropic / OpenAI | 使用這兩個供應商的回合 | 官方 CLI 以你的訂閱方案連線至各自廠商。Eisoptric Workbench 從不讀取或轉送這些憑證。 |
+| arXiv、OpenAlex 或 Semantic Scholar | 在文獻頁搜尋這些來源時，或助理尋找論文、核對引用時 | 只送出查詢字詞或識別碼。貼上的 CSL JSON 與 BibTeX 在本機解析。 |
+| Crossref（`api.crossref.org`），以及 Crossref 查無 DOI 時的 DataCite（`api.datacite.org`）與 DOI 系統（`doi.org`） | 搜尋文獻、查核 DOI、助理核對引用，或明確啟用 Crossref 的研究 | 送出查詢或識別碼。啟用自動查核時會送出研究問題，以及最後回覆與其中連結的新封存 Markdown 報告內合計最多十個 DOI。查核不傳送報告內文。 |
 | 網站、API 與 MCP 伺服器 | Agent 擷取網址、操作瀏覽器、呼叫 GitHub，或使用你新增的 MCP 伺服器時 | 該次工具呼叫所需的內容。遠端 MCP 伺服器透過 HTTP(S) 連線；本機伺服器須在你核准確切指令後才會執行，其自身的網路流量由該程式負責。web 與瀏覽器工具會拒絕私有、link-local 與 loopback 位址（SSRF 防護）。 |
 | 你的 SSH 主機 | 僅在遠端執行時，連往你設定的主機 | 透過你自己的 SSH 設定與主機金鑰：執行的指令、狀態與輸出。Eisoptric Workbench 不儲存任何 SSH 憑證。 |
+| GPUtw（`api.gputw.ai`） | 僅在你加入 GPUtw 金鑰後，助理查看價格，或租用、追蹤、停止機器時 | 你的 GPUtw 金鑰（放在 Authorization 標頭）、要租的機器、映像與自動停止計時器。公開價目表不帶金鑰取得。 |
 | GitHub Releases | App 啟動時 | 更新檢查（`updates` release 的 `latest.json`），有新版本時下載套件。僅限以 Eisoptric Workbench 更新金鑰建置的版本。這些請求由 App 發出，不是 Runtime，所以不在網路紀錄中。設定 `WORKBENCH_NO_UPDATES=1` 可停用。 |
 | `registry.npmjs.org` | 僅在你按下 Claude Code 或 Codex 的 **下載** 時 | 官方程式的 npm 套件，即 Eisoptric Workbench 固定的確切版本，並以固定的 sha512 驗證。 |
 | 你的 OpenTelemetry collector | 僅在設定 `OTEL_EXPORTER_OTLP_*ENDPOINT` 變數或 `WORKBENCH_OTEL=otlp` 時 | Eisoptric Workbench 的 trace、metric 與 log，以 HTTP 上的 JSON 傳送。 |
@@ -395,7 +407,7 @@ tail -f ~/.workbench-app/network.log
 jq -r .host ~/.workbench-app/network.log | sort | uniq -c | sort -rn   # 各主機的請求數
 ```
 
-Runtime 送出的每一筆 HTTP(S) 請求都經過同一個記錄它的函式，重新導向也包含在內；以其他方式送出請求時，lint 規則（[`clippy.toml`](clippy.toml)）會讓 CI 失敗。因此它涵蓋模型轉接層、工具與 MCP client，但不涵蓋其他程式（見[已知限制](#已知限制)）與 App 自己的更新檢查。
+Runtime 送出的每一筆 HTTP(S) 請求都經過同一個記錄它的函式，重新導向也包含在內；以其他方式送出請求時，lint 規則（[`clippy.toml`](clippy.toml)）會讓 CI 失敗。因此它涵蓋模型轉接層、工具與工具開啟的網頁、MCP client，以及 Claude Code、Codex 與 uv 的下載。它不涵蓋其他程式（見[已知限制](#已知限制)）、助理的瀏覽器是 Safari 時 Runtime 傳給本機 Safari driver 的指令，以及 App 自己的更新檢查。
 
 #### 3. 離線執行
 
@@ -453,7 +465,7 @@ gh attestation verify Workbench-<version>-mac-arm64-unsigned.dmg --bundle Workbe
 - **指令的作業系統沙箱。** Agent 執行的每個 shell 指令都由作業系統限制：macOS 用 seatbelt（`sandbox-exec`），Linux 在安裝 bubblewrap 時使用，Windows 用 AppContainer。預設的 *workspace-write* 只允許寫入專案資料夾、暫存資料夾與常見的套件快取；*read-only* 除暫存資料夾外不允許寫入；也可以關閉指令的網路。在任何模式下，指令都讀不到也寫不了 Eisoptric Workbench 的資料夾（token、金鑰與對話）與常見的憑證資料夾（`~/.ssh`、`~/.aws`、`~/.config/gh`、`.npmrc`、`.netrc` 等）。專案的檢查指令、Eisoptric Workbench 執行的專案 Python（環境檢查、筆記本、檢視模型內部、讀取資料、語言伺服器）與環境工作也在同一個沙箱中執行。Agent 需要寫到其他地方時會以 `sandbox: "off"` 要求，除了完全自主模式外都會出現核准卡。在 **設定 → 一般 → Sandbox** 設定，或針對單一專案覆寫。
 - **Windows 的沙箱是「開放」資料夾，其他系統是「關閉」資料夾，而且要先設定一次。** 在 AppContainer 裡的指令只能讀寫 Eisoptric Workbench 開放給它的地方：專案資料夾、它自己的暫存資料夾、套件快取，以及 `PATH` 上的資料夾（讓程式能執行）。你的其他檔案完全讀不到。程式還會查詢工作資料夾以上的每一層資料夾（Node 要解析腳本路徑，git 要找儲存庫），一路到磁碟最上層；這些資料夾和 Program Files 底下的程式資料夾一樣，只有系統管理員能開放。所以在設定完成之前沙箱不會啟用，指令的結果會註明。設定要以系統管理員身分執行一次，而且要用平常使用 Eisoptric Workbench 的同一個帳號。**設定 → 一般 → 沙箱**會在沙箱沒啟用時說明，並有一個**設定**按鈕：Windows 會先要求系統管理員同意，設定會連同你的專案資料夾一起處理，完成後立刻使用沙箱。也可以在系統管理員的終端機裡，於 Eisoptric Workbench 的安裝資料夾執行 `workbench-server.exe --appcontainer-setup`（專案在別的磁碟時，把專案資料夾加在後面）；它會列出仍然關閉的資料夾，Eisoptric Workbench 下次啟動後就會使用沙箱。之後仍有兩點不同。Eisoptric Workbench 會在它開放的資料夾的存取清單加上項目，而且會留著。沙箱裡的指令即使可以用網路，也連不到同一台電腦上在沙箱外執行的伺服器（`localhost`，包括本機的模型伺服器）；需要這個的指令或專案要關閉沙箱執行。
 - **權限規則、核准策略、檢查點。** 規則指定工具與樣式（`code: npm test *`、`files: write src/**`）並決定允許、詢問或拒絕；拒絕優先於詢問，詢問優先於允許，shell 指令串逐一判斷。規則可在 **設定 → Permissions** 針對所有專案、單一專案或單一 Agent 設定，也可寫在專案自己的 `.workbench/settings.json`；`.claude/settings.json` 的 `permissions` 也會讀取。這兩個檔案隨資料夾而來（例如 clone 下來的 repository），因此其中的拒絕與詢問規則立即生效，允許規則則要在你於該專案的規則中允許那一組之後才生效，任何變更都會再次詢問。允許所有指令的規則，包括 shell 或啟動器加萬用字元（`sh *`、`env *`），無論來自哪裡都會被拒絕。檔案 patch 以它改動的每個檔案判斷。核准卡上的 **Always allow…** 會直接存成一條規則。規則同樣約束 Claude Code 的回合（依它詢問的工具對應：`Bash` 視為 `code`，檔案工具視為 `files`），以及 Codex 回合呼叫的 Eisoptric Workbench skill；Codex 自己的 shell 指令不經詢問就執行，規則管不到。沒有規則適用時，除非你選擇完全自主，符合危險樣式的指令（刪除、`sudo`、碰觸 Eisoptric Workbench 的金鑰）、刪除檔案、工作目錄外的寫入與更換專案的直譯器都會等待核准；這份樣式清單只是輔助，真正把關的是沙箱。Agent 委派給另一個 Agent 的工作，詢問的程度至少與發起的對話相同。在 Ask 或 Plan 對話中，web 工具只開啟單純的位址，不會開啟查詢字串或路徑可能夾帶對話內容的位址。每次修改都有檢查點，可回復到單一步驟，shell 指令（前景或背景）改動的檔案也包含在內。在 git 專案中由 git 判斷改了什麼（被忽略的檔案除外）；在其他資料夾，Eisoptric Workbench 會在自己的資料夾裡為它保留一份私有的 git 快照（不會寫進你的資料夾），排除 `node_modules`、建置輸出與快取；幾秒內無法完成快照的超大資料夾則略過。**設定 → 一般 → Storage** 會列出每個資料夾快照的大小，確認後可刪除；先前的變更仍可還原。
-- **訂閱憑證隔離。** Claude Code 與 Codex 透過官方 CLI 驗證，憑證存於 Eisoptric Workbench 專用的設定目錄。Eisoptric Workbench 從不讀取、複製或轉送這些憑證，也從不加入自己的金鑰。Claude Code 取得 Runtime 的環境，移除 Eisoptric Workbench 自己的 session 變數與其他服務的憑證，因此你為它設定的任何驗證方式（你自己的 `ANTHROPIC_API_KEY`、Bedrock、Vertex AI 或 Foundry）都依 Anthropic 的條款保持可用，而你匯出的 OpenAI 金鑰或 GitHub token 不會進入它的 shell；Codex 則會移除 API 金鑰變數，避免多餘的金鑰覆蓋 ChatGPT 登入。
+- **訂閱憑證隔離。** Claude Code 與 Codex 透過官方 CLI 驗證，憑證預設存於 Eisoptric Workbench 專用的設定目錄。選用 `WORKBENCH_CODEX_CLI` 時由 Codex 沿用預設目錄。Eisoptric Workbench 從不讀取、複製或轉送這些憑證，也從不加入自己的金鑰。Claude Code 取得 Runtime 的環境，移除 Eisoptric Workbench 自己的 session 變數與其他服務的憑證，因此你為它設定的任何驗證方式（你自己的 `ANTHROPIC_API_KEY`、Bedrock、Vertex AI 或 Foundry）都依 Anthropic 的條款保持可用，而你匯出的 OpenAI 金鑰或 GitHub token 不會進入它的 shell；Codex 則會移除 API 金鑰變數，避免多餘的金鑰覆蓋 ChatGPT 登入。
 - **專案的指示檔案要經你核准。** `AGENTS.md`、`CLAUDE.md`、`.workbench/rules` 與 `.agents/rules` 資料夾、`.cursorrules` 以及專案的 skills 都隨資料夾而來，所以要等你讀過並允許那份確切的內容後，Agent 才會拿到（在你允許之前，研究助理會顯示一行提示，**設定 → 專案** 也看得到）；任何變更，包括 Agent 自己的修改，都會再次詢問。你在 Eisoptric Workbench 裡儲存的規則一律適用。
 
 ### 降低曝險

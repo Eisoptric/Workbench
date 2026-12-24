@@ -1,7 +1,10 @@
+import {onModelsChanged} from "../../application/model-changes.js";
+import {useStudy} from "../shell/StudyContext.js";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { onAskAssistant } from "../../application/assistant-requests.js";
 import { desktop } from "../../application/desktop.js";
-import { chatName, errorContext, MANUAL_REQUESTS, REVIEW_REQUESTS, sampleContext, selectionContext, titleFromMessage, unnamed } from "../../domain/assistant.js";
+import { when, whenFull } from "../../application/when.js";
+import { chatName, errorContext, MANUAL_REQUESTS, REVIEW_REQUESTS, sampleContext, SECOND_OPINION, selectionContext, titleFromMessage, unnamed } from "../../domain/assistant.js";
 import { assistantRole, assistantRunMode, CHAT_MODES, chatModeOf } from "../../domain/chat-mode.js";
 import { browserHost, type Agent, type ChatMode, type ContextItem, type Conversation, type Model } from "../../domain/model.js";
 import { helpRequests, workbenchState, type Screen } from "../../domain/workbench.js";
@@ -9,17 +12,19 @@ import { hiddenContext, shownInput } from "../../domain/slash.js";
 import { askToConfirm } from "../../infrastructure/confirm.js";
 import { t } from "../../domain/i18n.js";
 import type { ScreenProps } from "../shell/ScreenSwitch.js";
-import { classes } from "../ui/base/classes.js";
+import { CHOSEN_ROW, classes } from "../ui/base/classes.js";
 import { Button } from "../ui/base/Button.js";
 import { Choice } from "../ui/base/Field.js";
 import { Input } from "../ui/base/Input.js";
-import { Textarea } from "../ui/base/Textarea.js";
+import { AttachMark, ChevronMark, CloseMark, PencilMark, PlusMark } from "../ui/Icons.js";
 import { Empty, messageOf } from "../ui/Parts.js";
 import { useFollow } from "../ui/useFollow.js";
 import type { WorkspaceFocus } from "../workspace/Workspace.js";
 import { InstructionsNotice } from "../InstructionFiles.js";
+import { TrashIcon } from "../ProjectAccess.js";
+import { FilePath } from "../RunChanges.js";
 import { useAgentBrowser } from "./AgentBrowser.js";
-import { Turn } from "./Turn.js";
+import { CONVERSATION, MessageBox, GO_ON, Turn, TURNS } from "./Turn.js";
 import { useConversation } from "./useConversation.js";
 
 type Attachment = "file" | "selection" | "error" | "sample";
@@ -43,24 +48,18 @@ function rememberChat(projectId: string, threadId: string) {
   }
 }
 
-/** When a chat was last used: the time today, the day before that. */
-function chatTime(at: string): string {
-  const when = new Date(at);
-  if (Number.isNaN(when.getTime())) return "";
-  return when.toDateString() === new Date().toDateString()
-    ? when.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })
-    : when.toLocaleDateString(undefined, { month: "short", day: "numeric" });
-}
-
-/** How an attachment chip is laid out: one line, cut short with an ellipsis when it is too long. */
-const ATTACHMENT = "h-6 max-w-full justify-start font-mono text-[11px]";
-/** The chat's settings sit quietly in the message box until they are pointed at. */
-/** The mode beside the assistant's name: quiet until pointed at, like the panel's other controls. */
-const MODE_SELECT = "h-6 w-auto border-transparent bg-transparent px-1.5 text-xs font-medium text-muted-foreground shadow-none hover:bg-muted hover:text-foreground dark:bg-transparent";
-const CHAT_SELECT = "h-6 w-auto max-w-[130px] border-transparent bg-transparent px-1 text-muted-foreground shadow-none hover:bg-muted hover:text-foreground dark:bg-transparent";
+/** The mode beside the assistant's name, and the model in the message box: words until they are pointed at. */
+const QUIET_SELECT = "h-7 w-auto max-w-full gap-1 border-transparent bg-transparent pr-1.5 pl-2 text-xs text-muted-foreground hover:bg-muted hover:text-foreground";
+/** Something that goes along with a message, in one line, cut short when it is too long. */
+const CHIP = "h-6 max-w-full min-w-0 justify-start gap-1 rounded-sm px-1.5 text-2xs font-normal";
+/** Something to ask with one press: a line of its own in an empty chat, and a small outline above the message box after that. */
+const REQUEST = "h-auto max-w-full text-left font-normal whitespace-normal text-muted-foreground enabled:hover:text-foreground";
+const REQUEST_LINE = "-ml-[9px] min-h-7 border-transparent px-2 py-1 text-sm";
+const REQUEST_PILL = "min-h-6 border-border px-2 py-0.5";
 
 /** The assistant beside the work. What it may do follows the mode chosen here, for this chat, and it says so. */
 export function AssistantPanel(props: ScreenProps & { screen: Screen; focus: WorkspaceFocus | null; onOpenSettings: () => void }) {
+  const {scope,destination}=useStudy();
   const { project, screen, focus, notify } = props;
   const [agent, setAgent] = useState<Agent | null>(null);
   const [models, setModels] = useState<Model[]>([]);
@@ -71,6 +70,7 @@ export function AssistantPanel(props: ScreenProps & { screen: Screen; focus: Wor
   const [renaming, setRenaming] = useState<{ id: string; title: string } | null>(null);
   const [mode, setMode] = useState<ChatMode>("manual");
   const [ready, setReady] = useState(false);
+  const [sending, setSending] = useState(false);
   const [text, setText] = useState("");
   // A sample or error output goes along only when asked: what is sent to a model should be a choice. In review, the sample
   // under review is the point.
@@ -92,7 +92,7 @@ export function AssistantPanel(props: ScreenProps & { screen: Screen; focus: Wor
   useEffect(
     () =>
       onAskAssistant((prompt) => {
-        setText(prompt);
+        setText(current=>current.trim()?current+"\n\n"+prompt:prompt);
         window.requestAnimationFrame(() => box.current?.focus());
       }),
     [],
@@ -193,6 +193,7 @@ export function AssistantPanel(props: ScreenProps & { screen: Screen; focus: Wor
   }
 
   useEffect(() => void load(), [load]);
+  useEffect(()=>onModelsChanged(()=>void load()),[load]);
   useEffect(() => {
     if (!picking) return undefined;
     let stale = false;
@@ -207,14 +208,6 @@ export function AssistantPanel(props: ScreenProps & { screen: Screen; focus: Wor
     };
   }, [fileQuery, picking, project.id]);
 
-  // The message box grows with what is typed, up to the height its style allows, and scrolls after that.
-  useEffect(() => {
-    const element = box.current;
-    if (!element) return;
-    element.style.height = "auto";
-    element.style.height = `${element.scrollHeight}px`;
-  }, [text]);
-
   const available: { id: Attachment; label: string }[] = [
     ...(focus?.file ? [{ id: "file" as const, label: focus.file }] : []),
     ...(focus?.selection ? [{ id: "selection" as const, label: t("Selection, line {line}", { line: focus.selection.line }) }] : []),
@@ -226,6 +219,7 @@ export function AssistantPanel(props: ScreenProps & { screen: Screen; focus: Wor
   /** The message with what is attached, in a block the conversation keeps out of sight. */
   async function withContext(typed: string): Promise<string> {
     let input = typed;
+    if(scope.questionId)input+=hiddenContext("selected research question",JSON.stringify({questionId:scope.questionId,view:destination,experimentIds:[...scope.experimentIds].slice(-12),runIds:[...scope.runIds].slice(-12)}));
     const files = [...(attached("file") && focus?.file ? [focus.file] : []), ...extraFiles];
     if (files.length) {
       const items: ContextItem[] = files.map((path) => ({ kind: "file", path, label: path }));
@@ -240,7 +234,8 @@ export function AssistantPanel(props: ScreenProps & { screen: Screen; focus: Wor
   }
 
   async function ask(typed: string, also?: string) {
-    if (!typed.trim() || conversation.busy || !agent) return;
+    if (!typed.trim() || sending || conversation.busy || !agent) return;
+    setSending(true);
     try {
       // A new chat is made now, named by this message and set to the mode chosen for it.
       let into: string | undefined;
@@ -252,9 +247,30 @@ export function AssistantPanel(props: ScreenProps & { screen: Screen; focus: Wor
         rememberChat(project.id, chat.id);
         into = chat.id;
       }
-      if (await conversation.send((await withContext(typed.trim())) + (also ?? ""), assistantRunMode(mode), into)) setText("");
+      if (await conversation.send((await withContext(typed.trim())) + (also ?? ""), assistantRunMode(mode), into)) {
+        setText((draft) => draft === typed ? "" : draft);
+      }
     } catch (error) {
       notify(messageOf(error));
+    } finally {
+      setSending(false);
+    }
+  }
+
+  /** Has a new chat, which can only read, check an answer against the records, and shows it. */
+  async function secondOpinion(answer: string) {
+    if (sending || !agent) return;
+    setSending(true);
+    try {
+      const title = t("Second opinion: {title}", { title: current ? chatName(current) : project.name });
+      const chat = await desktop.catalog.setChatMode((await desktop.assistant.newChat(agent, project.id, title)).id, "manual");
+      setChats((list) => [chat, ...list]);
+      open(chat);
+      await conversation.send(SECOND_OPINION + hiddenContext("the answer to check", answer), assistantRunMode("manual"), chat.id);
+    } catch (error) {
+      notify(messageOf(error));
+    } finally {
+      setSending(false);
     }
   }
 
@@ -268,6 +284,8 @@ export function AssistantPanel(props: ScreenProps & { screen: Screen; focus: Wor
       setMode(chatModeOf(await desktop.catalog.setChatMode(threadId, next)));
     } catch (error) {
       notify(messageOf(error));
+    } finally {
+      setSending(false);
     }
   }
 
@@ -293,12 +311,49 @@ export function AssistantPanel(props: ScreenProps & { screen: Screen; focus: Wor
     );
   }
 
+  const question = scope.questionId ? scope.questions[0]?.title : undefined;
+  const provider = models.find((model) => model.id === agent?.modelConnectionId)?.provider;
+  const waiting = sending || conversation.busy;
+  // What can be asked about the file or the sample at hand. About the app itself too, but only until a chat has begun.
+  const atHand = !focus || mode !== "manual" ? [] : reviewing ? REVIEW_REQUESTS : MANUAL_REQUESTS;
+  const begun = conversation.runs.length > 0;
+  const offered = waiting ? [] : atHand;
+
+  /** Puts the file picker away and goes back to the message. */
+  function closePicker() {
+    setPicking(false);
+    setFileQuery("");
+    box.current?.focus();
+  }
+
+  /** Asks one of the ready questions. */
+  function request(item: { label: string; prompt: string }) {
+    void ask(item.prompt, item.label === t("Explain the error") && focus?.errorOutput && !attached("error") ? errorContext(focus.errorOutput) : undefined);
+    box.current?.focus();
+  }
+
+  /** The ready questions, and the one about the selected code, which is put in the box to be read first. */
+  const requests = (items: { label: string; prompt: string }[], className: string) => (
+    <>
+      {focus?.selection ? (
+        <Button variant="outline" size="small" className={classes(REQUEST, className)} onClick={() => setText((old) => (old.trim() ? old + "\n\n" : "") + t("Check the selected code and propose a reproducible experiment."))}>
+          {t("Review selection")}
+        </Button>
+      ) : null}
+      {items.map((item) => (
+        <Button variant="outline" size="small" key={item.label} className={classes(REQUEST, className)} disabled={waiting} onClick={() => request(item)}>
+          {item.label}
+        </Button>
+      ))}
+    </>
+  );
+
   return (
-    <div className="flex min-h-0 flex-1 flex-col bg-panel">
-      <div className="flex min-h-10 flex-none items-center justify-between gap-1 border-b border-border px-2 py-1">
+    <div className="@container flex min-h-0 flex-1 flex-col bg-panel">
+      <div className="flex h-10 flex-none items-center gap-0.5 border-b border-border pr-2 pl-2.5">
         <button
           type="button"
-          className="flex h-7 min-w-0 cursor-pointer items-center gap-1 rounded-md px-1.5 text-left hover:bg-muted"
+          className="flex h-7 min-w-0 cursor-pointer items-center gap-1 rounded-md px-1.5 text-left text-sm hover:bg-muted"
           aria-expanded={listing}
           aria-label={t("Chats in this project")}
           title={current ? `${t("Research assistant")} · ${chatName(current)}` : t("Research assistant")}
@@ -309,34 +364,32 @@ export function AssistantPanel(props: ScreenProps & { screen: Screen; focus: Wor
           }}
         >
           <strong className="truncate">{current ? chatName(current) : t("New chat")}</strong>
-          <svg className={classes("size-3.5 flex-none text-muted-foreground transition-transform", listing && "rotate-180")} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
-            <path d="m6 9 6 6 6-6" />
-          </svg>
+          <ChevronMark className={classes("size-3.5 flex-none text-muted-foreground transition-transform", listing ? "-rotate-90" : "rotate-90")} />
         </button>
-        <Button variant="ghost" size="small" className="min-w-7 flex-none px-1.5 text-base leading-none" aria-label={t("New chat")} title={t("New chat")} onClick={startChat}>
-          +
+        <Button variant="ghost" size="icon-small" className="text-muted-foreground" aria-label={t("New chat")} title={t("New chat")} onClick={startChat}>
+          <PlusMark />
         </Button>
-        {browsing && props.screen !== "Workspace" ? (
-          <button type="button" className="flex min-w-0 cursor-pointer items-center gap-1.5 rounded-full border border-border bg-transparent px-2 py-0.5 text-[11px] text-muted-foreground hover:text-foreground" title={browserHost(browser.frame?.url ?? browser.state?.url) || undefined} onClick={() => props.go("Workspace")}>
-            <span className="size-1.5 flex-none animate-pulse rounded-full bg-good" aria-hidden="true" />
-            <span className="truncate">{t("Browsing · watch in Workspace")}</span>
-          </button>
-        ) : null}
         <div className="ml-auto flex-none" data-tour="assistant-mode">
-          <Choice ariaLabel={t("How much the assistant may do in this chat")} triggerClassName={MODE_SELECT} value={mode} options={CHAT_MODES.map((item) => ({ value: item.id, label: item.label, hint: item.hint }))} onChange={(next) => void chooseMode(next as ChatMode)} />
+          <Choice ariaLabel={t("How much the assistant may do in this chat")} triggerClassName={classes(QUIET_SELECT, "font-medium")} value={mode} options={CHAT_MODES.map((item) => ({ value: item.id, label: item.label, hint: item.hint }))} onChange={(next) => void chooseMode(next as ChatMode)} />
         </div>
       </div>
+      {browsing && props.screen !== "Workspace" ? (
+        <button type="button" className="flex h-8 flex-none cursor-pointer items-center gap-2 border-b border-border px-4 text-left text-xs text-muted-foreground hover:bg-muted hover:text-foreground" title={browserHost(browser.frame?.url ?? browser.state?.url) || undefined} onClick={() => props.go("Workspace")}>
+          <span className="size-1.5 flex-none animate-pulse rounded-full bg-info" aria-hidden="true" />
+          <span className="truncate">{t("Browsing · watch in Workspace")}</span>
+        </button>
+      ) : null}
       <InstructionsNotice projectId={props.project.id} onError={props.notify} />
 
       {listing ? (
-        <div className="flex min-h-0 flex-1 flex-col gap-px overflow-auto px-1.5 py-2" role="list" aria-label={t("Chats in this project")}>
+        <div className="flex min-h-0 flex-1 flex-col gap-px overflow-auto p-2" role="list" aria-label={t("Chats in this project")}>
           {chats.map((chat) => (
-            <div key={chat.id} role="listitem" className={classes("group flex min-h-9 items-center gap-1 rounded-md pr-1", chat.id === threadId ? "bg-muted" : "hover:bg-muted/60")}>
+            <div key={chat.id} role="listitem" className={classes("group flex min-h-11 flex-none items-center gap-0.5 rounded-sm pr-1.5", chat.id === threadId ? CHOSEN_ROW : "hover:bg-muted")}>
               {renaming?.id === chat.id ? (
                 <Input
                   aria-label={t("Name of the chat")}
                   autoFocus
-                  className="mx-1 h-7 flex-1"
+                  className="ml-1.5 flex-1"
                   value={renaming.title}
                   onChange={(event) => setRenaming({ id: chat.id, title: event.target.value })}
                   onKeyDown={(event) => {
@@ -345,124 +398,155 @@ export function AssistantPanel(props: ScreenProps & { screen: Screen; focus: Wor
                       void name(chat.id, renaming.title);
                       setRenaming(null);
                     }
-                    if (event.key === "Escape") setRenaming(null);
+                    if (event.key === "Escape") {
+                      event.preventDefault();
+                      setRenaming(null);
+                    }
                   }}
                   onBlur={() => setRenaming(null)}
                 />
               ) : (
-                <button type="button" className="flex min-w-0 flex-1 cursor-pointer flex-col items-start px-2 py-1 text-left" aria-current={chat.id === threadId ? "true" : undefined} onClick={() => open(chat)}>
-                  <span className="w-full truncate text-[13px]">{chatName(chat)}</span>
-                  <span className="text-[11px] text-muted-foreground">{chatTime(chat.updatedAt)}</span>
+                <button type="button" className="flex min-w-0 flex-1 cursor-pointer flex-col items-start self-stretch rounded-sm px-2 py-1 text-left focus-visible:-outline-offset-2" aria-current={chat.id === threadId ? "true" : undefined} onClick={() => open(chat)}>
+                  <span className={classes("w-full truncate text-sm", chat.id === threadId && "font-medium")}>{chatName(chat)}</span>
+                  <span className="text-xs text-muted-foreground tabular-nums" title={whenFull(chat.updatedAt)}>{when(chat.updatedAt)}</span>
                 </button>
               )}
               {renaming?.id === chat.id ? null : (
-                <div className="flex flex-none gap-0.5 opacity-0 group-focus-within:opacity-100 group-hover:opacity-100">
-                  <Button variant="ghost" size="small" className="h-6 px-1.5 text-[11px]" aria-label={t("Rename {name}", { name: chatName(chat) })} onClick={() => setRenaming({ id: chat.id, title: unnamed(chat.title) ? "" : chat.title })}>
-                    {t("Rename")}
+                <div className="hidden flex-none gap-0.5 group-focus-within:flex group-hover:flex">
+                  <Button variant="ghost" size="icon-small" className="text-muted-foreground enabled:hover:text-foreground" aria-label={t("Rename {name}", { name: chatName(chat) })} title={t("Rename")} onClick={() => setRenaming({ id: chat.id, title: unnamed(chat.title) ? "" : chat.title })}>
+                    <PencilMark />
                   </Button>
-                  <Button variant="ghost" size="small" className="h-6 px-1.5 text-[11px] text-destructive" aria-label={t("Delete {name}", { name: chatName(chat) })} onClick={() => void remove(chat)}>
-                    {t("Delete")}
+                  <Button variant="ghost" size="icon-small" className="text-muted-foreground enabled:hover:text-destructive" aria-label={t("Delete {name}", { name: chatName(chat) })} title={t("Delete")} onClick={() => void remove(chat)}>
+                    <TrashIcon />
                   </Button>
                 </div>
               )}
             </div>
           ))}
-          <p className="px-2 pt-2 text-[11.5px] leading-snug text-muted-foreground">{t("Each chat keeps its own messages and mode. Tasks are listed apart, on Tasks.")}</p>
+          <p className="px-2 pt-2 text-xs text-muted-foreground">{t("Each chat keeps its own messages and mode. Tasks are listed apart, on Tasks.")}</p>
         </div>
       ) : null}
-      <div className={classes("min-h-0 flex-1 flex-col gap-5 overflow-auto px-3 py-3.5", listing ? "hidden" : "flex")} ref={log} role="log" aria-label={t("Conversation with the research assistant")}>
-        {conversation.runs.map((run) => (
-          <Turn key={run.id} run={run} onComment={(comment) => void ask(comment)} />
-        ))}
-        {ready && !conversation.runs.length ? <p className="m-auto max-w-[220px] text-center text-xs text-muted-foreground">{t("Ask about your work, or how to do something in the app.")}</p> : null}
+      <div className={classes("min-h-0 flex-1 overflow-x-hidden overflow-y-auto", listing && "hidden")} ref={log} role="log" aria-label={t("Conversation with the research assistant")}>
+        <div className={classes(TURNS, "px-4 pt-4 pb-6")}>
+          {conversation.runs.map((run) => (
+            <Turn key={run.id} run={run} projectId={project.id} onComment={(comment) => void ask(comment)} onSecondOpinion={(answer) => void secondOpinion(answer)} onGoOn={run === conversation.latest && !conversation.busy ? () => void ask(GO_ON) : undefined} />
+          ))}
+          {ready && !begun ? (
+            // A chat that is opened has no turns either until they are read: what is said to an empty one waits for that.
+            <div className={classes(CONVERSATION, "mt-auto flex flex-col items-start gap-0.5", threadId && "animate-[scrim-in_.2s_.5s_ease-out_both]")}>
+              <p className="page-lead mb-3 max-w-[19rem] text-balance">{t("Ask about your work, or how to do something in the app.")}</p>
+              {requests([...atHand, ...helpRequests(t)], REQUEST_LINE)}
+            </div>
+          ) : null}
+        </div>
       </div>
 
-      <div className="flex flex-none flex-col gap-1.5 border-t border-border px-3 py-2.5">
-        <div className="flex flex-none gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-          {[...(!focus || mode !== "manual" ? [] : reviewing ? REVIEW_REQUESTS : MANUAL_REQUESTS), ...helpRequests(t)].map((request) => (
-            <Button variant="outline" size="small" key={request.label} className="h-[26px] flex-none rounded-full px-2.5 text-[11.5px]" disabled={conversation.busy} onClick={() => void ask(request.prompt, request.label === t("Explain the error") && focus?.errorOutput && !attached("error") ? errorContext(focus.errorOutput) : undefined)}>
-              {request.label}
-            </Button>
-          ))}
-        </div>
-        {available.length || extraFiles.length || picking ? (
-          <div className="flex flex-wrap gap-1" role="group" aria-label={t("What goes with your message")}>
-            {extraFiles.map((path) => (
-              <Button variant="soft" size="small" key={`extra-${path}`} aria-pressed="true" className={ATTACHMENT} title={t("Goes with your message. Select to leave it out.")} onClick={() => setExtraFiles((current) => current.filter((item) => item !== path))}>
-                <span className="truncate">{path}</span>
-              </Button>
-            ))}
-            {available.map((item) => (
-              <Button
-                variant={attached(item.id) ? "soft" : "outline"}
-                size="small"
-                key={item.id}
-                aria-pressed={attached(item.id)}
-                className={classes(ATTACHMENT, !attached(item.id) && "border-dashed text-muted-foreground line-through")}
-                title={attached(item.id) ? t("Goes with your message. Select to leave it out.") : t("Left out. Select to include it.")}
-                onClick={() =>
-                  setOff((current) => {
-                    const next = new Set(current);
-                    const key = reviewing && item.id === "sample" ? "selection" : item.id;
-                    if (next.has(key)) next.delete(key);
-                    else next.add(key);
-                    return next;
-                  })
-                }
-              >
-                <span className="truncate">{item.label}</span>
-              </Button>
-            ))}
-          </div>
-        ) : null}
-        {picking ? (
-          <div className="flex flex-col gap-1">
-            <Input aria-label={t("Find a file to attach")} autoFocus value={fileQuery} placeholder={t("Type part of a path")} onChange={(event) => setFileQuery(event.target.value)} onKeyDown={(event) => event.key === "Escape" && setPicking(false)} />
-            <div className="flex max-h-40 flex-col gap-px overflow-auto">
-              {found.filter((path) => !extraFiles.includes(path) && path !== focus?.file).map((path) => (
-                <Button variant="ghost" size="small" key={path} className="h-auto min-h-7 justify-start py-1 text-left font-mono break-all whitespace-normal" onClick={() => { setExtraFiles((current) => [...current, path]); setPicking(false); setFileQuery(""); }}>
-                  {path}
-                </Button>
-              ))}
-            </div>
-          </div>
-        ) : null}
-        <div className="flex flex-col rounded-[10px] border border-input bg-(--input) focus-within:border-info">
-          <Textarea
-            ref={box}
-            className="max-h-40 min-h-[46px] resize-none border-0 bg-transparent px-2.5 pt-2 pb-0.5 shadow-none focus-visible:ring-0 dark:bg-transparent"
-            aria-label={t("Message to the assistant")}
-            rows={2}
-            value={text}
+      {/* What scrolls under the message box fades out before it, clear of the scroll bar. */}
+      <div className="relative flex-none px-4 pb-3 before:pointer-events-none before:absolute before:right-3 before:bottom-full before:left-0 before:h-5 before:bg-linear-to-t before:from-panel before:to-transparent">
+        <div className={classes(CONVERSATION, "flex flex-col gap-2")}>
+          {begun && (offered.length || focus?.selection) ? <div className="flex flex-wrap gap-1.5">{requests(offered, REQUEST_PILL)}</div> : null}
+          <MessageBox
+            box={box}
+            label={t("Message to the assistant")}
             placeholder={t("Message the assistant")}
-            onChange={(event) => setText(event.target.value)}
+            value={text}
+            onChange={setText}
             onKeyDown={(event) => {
-              if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+              if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) {
                 event.preventDefault();
                 void ask(text);
               }
             }}
-          />
-          <div className="flex items-center gap-0.5 px-1.5 pt-[3px] pb-[5px]">
-            <Button variant="ghost" size="small" className="min-w-7 flex-none px-1.5" aria-label={t("Attach a file")} title={t("Attach a file")} aria-pressed={picking} onClick={() => setPicking((open) => !open)}>
-              @
-            </Button>
-            <div className="max-w-[130px] min-w-0" title={models.find((model) => model.id === agent?.modelConnectionId)?.name}>
-              <Choice ariaLabel={t("Model")} triggerClassName={CHAT_SELECT} value={agent?.modelConnectionId ?? ""} options={models.map((model) => ({ value: model.id, label: model.name }))} onChange={(next) => void chooseModel(next)} />
-            </div>
-            <div className="flex-1" />
-            {conversation.busy && conversation.latest ? (
-              <Button variant="outline" onClick={() => void conversation.stop(conversation.latest!)}>
-                {t("Stop")}
-              </Button>
-            ) : (
-              <Button disabled={!text.trim()} onClick={() => void ask(text)}>
-                {t("Send")}
-              </Button>
-            )}
-          </div>
+            ready={!sending && Boolean(text.trim())}
+            onSend={() => void ask(text)}
+            onStop={conversation.busy && conversation.latest ? () => void conversation.stop(conversation.latest!) : undefined}
+            tools={
+              <>
+                <Button variant="ghost" size="icon-small" className={classes("text-muted-foreground enabled:hover:text-foreground", picking && "bg-muted text-foreground")} aria-label={t("Attach a file")} title={t("Attach a file")} aria-pressed={picking} onClick={() => setPicking((open) => !open)}>
+                  <AttachMark />
+                </Button>
+                <div className="max-w-[190px] min-w-0" title={models.find((model) => model.id === agent?.modelConnectionId)?.name}>
+                  <Choice ariaLabel={t("Model")} triggerClassName={QUIET_SELECT} value={agent?.modelConnectionId ?? ""} options={models.map((model) => ({ value: model.id, label: model.name }))} onChange={(next) => void chooseModel(next)} />
+                </div>
+              </>
+            }
+          >
+            {picking ? (
+              <div className="flex flex-col border-b border-border p-1">
+                <Input
+                  aria-label={t("Find a file to attach")}
+                  autoFocus
+                  className="border-transparent bg-transparent px-2 focus-visible:border-transparent focus-visible:ring-0"
+                  value={fileQuery}
+                  placeholder={t("Type part of a path")}
+                  onChange={(event) => setFileQuery(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key !== "Escape") return;
+                    // Only the picker: in a narrow window the same key would put the whole panel away.
+                    event.preventDefault();
+                    closePicker();
+                  }}
+                />
+                <div className="flex max-h-44 flex-col overflow-auto">
+                  {found.filter((path) => !extraFiles.includes(path) && path !== focus?.file).map((path) => (
+                    <Button
+                      variant="ghost"
+                      size="small"
+                      key={path}
+                      className="h-auto min-h-7 justify-start rounded-sm px-2 py-1 text-left font-mono font-normal break-all whitespace-normal focus-visible:-outline-offset-2"
+                      onClick={() => {
+                        setExtraFiles((current) => [...current, path]);
+                        closePicker();
+                      }}
+                    >
+                      {path}
+                    </Button>
+                  ))}
+                </div>
+              </div>
+            ) : null}
+            {question || available.length || extraFiles.length ? (
+              <div className="flex max-h-24 flex-none flex-wrap gap-1 overflow-y-auto px-3 pt-2.5 pb-1" role="group" aria-label={t("What goes with your message")}>
+                {question ? (
+                  // Not a choice made here, so it cannot be pressed: the question every screen is on goes with every message.
+                  <span className="inline-flex h-6 min-w-0 max-w-max flex-[1_1_130px] items-center rounded-sm bg-muted px-1.5 text-2xs text-muted-foreground" title={t("Goes with every message: {title}", { title: question })}>
+                    <span className="truncate">{t("Question: {title}", { title: question })}</span>
+                  </span>
+                ) : null}
+                {extraFiles.map((path) => (
+                  <Button variant="ghost" size="small" key={`extra-${path}`} aria-pressed="true" className={classes(CHIP, "bg-muted enabled:hover:bg-foreground/12")} title={`${path}\n${t("Goes with your message. Select to leave it out.")}`} onClick={() => setExtraFiles((current) => current.filter((item) => item !== path))}>
+                    <FilePath path={path} className="truncate" />
+                    <CloseMark className="size-3 text-muted-foreground" />
+                  </Button>
+                ))}
+                {available.map((item) => (
+                  <Button
+                    variant="ghost"
+                    size="small"
+                    key={item.id}
+                    aria-pressed={attached(item.id)}
+                    className={classes(CHIP, attached(item.id) ? "bg-muted enabled:hover:bg-foreground/12" : "border-border text-muted-foreground")}
+                    title={`${item.label}\n${attached(item.id) ? t("Goes with your message. Select to leave it out.") : t("Left out. Select to include it.")}`}
+                    onClick={() =>
+                      setOff((current) => {
+                        const next = new Set(current);
+                        const key = reviewing && item.id === "sample" ? "selection" : item.id;
+                        if (next.has(key)) next.delete(key);
+                        else next.add(key);
+                        return next;
+                      })
+                    }
+                  >
+                    {attached(item.id) ? null : <PlusMark className="size-3" />}
+                    {item.id === "file" ? <FilePath path={item.label} className="truncate" /> : <span className={classes("truncate", item.id === "sample" && "font-mono")}>{item.label}</span>}
+                    {attached(item.id) ? <CloseMark className="size-3 text-muted-foreground" /> : null}
+                  </Button>
+                ))}
+              </div>
+            ) : null}
+          </MessageBox>
+          <p className="text-xs text-muted-foreground" role="status">{assistantRole(mode, provider)}</p>
         </div>
-        <div className="px-0.5 text-[11.5px] leading-snug text-muted-foreground" role="status">{assistantRole(mode, models.find((model) => model.id === agent?.modelConnectionId)?.provider)}</div>
       </div>
     </div>
   );

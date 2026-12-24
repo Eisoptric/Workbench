@@ -48,6 +48,17 @@ test("an isolated chat works in its own checkout on its own branch, away from th
   assert.equal(existsSync(path.join(created.path, "notes.md")), false);
 });
 
+test("a changed file is listed by its whole name, edited or staged", async () => {
+  const { thread, turn } = await repositoryChat();
+  const { path: tree } = await open(thread);
+  // Git writes two columns of state before each name, and the first is a space for a file that is only edited: it was
+  // trimmed off the first line, and README.md was listed as EADME.md.
+  await turn([write("README.md", "hello again\n"), write("staged.md", "new\n")]);
+  git(tree, "add", "staged.md");
+  const status = await workbench.api("GET", `/threads/${thread.id}/worktree`);
+  assert.deepEqual([status.dirty, status.changedFiles], [2, ["README.md", "staged.md"]]);
+});
+
 test("merging brings the work to the base branch, and removes the worktree and branch", async () => {
   const { repo, agent, thread, turn } = await repositoryChat();
   const created = await open(thread);

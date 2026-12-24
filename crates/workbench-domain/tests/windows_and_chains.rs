@@ -5,7 +5,9 @@ use workbench_domain::Arguments;
 use workbench_domain::permissions::{
     Effect, Layer, Rule, Scope, command_segments, resolve_permission,
 };
-use workbench_domain::policies::{is_read_only_call, is_sensitive_operation, sends_data_out};
+use workbench_domain::policies::{
+    is_read_only_call, is_sensitive_operation, sends_data_out, spends_money,
+};
 
 /// The arguments of a shell call.
 fn shell(command: &str) -> Arguments {
@@ -383,4 +385,30 @@ fn an_allow_rule_for_one_program_never_allows_a_line_that_chains_another() {
             "{line}"
         );
     }
+}
+
+/// Renting a machine spends the person's money, so it is the one research call that asks in every mode; looking at the
+/// catalog, following a machine and stopping it do not.
+#[test]
+fn renting_a_machine_spends_money_and_nothing_else_of_research_compute_does() {
+    let call = |action: &str| -> Arguments {
+        json!({ "action": action })
+            .as_object()
+            .expect("an object")
+            .clone()
+    };
+    assert!(spends_money("research_compute", &call("create")));
+    assert!(is_sensitive_operation("research_compute", &call("create")));
+    for action in [
+        "offers",
+        "templates",
+        "list",
+        "status",
+        "connect",
+        "stop",
+        "delete",
+    ] {
+        assert!(!spends_money("research_compute", &call(action)), "{action}");
+    }
+    assert!(!spends_money("research_run", &call("create")));
 }

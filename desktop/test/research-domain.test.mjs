@@ -11,7 +11,7 @@ test("project-wide analysis outputs remain reachable when a run or inspection se
   assert.deepEqual(artifactsInContext(items, "r", undefined, true).map((item) => item.id), ["project", "run", "session", "other"]);
   assert.deepEqual(artifactsInContext(items).map((item) => item.id), ["project", "run", "session", "other"]);
 });
-import { ablationStanding, ablationText, canResume, comparisonText, controlCeiling, featurePeaks, featuresText, isRunActive, lineageOrder, lineageRows, promptPatchText, readingDifference, reconstructionIsPoor, runHasResults, sampleIdParts, scoreText, signedText, strongestPatch, metricsRun, plotPoints, sampleModel } from "../src/domain/research.ts";
+import { ablationStanding, ablationText, canResume, comparisonText, controlCeiling, everyComparison, sampleErrorText, featurePeaks, featuresText, isRunActive, isSilent, lineageOrder, lineageRows, promptPatchText, readingDifference, reconstructionIsPoor, runHasResults, sampleIdParts, scoreText, signedText, strongestPatch, metricsRun, plotPoints, sampleModel } from "../src/domain/research.ts";
 
 const model = (id, parentId) => ({ id, parentId, source: id, floating: false, revision: 1, createdAt: "", updatedAt: "" });
 
@@ -32,7 +32,7 @@ test("a model whose parent is gone starts a line rather than disappearing", () =
 
 test("a comparison says why not", () => {
   assert.equal(comparisonText({ result: "comparable", differs: [], missing: [] }), "Measured the same way");
-  assert.match(comparisonText({ result: "not_comparable", differs: ["scorer", "chatTemplate"], missing: [] }), /scorer, chatTemplate/);
+  assert.match(comparisonText({ result: "not_comparable", differs: ["scorer", "chatTemplate"], missing: [] }), /scorer, chat template/);
   assert.match(comparisonText({ result: "unknown", differs: [], missing: ["split"] }), /split not stated/);
 });
 
@@ -134,6 +134,9 @@ test("two readings differ cell by cell, over the layers both have", () => {
 
 test("a paused run is still going, and only a local run that ended before its work was done can be resumed", () => {
   assert.equal(isRunActive("paused"), true);
+  assert.equal(isSilent({ remote: { host: "gpu" }, remoteConnection: "disconnected" }), true);
+  assert.equal(isSilent({ remote: { host: "gpu" }, remoteConnection: "connected" }), false);
+  assert.equal(isSilent({}), false);
   assert.equal(runHasResults("paused"), false);
   const run = (status, fields = {}) => ({ status, ...fields });
   assert.deepEqual(["stopped", "interrupted", "failed"].map((status) => canResume(run(status))), [true, true, true]);
@@ -174,4 +177,18 @@ test("a long curve is drawn from evenly spaced points, keeping its first and las
   assert.deepEqual([drawn[0], drawn.at(-1)], [0, 10000]);
   assert.ok(drawn.every((value, index) => index === 0 || value > drawn[index - 1]), "in order, with no point twice");
   assert.deepEqual(plotPoints([1, 2, 3], 2000), [1, 2, 3], "a short curve keeps every point");
+});
+
+test("a run beside several others differs in every part that differs from any of them", () => {
+  assert.equal(everyComparison([]), null);
+  const same = { result: "comparable", differs: [], missing: [] };
+  assert.deepEqual(everyComparison([same, same]), same);
+  assert.deepEqual(everyComparison([same, { result: "not_comparable", differs: ["split"], missing: ["scorer"] }, { result: "not_comparable", differs: ["split", "dataset"], missing: [] }]), { result: "not_comparable", differs: ["split", "dataset"], missing: ["scorer"] });
+  assert.equal(everyComparison([same, { result: "unknown", differs: [], missing: ["split"] }]).result, "unknown");
+});
+
+test("a sample's failure is named in words, with what it said", () => {
+  assert.equal(sampleErrorText({ kind: "infrastructure", message: "CUDA out of memory" }), "Infrastructure error: CUDA out of memory");
+  assert.equal(sampleErrorText({ kind: "scorer", message: null }), "Scorer error");
+  assert.match(sampleErrorText({ kind: "network", message: "reset" }), /network error: reset/);
 });

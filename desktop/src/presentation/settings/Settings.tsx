@@ -9,14 +9,16 @@ import { UsageBilling } from "./UsageBilling";
 import { Telemetry } from "./Telemetry";
 import { About } from "./About";
 import { Button } from "../ui/base/Button.js";
-import { classes } from "../ui/base/classes.js";
+import { CHOSEN_ROW, classes } from "../ui/base/classes.js";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "../ui/base/Dialog.js";
 import { Choice } from "../ui/base/Field.js";
 import { Notice } from "../ui/base/Notice.js";
 import { Textarea } from "../ui/base/Textarea.js";
-import { RowActions, RowDescription, RowError, RowLabel, RowText, SectionTitle, SettingsCard, SettingsRow } from "./Parts";
+import { CloseMark } from "../ui/Icons.js";
+import { RowActions, RowDescription, RowError, RowLabel, RowText, SettingsCard, SettingsRow } from "./Parts";
+import { formatClock } from "./TelemetryFormat";
 import { shortcut, t } from "../../domain/i18n";
-import { CloseIcon } from "./SettingsIcons";
+import type { Density } from "../../domain/study-scope.js";
 import { General } from "./GeneralPage";
 import { LlmPage } from "./LlmPage";
 import { McpPage } from "./McpPage";
@@ -81,6 +83,8 @@ export function Settings(props: {
   onProjectRemoved?: () => void;
   theme?: "light" | "dark";
   onSetTheme?: (theme: "light" | "dark") => void;
+  density?: Density;
+  onSetDensity?: (density: Density) => void;
   onToggleTheme?: () => void;
 }) {
   const [page, setPage] = useState<SettingsPage>(props.initialPage ?? "settings");
@@ -117,91 +121,86 @@ export function Settings(props: {
 
   const selectedProject = selectedProjectId ? props.projects?.find((p) => p.id === selectedProjectId) : null;
   const currentMeta = selectedProject
-    ? ["project", selectedProject.name, t("Project configuration & custom rules ({path})", { path: selectedProject.path })]
+    ? ["project", selectedProject.name, t("Project settings and rules")]
     : page === "shortcuts"
       ? ["shortcuts", t("Shortcuts"), t("Quick keyboard shortcuts for the app")]
       : page === "older"
         ? ["older", t("Still running"), t("What the earlier interface set going")]
       : GROUPS.flatMap((group) => group.items).find(([id]) => id === page);
 
+  /** Goes to a page, or to a project's own, with nothing left of what went wrong on the last one. */
+  function goTo(next: SettingsPage, project: string | null = null) {
+    setPage(next);
+    setSelectedProjectId(project);
+    setError("");
+  }
+
   return (
     <Dialog open onOpenChange={(open) => { if (!open) props.onClose(); }}>
-      <DialogContent className="h-[min(690px,88vh)] w-[min(980px,94vw)] max-w-[min(980px,94vw)] grid-cols-[210px_minmax(0,1fr)] gap-0 overflow-hidden p-0 sm:max-w-[min(980px,94vw)] max-[760px]:grid-cols-[168px_minmax(0,1fr)]">
+      {/* In the dark a card on a dialog is the very gray of a hairline on the page, so the lines here are a step lighter. */}
+      <DialogContent initialFocus={paneRef} className="h-[min(740px,88vh)] w-[min(980px,94vw)] max-w-[min(980px,94vw)] grid-cols-[208px_minmax(0,1fr)] grid-rows-[minmax(0,1fr)] gap-0 overflow-hidden p-0 dark:[--line:var(--line-strong)] sm:max-w-[min(980px,94vw)] max-[760px]:grid-cols-[164px_minmax(0,1fr)]">
         <Button
           variant="ghost"
-          className="absolute top-3.5 right-4 z-20 size-7 px-0 text-muted-foreground"
+          size="icon-small"
+          className="absolute top-3 right-3 z-20 bg-popover text-muted-foreground"
           type="button"
           onClick={props.onClose}
           title={t("Close (Esc)")}
           aria-label={t("Close settings")}
         >
-          <CloseIcon />
+          <CloseMark />
         </Button>
 
-        <aside className="flex h-full flex-col justify-between overflow-hidden border-r border-border bg-muted/40 px-2.5 pt-4 pb-3">
-          <div className="flex min-h-0 flex-1 flex-col gap-3.5 overflow-y-auto pr-0.5">
+        <aside className="flex min-h-0 flex-col bg-panel px-2 pt-4.5 pb-2.5">
+          <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto">
             {GROUPS.map((group) => (
-              <div className="flex flex-col gap-0.5" key={group.title}>
+              <div className={RAIL_LINKS} key={group.title}>
                 <div className={RAIL_GROUP}>{group.title}</div>
                 {group.items.map(([id, label]) => (
-                  <RailLink
-                    key={id}
-                    active={page === id && !selectedProjectId}
-                    onClick={() => { setPage(id); setSelectedProjectId(null); setError(""); }}
-                  >
+                  <RailLink key={id} active={page === id && !selectedProjectId} onClick={() => goTo(id)}>
                     <span>{label}</span>
-                    {id === "llm" ? <small className="text-[11px] text-muted-foreground">{props.models.length}</small> : null}
-                    {id === "mcp" ? <small className="text-[11px] text-muted-foreground">{props.mcp.length}</small> : null}
+                    {id === "llm" ? <RailCount>{props.models.length}</RailCount> : null}
+                    {id === "mcp" ? <RailCount>{props.mcp.length}</RailCount> : null}
                   </RailLink>
                 ))}
               </div>
             ))}
 
             {props.projects && props.projects.length > 0 ? (
-              <div className="flex flex-col gap-0.5">
+              <div className={RAIL_LINKS}>
                 <div className={RAIL_GROUP}>{t("Projects")}</div>
                 {props.projects.map((proj) => (
-                  <RailLink
-                    key={proj.id}
-                    active={selectedProjectId === proj.id}
-                    onClick={() => { setSelectedProjectId(proj.id); setError(""); }}
-                  >
-                    <span>{proj.name}</span>
+                  <RailLink key={proj.id} active={selectedProjectId === proj.id} onClick={() => goTo(page, proj.id)}>
+                    <span className="truncate">{proj.name}</span>
                   </RailLink>
                 ))}
               </div>
             ) : null}
           </div>
 
-          <div className="mt-1.5 flex shrink-0 flex-col gap-1.5 border-t border-border pt-2.5">
-            <RailLink
-              active={page === "shortcuts" && !selectedProjectId}
-              onClick={() => { setPage("shortcuts"); setSelectedProjectId(null); setError(""); }}
-            >
+          <div className={classes(RAIL_LINKS, "mt-2 flex-none border-t border-border pt-2")}>
+            <RailLink active={page === "shortcuts" && !selectedProjectId} onClick={() => goTo("shortcuts")}>
               <span>{t("Shortcuts")}</span>
             </RailLink>
-            <RailLink
-              active={page === "older" && !selectedProjectId}
-              onClick={() => { setPage("older"); setSelectedProjectId(null); setError(""); }}
-            >
+            <RailLink active={page === "older" && !selectedProjectId} onClick={() => goTo("older")}>
               <span>{t("Still running")}</span>
             </RailLink>
           </div>
         </aside>
 
-        <div className="min-h-0 overflow-y-auto px-8.5 pb-12 max-[760px]:px-5 max-[760px]:pb-9" ref={paneRef}>
-          <header className="sticky top-0 z-5 -mx-8.5 mb-5 flex items-start justify-between gap-4 border-b border-border bg-popover py-5.5 pr-16 pb-3.5 pl-8.5 max-[760px]:-mx-5 max-[760px]:mb-4 max-[760px]:pl-5">
-            <div>
-              <DialogTitle id="settings-dialog-title" className="text-xl font-semibold tracking-tight">{currentMeta?.[1] ?? t("Settings")}</DialogTitle>
-              {currentMeta?.[2] ? <DialogDescription className="mt-0.5 text-[12.5px]">{currentMeta[2]}</DialogDescription> : null}
-            </div>
+        <div className="min-h-0 overflow-y-auto px-8.5 pt-7 pb-12 outline-none [scrollbar-gutter:stable] max-[760px]:px-5 max-[760px]:pr-10" ref={paneRef} tabIndex={-1}>
+          <header className="mb-6 pr-6">
+            <DialogTitle id="settings-dialog-title" className="page-heading text-[28px]! [&:lang(zh-Hant)]:text-[23px]!">{currentMeta?.[1] ?? t("Settings")}</DialogTitle>
+            {currentMeta?.[2] ? <DialogDescription className="page-lead mt-1 text-[16px]! [&:lang(zh-Hant)]:text-[14px]!">{currentMeta[2]}</DialogDescription> : null}
           </header>
 
-          {error ? <Notice tone="bad" className="mb-3">{error}</Notice> : null}
+          {/* What failed is said where the page has been scrolled to, not only at its top. */}
+          {error ? <Notice tone="bad" className="sticky top-3 z-10 mb-5">{error}</Notice> : null}
 
-          <div className={classes("flex flex-col gap-3", page === "telemetry" ? "max-w-[1180px]" : "max-w-[820px]")}>
+          <div className="flex flex-col gap-7">
             {selectedProject ? (
               <ProjectSettingsTab
+                key={selectedProject.id}
                 onRemoved={props.onProjectRemoved}
                 project={selectedProject}
                 onError={setError}
@@ -247,6 +246,8 @@ export function Settings(props: {
                     models={props.models}
                     theme={props.theme}
                     onSetTheme={props.onSetTheme}
+                    density={props.density}
+                    onSetDensity={props.onSetDensity}
                     onToggleTheme={props.onToggleTheme}
                     onSaved={async (next) => { setProfile(next); props.onProfile(next); await load(); }}
                     onError={setError}
@@ -261,8 +262,9 @@ export function Settings(props: {
   );
 }
 
-/** A group's name in the rail. */
-const RAIL_GROUP = "px-2 pt-1 pb-0.5 text-[11px] font-semibold text-muted-foreground";
+/** A group of pages in the rail, and its name. The pages are set as the app's own are, in the rail beside every screen. */
+const RAIL_LINKS = "flex flex-col gap-px";
+const RAIL_GROUP = "px-2.5 pb-1 text-2xs font-medium text-muted-foreground";
 
 /** A page of settings in the rail. */
 function RailLink(props: { active: boolean; onClick: () => void; children: ReactNode }) {
@@ -270,12 +272,19 @@ function RailLink(props: { active: boolean; onClick: () => void; children: React
     <Button
       type="button"
       variant="ghost"
-      className={classes("w-full justify-between px-2.25 text-[13px] font-normal text-muted-foreground", props.active && "bg-card font-medium text-foreground")}
+      size="small"
+      aria-current={props.active ? "page" : undefined}
+      className={classes("w-full justify-between gap-2 text-sm font-normal text-muted-foreground enabled:hover:text-foreground", props.active && classes(CHOSEN_ROW, "font-semibold enabled:hover:bg-selected"))}
       onClick={props.onClick}
     >
       {props.children}
     </Button>
   );
+}
+
+/** How many of something a page of settings holds. */
+function RailCount(props: { children: ReactNode }) {
+  return <small className="text-2xs font-normal text-muted-foreground tabular-nums">{props.children}</small>;
 }
 
 function Memory(props: { projects: Project[] }) {
@@ -312,32 +321,30 @@ function Memory(props: { projects: Project[] }) {
   }
 
   return (
-    <div>
-      <SectionTitle>{t("Memory")}</SectionTitle>
-      <SettingsCard>
-        <SettingsRow>
-          <RowText>
-            <RowLabel>{t("Notes")}</RowLabel>
-            <RowDescription>{t("One line per fact. Agents read these at the start of every chat (project notes in that project's chats, user notes everywhere). Delete a line to make the app forget it.")}</RowDescription>
-          </RowText>
-          <Choice className="w-45" ariaLabel={t("Memory scope")} value={scope} options={[{ value: "global", label: t("About you (every chat)") }, ...props.projects.map((project) => ({ value: project.id, label: project.name }))]} onChange={setScope} />
-        </SettingsRow>
-        <SettingsRow stacked>
-          <Textarea className="min-h-55 w-full resize-y font-mono text-[12.5px] leading-normal field-sizing-fixed" aria-label={t("Memory notes")} value={content} rows={14} placeholder={scope === "global" ? t("Nothing remembered yet. Notes appear after a few turns of chat, or write your own: \"- Prefers short answers\".") : t("Nothing remembered about this project yet.")} onChange={(event) => setContent(event.target.value)} />
-          <RowActions>
-            <Button type="button" variant="default" size="small" disabled={content === saved} onClick={() => void save()}>{t("Save")}</Button>
-            {content !== saved ? <Button type="button" variant="outline" size="small" onClick={() => setContent(saved)}>{t("Discard")}</Button> : null}
-          </RowActions>
-        </SettingsRow>
-        {error ? <RowError>{error}</RowError> : null}
-      </SettingsCard>
-    </div>
+    <SettingsCard>
+      <SettingsRow>
+        <RowText>
+          <RowLabel>{t("Notes")}</RowLabel>
+          <RowDescription>{t("One line per fact. Agents read these at the start of every chat (project notes in that project's chats, user notes everywhere). Delete a line to make the app forget it.")}</RowDescription>
+        </RowText>
+        <Choice className="w-48" ariaLabel={t("Memory scope")} value={scope} options={[{ value: "global", label: t("About you (every chat)") }, ...props.projects.map((project) => ({ value: project.id, label: project.name }))]} onChange={setScope} />
+      </SettingsRow>
+      <SettingsRow stacked>
+        <Textarea className="min-h-72 resize-y font-mono text-xs field-sizing-fixed" aria-label={t("Memory notes")} value={content} rows={16} placeholder={scope === "global" ? t("Nothing remembered yet. Notes appear after a few turns of chat, or write your own: \"- Prefers short answers\".") : t("Nothing remembered about this project yet.")} onChange={(event) => setContent(event.target.value)} />
+        <RowActions>
+          <Button type="button" size="small" disabled={content === saved} onClick={() => void save()}>{t("Save")}</Button>
+          {content !== saved ? <Button type="button" variant="outline" size="small" onClick={() => setContent(saved)}>{t("Discard")}</Button> : null}
+        </RowActions>
+      </SettingsRow>
+      {error ? <RowError>{error}</RowError> : null}
+    </SettingsCard>
   );
 }
 
 /** The log filters' choice for everything, since a choice cannot be empty. */
 const ALL_LOGS = "all";
 
+/** The runtime's recent lines, oldest first, on the page itself: it scrolls, and not a box inside it. */
 function Logs(props: { lines: LogLine[]; onReload: () => void }) {
   const [service, setService] = useState("");
   const [level, setLevel] = useState("");
@@ -349,29 +356,33 @@ function Logs(props: { lines: LogLine[]; onReload: () => void }) {
     return true;
   });
   return (
-    <>
-      <div className="flex items-center gap-2">
-        <Choice className="min-w-35" ariaLabel={t("Service")} value={service || ALL_LOGS} options={[{ value: ALL_LOGS, label: t("All services") }, ...services.map((name) => ({ value: name, label: name }))]} onChange={(next) => setService(next === ALL_LOGS ? "" : next)} />
+    <div className="flex flex-col gap-4">
+      <div className="flex flex-wrap items-center gap-2">
+        <Choice className="w-40" ariaLabel={t("Service")} value={service || ALL_LOGS} options={[{ value: ALL_LOGS, label: t("All services") }, ...services.map((name) => ({ value: name, label: name }))]} onChange={(next) => setService(next === ALL_LOGS ? "" : next)} />
         <Choice
-          className="min-w-35"
+          className="w-40"
           ariaLabel={t("Level")}
           value={level || ALL_LOGS}
-          options={[{ value: ALL_LOGS, label: t("All levels") }, { value: "info", label: "info+" }, { value: "warning", label: "warning+" }, { value: "error", label: "error" }]}
+          options={[{ value: ALL_LOGS, label: t("All levels") }, { value: "info", label: t("Info and up") }, { value: "warning", label: t("Warnings and up") }, { value: "error", label: t("Errors") }]}
           onChange={(next) => setLevel(next === ALL_LOGS ? "" : next)}
         />
         <Button variant="outline" type="button" onClick={props.onReload}>{t("Refresh")}</Button>
       </div>
-      <div className="h-[54vh] overflow-auto rounded-lg border border-border bg-muted px-3 py-2.5 font-mono text-xs leading-normal">
-        {shown.length === 0 ? <div className="text-[12.5px] text-muted-foreground">{t("No log lines matching filter.")}</div> : shown.map((item) => (
-          <div className={classes("grid grid-cols-[88px_72px_64px_1fr] gap-2.5 py-0.5", item.level === "debug" && "opacity-60", item.level === "warning" && "text-wait", item.level === "error" && "text-destructive")} key={item.seq}>
-            <span className="text-muted-foreground">{item.ts.slice(11, 23)}</span>
-            <span className="text-muted-foreground">{item.service}</span>
-            <span>{item.level}</span>
-            <span>{item.message}</span>
-          </div>
-        ))}
-      </div>
-    </>
+      {shown.length === 0 ? (
+        <p className="text-xs text-muted-foreground">{t("No log lines matching filter.")}</p>
+      ) : (
+        <div className="rounded-lg bg-card px-4 py-3 font-mono text-xs">
+          {shown.map((item) => (
+            <div className={classes("grid grid-cols-[92px_76px_60px_minmax(0,1fr)] gap-3 py-0.5", item.level === "debug" && "text-muted-foreground", item.level === "warning" && "text-wait", item.level === "error" && "text-destructive")} key={item.seq}>
+              <span className="text-muted-foreground" title={item.ts}>{formatClock(Date.parse(item.ts))}</span>
+              <span className="truncate text-muted-foreground" title={item.service}>{item.service}</span>
+              <span>{item.level}</span>
+              <span className="[overflow-wrap:anywhere]">{item.message}</span>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -387,22 +398,13 @@ function ShortcutsTab() {
     ["Esc", t("Close popups")],
   ];
   return (
-    <div className="flex max-w-[760px] flex-col gap-5">
-      <div>
-        <SectionTitle>{t("Keyboard Shortcuts")}</SectionTitle>
-        <SettingsCard>
-          {shortcuts.map(([keys, label]) => (
-            <SettingsRow key={keys}>
-              <RowText>
-                <RowLabel>{label}</RowLabel>
-              </RowText>
-              <kbd className="rounded-md border border-border bg-muted px-2 py-0.5 font-mono text-xs">
-                {keys}
-              </kbd>
-            </SettingsRow>
-          ))}
-        </SettingsCard>
-      </div>
-    </div>
+    <SettingsCard>
+      {shortcuts.map(([keys, label]) => (
+        <SettingsRow key={keys} className="py-2.5">
+          <RowText className="text-sm">{label}</RowText>
+          <kbd className="rounded-sm border border-input bg-field px-1.75 py-px font-sans text-xs text-muted-foreground">{keys}</kbd>
+        </SettingsRow>
+      ))}
+    </SettingsCard>
   );
 }

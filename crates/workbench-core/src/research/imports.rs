@@ -19,7 +19,7 @@ const IMPORT_ROWS: usize = 100_000;
 
 /// Validates a completed metrics stream, separately from evaluation samples and without keeping its events in memory.
 pub(super) fn metric_output(path: &std::path::Path) -> std::io::Result<(u64, bool)> {
-    let file = match std::fs::File::open(path) {
+    let file = match super::open_record(path) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok((0, true)),
         Err(error) => return Err(error),
@@ -142,16 +142,12 @@ fn sample(row: Value, index: usize, request: &Value) -> Result<Value, CoreError>
             let raw = row
                 .get(name)
                 .ok_or_else(|| invalid(format!("A result has no score column {name}.")))?;
-            let number = raw
-                .as_f64()
-                .or_else(|| raw.as_str()?.parse::<f64>().ok())
-                .filter(|value| value.is_finite())
-                .ok_or_else(|| {
-                    invalid(format!(
-                        "The score column {name} must contain finite numbers."
-                    ))
-                })?;
-            scores.insert(name.to_owned(), json!(number));
+            let score = score(raw).ok_or_else(|| {
+                invalid(format!(
+                    "The score column {name} must contain finite numbers, or true and false."
+                ))
+            })?;
+            scores.insert(name.to_owned(), score);
         }
     }
     fields.insert("scores".to_owned(), Value::Object(scores));
@@ -159,6 +155,21 @@ fn sample(row: Value, index: usize, request: &Value) -> Result<Value, CoreError>
     let value = Value::Object(fields);
     sample_identity(&value).map_err(invalid)?;
     Ok(value)
+}
+
+/// A score as a results file gives it: a number, or true or false, either also as the text a CSV has for it.
+fn score(raw: &Value) -> Option<Value> {
+    match raw.as_str() {
+        Some(text) if text.eq_ignore_ascii_case("true") => Some(json!(true)),
+        Some(text) if text.eq_ignore_ascii_case("false") => Some(json!(false)),
+        Some(text) => text
+            .parse::<f64>()
+            .ok()
+            .filter(|number| number.is_finite())
+            .map(|number| json!(number)),
+        None if raw.is_boolean() => Some(raw.clone()),
+        None => raw.as_f64().map(|number| json!(number)),
+    }
 }
 
 /// Whether a Trainer value came from evaluating rather than training.
@@ -416,7 +427,7 @@ impl Kernel {
             .join(run)
             .join("metrics.jsonl");
         tokio::task::spawn_blocking(move || {
-            let file = match std::fs::File::open(path) {
+            let file = match super::open_record(&path) {
                 Ok(file) => file,
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                     return Ok(json!({ "items": [], "next": null, "end": cursor }));
