@@ -2,6 +2,12 @@
 
 The major changes in each Eisoptric Workbench release, for deciding whether to upgrade and what changes when you do. Every release is on [GitHub Releases](https://github.com/eisoptric/Workbench/releases) with its downloads, checksums and build provenance; versions below 1.0.0 are previews. Security fixes are also published as [GitHub security advisories](https://github.com/eisoptric/Workbench/security/advisories).
 
+## Unreleased
+
+### Security
+
+- **Shell commands with substitutions, expansions or ambiguous cross-shell syntax ask before they run.** A saved command-prefix rule could otherwise allow a shell to execute a nested or obfuscated command that was not part of the reviewed prefix, including in Claude Code's unsandboxed shell.
+
 ## 0.7.2 (2026-12-13)
 
 ### Security
