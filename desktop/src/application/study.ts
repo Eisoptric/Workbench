@@ -76,6 +76,8 @@ const additionalPrompts = [
   "Independently check estimators, units, seeds, variability and intervals against saved data. Flag untraceable numbers.",
   "Act as a conference reviewer. Separate major and minor objections. Specify experiments that would address each major objection.",
 ];
+/** What each review of a plan is asked: two of them, or six for an extended one. */
+const promptsOf = (plan: Plan) => (plan.extendedReview ? [...reviewPrompts, ...additionalPrompts] : reviewPrompts);
 
 /** Old saved reviews included the reviewer's instructions in the byline. Keep only the evidence in a report prompt. */
 function reviewEvidence(review: string, index: number) {
@@ -191,7 +193,7 @@ export class Study {
     const agent = (await this.app.assistant.agent()).agent;
     if (!agent || agent.id !== job.agent) throw new Error("Assistant unavailable");
     const configured = job.plan.reviewers?.some(Boolean) ? await this.app.catalog.listAgents() : [];
-    const prompts = job.plan.extendedReview ? [...reviewPrompts, ...additionalPrompts] : reviewPrompts;
+    const prompts = promptsOf(job.plan);
     const reviewers = prompts.map((_, i) => {
       const id = job.plan.reviewers?.[i];
       if (!id) return agent;
@@ -367,7 +369,7 @@ export class Study {
       }
       while (job.index < plan.steps.length) {
         if (this.pauseRequested) throw new Error("Paused");
-        if (plan.team && job.index === plan.steps.length - 1 && job.reviews.filter(Boolean).length < 2) await this.review();
+        if (plan.team && job.index === plan.steps.length - 1 && job.reviews.filter(Boolean).length < promptsOf(plan).length) await this.review();
         if (this.pauseRequested) throw new Error("Paused");
         if (target && JSON.stringify((await service.remoteTarget(this.project)).target) !== JSON.stringify(target))
           throw new Error("Remote target changed");

@@ -1,9 +1,9 @@
 // A portable study includes its evidence, not credentials or execution authority. Imports validate before writing.
 import assert from "node:assert/strict";
-import { mkdir, readFile, readdir, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, readdir, stat, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { after, before, test } from "node:test";
-import { bench, sha, until } from "./files-support.mjs";
+import { bench, fileModes, sha, until } from "./files-support.mjs";
 
 let workbench;
 before(async () => { workbench = await bench(); });
@@ -199,6 +199,29 @@ test("an archived source can be rebuilt without overwrites or starting a process
   return;
  }await new Promise(resolve=>setTimeout(resolve,100))}
  assert.fail("rebuilt command failed");
+});
+
+test("a script that could be started by its name still can after a rebuild", fileModes, async () => {
+  const source = await project(), target = await project();
+  const sample = JSON.stringify({ schemaVersion: 1, sampleId: "a", input: "i", output: "o", scores: { s: 1 }, error: null });
+  await writeFile(path.join(source.folder, "run.sh"), `#!/bin/sh\necho '${sample}' >> "$WORKBENCH_RUN_SAMPLES"\n`);
+  await chmod(path.join(source.folder, "run.sh"), 0o755);
+  await writeFile(path.join(source.folder, "notes.txt"), "read only by eye");
+  const draft = await workbench.api("POST", source.route + "/experiments", { title: "script", command: "./run.sh", inputs: { code: ["run.sh", "notes.txt"] } });
+  const version = await workbench.api("POST", source.route + "/experiments/" + draft.id + "/versions", {});
+  const pack = await workbench.api("POST", source.route + "/bundles/export", {});
+  await writeFile(path.join(target.folder, "pkg.json"), await readFile(path.join(source.folder, pack.path)));
+  await workbench.api("POST", target.route + "/bundles/import", { path: "pkg.json" });
+  const body = { versionId: version.id };
+  const preview = await workbench.api("POST", target.route + "/bundles/rebuild", body);
+  const restored = await workbench.api("POST", target.route + "/bundles/rebuild", { ...body, confirm: preview.token });
+  const mode = async (name) => (await stat(path.join(target.folder, restored.folder, name))).mode & 0o111;
+  assert.notEqual(await mode("run.sh"), 0);
+  assert.equal(await mode("notes.txt"), 0);
+  const started = await workbench.api("POST", target.route + "/versions/" + restored.versionId + "/runs", { clientId: "script" });
+  const run = await until("the rebuilt script to end", () => workbench.api("GET", target.route + "/runs/" + started.id), (now) => ["completed", "failed"].includes(now.status));
+  assert.equal(run.status, "completed", run.error);
+  assert.equal(run.samples, 1);
 });
 
 test("a recipient may supply a missing dataset only in the rebuild inbox and only with the frozen hash",async()=>{

@@ -1066,6 +1066,14 @@ impl Kernel {
                 "Preview changed or inputs unavailable. Review the dependencies first.",
             ));
         }
+        // The copies go by their content alone; the version says which of them a command may start by name.
+        let executable: BTreeSet<&str> = v["changedFiles"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|f| f[super::freeze::EXECUTABLE] == true)
+            .map(|f| text(f, "path"))
+            .collect();
         let folder = workbench_domain::new_id("rebuild")?;
         let root = self.research_source(project, None)?.join(&folder);
         tokio::fs::create_dir(&root).await?;
@@ -1083,10 +1091,13 @@ impl Kernel {
             let mut file = tokio::fs::OpenOptions::new()
                 .create_new(true)
                 .write(true)
-                .open(root.join(name))
+                .open(root.join(&name))
                 .await?;
             file.write_all(&data).await?;
             file.flush().await?;
+            if executable.contains(name.as_str()) {
+                super::snapshot::can_be_run(&root.join(&name)).await?;
+            }
         }
         let inputs: BTreeMap<_, _> = roles
             .into_iter()

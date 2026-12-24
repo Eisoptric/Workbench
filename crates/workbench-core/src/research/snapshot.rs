@@ -696,7 +696,7 @@ async fn write_out(
 }
 
 /// Marks a file as one that can be run, where files have such a mark.
-async fn can_be_run(file: &Path) -> std::io::Result<()> {
+pub(super) async fn can_be_run(file: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;

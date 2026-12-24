@@ -364,9 +364,8 @@ impl Kernel {
             "gpuCount": instance["gpuCount"], "template": instance["template"], "autoStopHours": hours,
             "createdAt": iso_time(now_millis()), "state": "rented", "ssh": ssh_host(&id),
         });
-        let mut machines = ledger(&records).await;
-        machines.push(entry.clone());
-        save_ledger(&records, &machines).await?;
+        self.change_ledger(&records, |machines| machines.push(entry.clone()))
+            .await?;
         log(
             "runtime",
             "info",
@@ -377,6 +376,20 @@ impl Kernel {
             "status": instance["status"],
             "next": "Poll action=status until status is RUNNING, then action=connect. GPUtw stops it when the timer ends, and /workspace is lost then: keep results in the run's outputs.",
         }))
+    }
+
+    /// Changes the ledger, one change at a time: of two chats that rent at once, neither may lose the other's machine, which
+    /// would go on being billed with nothing in the app to stop it.
+    async fn change_ledger(
+        &self,
+        records: &Path,
+        change: impl FnOnce(&mut Vec<Value>),
+    ) -> Result<(), CoreError> {
+        let lock = self.records_lock(records);
+        let _writing = lock.lock().await;
+        let mut machines = ledger(records).await;
+        change(&mut machines);
+        save_ledger(records, &machines).await
     }
 
     /// The machine an action names, if the app rented it for this project.
@@ -438,19 +451,20 @@ impl Kernel {
                 true,
             )
             .await?;
-        let mut machines = ledger(&records).await;
-        for machine in machines
-            .iter_mut()
-            .filter(|machine| text(machine, "instanceId") == id)
-        {
-            machine["state"] = json!(if action == "stop" {
-                "stopped"
-            } else {
-                "deleted"
-            });
-            machine["endedAt"] = json!(iso_time(now_millis()));
-        }
-        save_ledger(&records, &machines).await?;
+        self.change_ledger(&records, |machines| {
+            for machine in machines
+                .iter_mut()
+                .filter(|machine| text(machine, "instanceId") == id)
+            {
+                machine["state"] = json!(if action == "stop" {
+                    "stopped"
+                } else {
+                    "deleted"
+                });
+                machine["endedAt"] = json!(iso_time(now_millis()));
+            }
+        })
+        .await?;
         log(
             "runtime",
             "info",

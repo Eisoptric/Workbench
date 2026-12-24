@@ -11,6 +11,8 @@ let workbench;
 
 /** A GPUtw API that answers the calls the app makes and keeps each request. */
 function fakeGputw() {
+  /** While set, replies to `create` wait until this many are there, and go out together. */
+  const together = { count: 0, waiting: [] };
   const requests = [];
   const machines = new Map();
   const server = createServer((request, response) => {
@@ -31,7 +33,9 @@ function fakeGputw() {
       if (request.method === "POST" && url.pathname === "/instances/create") {
         const id = `inst-${machines.size + 1}`;
         machines.set(id, "RUNNING");
-        return send(201, { id, name: JSON.parse(body).name ?? "GPU 1", status: "DEPLOYING", hourlyRate: 0.375, gpuCount: 1, template: "gputw/pytorch:latest" });
+        together.waiting.push(() => send(201, { id, name: JSON.parse(body).name ?? "GPU 1", status: "DEPLOYING", hourlyRate: 0.375, gpuCount: 1, template: "gputw/pytorch:latest" }));
+        if (together.waiting.length >= together.count) for (const reply of together.waiting.splice(0)) reply();
+        return;
       }
       const status = /^\/instances\/([\w-]+)\/status$/.exec(url.pathname);
       if (request.method === "GET" && status) return machines.has(status[1]) ? send(200, { status: machines.get(status[1]), ready: true }) : send(404, null, "Instance not found");
@@ -47,6 +51,7 @@ function fakeGputw() {
   return new Promise((resolve) => server.listen(0, "127.0.0.1", () => resolve({
     url: `http://127.0.0.1:${server.address().port}`,
     requests,
+    together,
     stop: () => new Promise((done) => server.close(done)),
   })));
 }
@@ -181,6 +186,30 @@ test("a rented machine is followed, connected as the remote host, and stopped; o
   const install = await act(setup, "research_remote", { action: "install" });
   assert.equal(install.action.status, "failed");
   assert.match(install.action.reason, /person's own host is theirs/);
+});
+
+test("machines rented and stopped at the same moment all stay in the project's list", async () => {
+  await workbench.api("PUT", "/compute/gputw", { key: KEY });
+  const setup = await bed();
+  const count = 8;
+  const waiting = [];
+  for (let index = 0; index < count; index += 1) {
+    const chat = await setup.newThread(`Rental ${index}`);
+    const run = await setup.start([["research_compute", { action: "create", nodeId: "node-1", templateId: "tpl-torch", autoStopHours: 1 }]], "go", chat.id);
+    waiting.push(await until("the approval", () => workbench.api("GET", `/runs/${run.id}`), (now) => now.status === "waiting_approval"));
+  }
+  gputw.together.count = count;
+  try {
+    await Promise.all(waiting.map((run) => workbench.api("POST", `/runs/${run.id}/actions/${run.actions.at(-1).id}/decision`, { allow: true })));
+    await Promise.all(waiting.map((run) => workbench.finished(run.id)));
+  } finally {
+    gputw.together.count = 0;
+  }
+  const { machines } = await workbench.api("GET", `${setup.route}/compute`);
+  assert.equal(new Set(machines.map((machine) => machine.instanceId)).size, count);
+  await Promise.all(machines.map((machine) => workbench.api("POST", `${setup.route}/compute/${machine.instanceId}/stop`)));
+  const after = (await workbench.api("GET", `${setup.route}/compute`)).machines;
+  assert.deepEqual(after.map((machine) => machine.state), Array(count).fill("stopped"));
 });
 
 test("a host the person names is theirs: saving it drops the rented mark, and the assistant cannot install there", async () => {

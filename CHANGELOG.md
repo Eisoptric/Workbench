@@ -56,6 +56,10 @@ The major changes in each Eisoptric Workbench release, for deciding whether to u
 - Check the figures finds averages over seeds when the version was also run by hand or changed since.
 - An exported page reads each run afresh. It tells imported results and missing samples apart, includes SVG figures, and says what it leaves out.
 - A slow local model has time for a long reply. After a declined message a chat goes on, and a reply that the provider broke off is no longer shown as complete.
+- Machines rented on GPUtw at the same moment, from two chats of a project, all stay in the list. One could go missing and could then not be stopped from the app.
+- An extended review that lacked an answer asks again for it when the study resumes, instead of going on with the report.
+- A report inserted into an open TeX source can be saved there. It was refused as if the file had changed meanwhile.
+- A script started by its name, such as `./run.sh`, also runs in a study that was rebuilt from a bundle.
 - **Notifications show on macOS.** The app never asked for permission, so macOS filed them as refused and nobody saw them. It now asks at the first one. Where an earlier version ran, macOS may keep that refusal: Settings › General then says so and opens the place to allow them. A Focus still holds them back.
 - On macOS the end of a cell, a run or a reply shows at once. The web view could hold back the last piece of a burst for up to 20 seconds, so that a cell that had ended still said Running.
 - The steps of a training run are listed in order, 5, 50, 200, 800, in tables and figures. An exported page shows the scores of the last steps, which it left out, and says which runs come from an imported archive.

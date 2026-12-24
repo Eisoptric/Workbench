@@ -5,7 +5,7 @@ import { answerOf, joinedAnswer } from "../src/domain/conversation.ts";
 import { variants, conduct } from "../src/application/trials.ts";
 import { bibliography, doiOf, sameWork, missingCitations, readBib, paperOf, evidenceReport, story } from "../src/domain/studio.ts";
 import { chartOf, estimate, printPdf, printPng } from "../src/domain/figure.ts";
-import { validTexPath, nearest } from "../src/domain/paper.ts";
+import { savedAfterInsert, validTexPath, nearest } from "../src/domain/paper.ts";
 
 const plan = { question: "test", steps: ["scope", "report"], compute: "one test", minutes: 10, dollars: 0, notes: "", team: false };
 const empty = { runs: [], findings: [], entries: [], artifacts: [] };
@@ -125,6 +125,32 @@ test("two independent reviews overlap and the report receives both", async () =>
   await study.start({ ...plan, team: true });
   assert.equal(new Set(turns.map((r) => r.threadId)).size, 3);
   assert.match(turns.at(-1).input, /review t2[\s\S]+review t3/);
+});
+
+test("a study that resumes asks again for each review that is missing, and for no other", async () => {
+  const { study, app, turns } = fixture();
+  const begin = app.runs.start;
+  let asked = 0;
+  app.runs.start = async (...args) => {
+    const run = await begin(...args);
+    if (run.mode === "ask" && ++asked === 6) run.status = "failed";
+    return run;
+  };
+  const extended = { ...plan, team: true, extendedReview: true };
+  await study.start(extended);
+  assert.equal(study.read().progress.state, "held");
+  assert.equal(study.read().progress.reviews.filter(Boolean).length, 5);
+  await study.start(extended, true);
+  assert.equal(study.read().progress.state, "complete", study.read().progress.message);
+  assert.equal(study.read().progress.reviews.filter(Boolean).length, 6);
+  assert.equal(turns.filter((turn) => turn.mode === "ask").length, 7);
+});
+
+test("a report put into an open TeX source is saved over the revision that was opened", () => {
+  const opened = { path: "paper/main.tex", revision: "r1", content: "old" };
+  assert.deepEqual(savedAfterInsert(opened, "paper/main.tex"), opened);
+  // Under another name it is a new file.
+  assert.deepEqual(savedAfterInsert(opened, "paper/other.tex"), { path: "paper/other.tex", revision: null, content: "" });
 });
 
 test("a spending threshold ignores other turns and fails closed on unknown prices", async () => {

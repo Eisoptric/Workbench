@@ -12,6 +12,11 @@ export function validTexPath(path: string) {
   return /^[a-zA-Z0-9_][a-zA-Z0-9_./-]*\.tex$/.test(path) && !path.split("/").some((s) => !s || s === "." || s === "..");
 }
 
+/** What counts as saved once a report takes the editor's place: the file opened there keeps its revision, so it can be saved over. */
+export function savedAfterInsert<Saved extends { path: string; revision: string | null; content: string }>(saved: Saved, path: string) {
+  return saved.path === path ? saved : { path, revision: null, content: "" };
+}
+
 export type Position = [number, number, number];
 
 /** SyncTeX boxes are [line, page, distance from the top in PDF points]. */

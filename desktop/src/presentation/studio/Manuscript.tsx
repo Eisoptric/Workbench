@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { desktop } from "../../application/desktop.js";
 import { compilePaper, type BuildTarget } from "../../application/paper.js";
 import { when } from "../../application/when.js";
-import { nearest, validTexPath } from "../../domain/paper.js";
+import { nearest, savedAfterInsert, validTexPath } from "../../domain/paper.js";
 import { tableFromFigure } from "../../domain/workflow.js";
 import { missingCitations, texText } from "../../domain/studio.js";
 import { t } from "../../domain/i18n.js";
@@ -49,11 +49,11 @@ export function Manuscript(props: StudioProps) {
   const figures = props.records.entries.filter((e) => e.kind === "figure");
   const dirty = saved.content !== source;
   const current = built?.path === path && built.source === source;
-  function replace(text: string, revision: string | null) {
+  function replace(text: string, next: typeof saved) {
     target.current = null;
     setAuto(false);
     setSource(text);
-    setSaved({ path, revision, content: revision ? text : "" });
+    setSaved(next);
     reset((v) => v + 1);
     setError("");
     setJump(undefined);
@@ -62,7 +62,7 @@ export function Manuscript(props: StudioProps) {
     setBusy(true);
     try {
       const view = await service.readSource(project, path);
-      if (view.kind === "file" && latest.current === source) replace(view.content, view.revision);
+      if (view.kind === "file" && latest.current === source) replace(view.content, { path, revision: view.revision, content: view.content });
     } catch (e) {
       setError(String(e));
     } finally {
@@ -117,7 +117,7 @@ export function Manuscript(props: StudioProps) {
           "\n" +
           (references ? "\\begin{thebibliography}{99}\n" + references + "\n\\end{thebibliography}\n" : ""),
       ),
-      null,
+      savedAfterInsert(saved, path),
     );
   }
   /** The numbers of a saved figure as a TeX table, before the end of the document. */
