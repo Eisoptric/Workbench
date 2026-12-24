@@ -6,6 +6,7 @@ The major changes in each Eisoptric Workbench release, for deciding whether to u
 
 ### Security
 
+- **Claude Code now asks before every tool change in Approve mode.** Browser, computer, research, Origin and external MCP writes now show an approval card, as file edits and commands already did; tools declared read-only still run without a card.
 - **A tool called through the `mcp` tool is judged as the tool it is.** Allowing the wrapper also allowed whatever it called. Rules, hooks, the chat's mode and approvals now apply to the tool inside.
 - **An allow rule for a command no longer covers a line that can run something else.** A saved rule such as `echo *` also allowed `echo $(another-program)`. Lines with substitutions, variables, redirections or syntax that shells read differently now go by the approval setting of the chat, and where a rule denies or holds back commands, they ask.
 - **An MCP server can no longer send OAuth discovery into another private service.** Protected-resource metadata stays on the configured server, all other discovered destinations must use their trusted origin or public HTTPS, and discovery, registration and token requests neither follow redirects nor accept private DNS answers. Explicitly configured local MCP servers continue to work.

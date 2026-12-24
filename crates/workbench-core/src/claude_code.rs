@@ -64,7 +64,7 @@ fn file_of<'a>(tool: &str, input: &'a Value) -> Option<&'a str> {
     input.get(field).and_then(Value::as_str)
 }
 
-/// A Claude Code tool call as the permission rules see it: its shell as the app's `code` tool with the command, its file
+/// A Claude Code tool call as the app's authorization sees it: its shell as the app's `code` tool with the command, its file
 /// tools as `files` with the action and path, a skill by its own name, and anything else by the name Claude Code
 /// gives it, so only a rule for every tool reaches it.
 fn ruled_call(tool: &str, input: &Value) -> (String, workbench_domain::Arguments) {
@@ -277,9 +277,10 @@ impl ClaudeTurn {
         };
         let allowed = json!({ "behavior": "allow", "updatedInput": input, "toolUseID": id });
         // The permission rules first, as in the app's own loop: a deny refuses even a read; an allow or ask is applied
-        // below, after the turn's mode has had its say.
+        // below, after the turn's mode and research policy have had their say.
         let run = self.turn.kernel.get_run(&self.turn.run_id)?;
         let (ruled_tool, ruled_arguments) = ruled_call(tool, &input);
+        let ruled_input = Value::Object(ruled_arguments.clone());
         let ruled = self
             .turn
             .kernel
@@ -336,13 +337,11 @@ impl ClaudeTurn {
             return Ok(json!({ "behavior": "deny", "message": refusal, "toolUseID": id }));
         }
         self.note_action(&id, tool, &input);
-        let file = file_of(tool, &input).map(str::to_owned);
-        if let Some(file) = &file
-            && let Some(reason) = self
-                .turn
-                .kernel
-                .research_refusal_for_file(&run, tool, file, &id)
-                .await
+        if let Some(reason) = self
+            .turn
+            .kernel
+            .research_refusal(&run, &ruled_tool, &ruled_input, &id)
+            .await
         {
             let mut record = locked(&self.turn.record);
             if let Some(action) = record
@@ -355,24 +354,16 @@ impl ClaudeTurn {
             }
             return Ok(json!({ "behavior": "deny", "message": reason, "toolUseID": id }));
         }
-        let pair = match &file {
-            Some(file) => {
-                self.turn
-                    .kernel
-                    .research_file_needs_approval(&run, file)
-                    .await
-            }
-            // A Pair chat asks about anything that changes something, and a command can.
-            None => {
-                matches!(tool, "Bash" | "PowerShell")
-                    && self.turn.kernel.chat_mode_of(&run).as_deref() == Some("pair")
-            }
-        };
-        let asks = match ruled.as_ref().map(|decision| decision.effect) {
-            Some(Effect::Allow) => false,
-            Some(Effect::Ask) => true,
-            _ => {
-                pair || match self.approval {
+        let pair = self
+            .turn
+            .kernel
+            .research_needs_approval(&run, &ruled_tool, &ruled_input)
+            .await;
+        let asks = pair.is_some()
+            || match ruled.as_ref().map(|decision| decision.effect) {
+                Some(Effect::Allow) => false,
+                Some(Effect::Ask) => true,
+                _ => match self.approval {
                     // Renting a machine spends the person's money, so it asks in Agent mode too.
                     GuardrailMode::Bypass => skill_of(tool).is_some_and(|skill| {
                         spends_money(skill, &input.as_object().cloned().unwrap_or_default())
@@ -381,12 +372,15 @@ impl ClaudeTurn {
                         risky(tool, &input, &self.workdir, self.turn.kernel.store.root())
                     }
                     GuardrailMode::Review => true,
-                }
-            }
-        };
+                },
+            };
         if asks {
             let shown = skill_of(tool).unwrap_or(tool);
-            let reason = ruled.as_ref().map(explain);
+            let reason = ruled
+                .as_ref()
+                .filter(|decision| decision.effect == Effect::Ask)
+                .map(explain)
+                .or(pair);
             let allow = self
                 .turn
                 .ask(text(&self.agent, "name"), &id, shown, reason.as_deref())
@@ -631,7 +625,7 @@ impl Kernel {
             turn: Arc::clone(&turn),
             agent: agent.clone(),
             mode: None,
-            // Its calls have passed the permission request by the time they arrive here.
+            // The exact tool and arguments have passed the permission request by the time they arrive here.
             approval: GuardrailMode::Bypass,
             tools,
             orphans: Mutex::default(),
@@ -962,5 +956,21 @@ fn failure_of(message: &Value) -> String {
         text(message, "subtype").to_owned()
     } else {
         errors.join("; ")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_bridged_call_keeps_its_exact_pair_policy_input() {
+        let input = json!({ "issue": 17, "state": "closed" });
+        let (tool, arguments) = ruled_call("mcp__workbench__update_issue", &input);
+
+        assert_eq!(tool, "update_issue");
+        assert_eq!(Value::Object(arguments.clone()), input);
+        assert!(!is_read_only_call(&tool, &arguments, Some("write")));
+        assert!(is_read_only_call(&tool, &arguments, Some("read")));
     }
 }
