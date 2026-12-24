@@ -8,8 +8,8 @@ use reqwest::redirect::Policy;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use url::{Host, Url};
-use workbench_domain::skills::public_address::is_private_host;
 use workbench_telemetry::network::{SendNoted, client_builder};
+use workbench_tools::public_address::is_private_host;
 
 use super::{McpClient, McpError, Target, locked, secret_key};
 
