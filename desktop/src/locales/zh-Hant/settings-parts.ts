@@ -107,7 +107,7 @@ export default {
   "Not running: needs your approval": "需要核准才能執行",
   "Stop allowing": "停止允許",
   "Allow these hooks": "允許這些 Hooks",
-  "These commands come with the folder and run with your permissions. Read them before allowing.": "這些指令隨資料夾而來，並以你的權限執行。允許前請先檢閱。",
+  "These commands come with the folder and run in the command sandbox. Read them before allowing.": "這些指令隨資料夾而來，並在指令沙盒中執行。允許前請先檢閱。",
   "No project has hooks in either file:": "沒有專案在這兩個檔案中設定 Hooks：",
 
   // Older features

@@ -547,6 +547,53 @@ fn on_linux_bubblewrap_binds_the_writable_folders() {
     );
 }
 
+#[test]
+fn a_file_is_written_beneath_a_folder_whole_and_in_folders_made_for_it() {
+    use workbench_tools::file::{open_beneath_to_write, write_beneath};
+    let folder = tempfile::tempdir().expect("a folder");
+    let root = folder.path();
+    write_beneath(root, Path::new("a/b/one.txt"), ".tmp-1", b"first").expect("written");
+    write_beneath(root, Path::new("a/b/one.txt"), ".tmp-1", b"new").expect("written again");
+    assert_eq!(std::fs::read(root.join("a/b/one.txt")).expect("it"), b"new");
+    assert!(!root.join("a/b/.tmp-1").exists());
+    assert!(write_beneath(root, Path::new("../out.txt"), ".tmp-1", b"x").is_err());
+    let mut file = open_beneath_to_write(root, Path::new("a/log")).expect("made");
+    io::Write::write_all(&mut file, b"kept").expect("written");
+    open_beneath_to_write(root, Path::new("a/log")).expect("opened");
+    assert_eq!(std::fs::read(root.join("a/log")).expect("it"), b"kept");
+    assert!(open_beneath_to_write(root, Path::new("a/b")).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn nothing_is_written_beneath_a_folder_through_a_link() {
+    use std::os::unix::fs::symlink;
+    use workbench_tools::file::{is_no_plain_file, open_beneath_to_write, write_beneath};
+    let folder = tempfile::tempdir().expect("a folder");
+    let elsewhere = tempfile::tempdir().expect("another");
+    let root = folder.path();
+    let outside = elsewhere.path().join("log");
+    std::fs::write(&outside, "theirs").expect("a file");
+    std::fs::create_dir(root.join("run")).expect("a folder");
+    symlink(elsewhere.path(), root.join("linked")).expect("a link");
+    symlink(&outside, root.join("run/log")).expect("a link");
+    symlink(elsewhere.path().join("new"), root.join("run/missing")).expect("a link");
+    for refused in ["linked/log", "linked/new", "run/log", "run/missing"] {
+        let error = open_beneath_to_write(root, Path::new(refused)).expect_err(refused);
+        assert!(is_no_plain_file(&error), "{refused}: {error}");
+    }
+    for refused in ["linked/log", "linked/deeper/new"] {
+        let error = write_beneath(root, Path::new(refused), ".tmp-1", b"ours").expect_err(refused);
+        assert!(is_no_plain_file(&error), "{refused}: {error}");
+    }
+    // A link in the file's own place is replaced; what it leads to stays.
+    write_beneath(root, Path::new("run/log"), ".tmp-1", b"ours").expect("written");
+    assert_eq!(std::fs::read(root.join("run/log")).expect("it"), b"ours");
+    assert_eq!(std::fs::read(&outside).expect("it"), b"theirs");
+    let there = std::fs::read_dir(elsewhere.path()).expect("the folder");
+    assert_eq!(there.count(), 1, "nothing was made there");
+}
+
 #[cfg(target_os = "macos")]
 #[tokio::test]
 async fn on_macos_a_sandboxed_command_writes_inside_the_workspace_only() {

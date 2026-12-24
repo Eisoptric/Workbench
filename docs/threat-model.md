@@ -52,7 +52,7 @@ Out of scope: a process already running as the same user can read the token file
 
 ### 3. Things that come with a folder or a plugin
 
-- **Hooks** from a project or a plugin run only after the user has read and allowed that exact set, by fingerprint (`crates/workbench-core/src/hooks.rs`, `crates/workbench-core/src/plugins.rs`).
+- **Hooks** from a project or a plugin run only after the user has read and allowed that exact set, by fingerprint. The fingerprint covers the commands, not the scripts they name, so a project's hooks also run in the command sandbox, even where it is turned off for the assistant; without a sandbox they do not run, and a call that one should check first is refused (`crates/workbench-core/src/hooks.rs`, `crates/workbench-core/src/plugins.rs`).
 - **Local MCP servers** start only after the user has seen and allowed their exact command, arguments and variables, with a minimal environment that never includes Eisoptric Workbench's own (`crates/workbench-core/src/mcp/local.rs`, `crates/workbench-core/src/catalog/mod.rs`).
 - **Instruction files and skills** (`AGENTS.md`, `CLAUDE.md`, `.workbench/rules`, `.agents/rules`, `.cursorrules`, the project's `SKILL.md` files) reach an agent's prompt only after the user has read and allowed that exact content, by fingerprint; any change, the agent's own new rule included, holds them again. Until then the prompt keeps only the rules the user saved in Eisoptric Workbench, project skills are neither listed nor loaded, and Codex is told not to read `AGENTS.md` itself. Once allowed they are still instructions to the model, said to rank below the user and Eisoptric Workbench's approvals, and a project skill cannot replace one of Eisoptric Workbench's by taking its name (`crates/workbench-core/src/rules.rs`, `crates/workbench-core/src/projects.rs`, `crates/workbench-core/src/research/agent.rs`).
 
@@ -96,6 +96,7 @@ Out of scope: a process already running as the same user can read the token file
 - **The agent browser's address check covers `browser_navigate` only.** A page it opens can still redirect to, link to or load from a private address, because the browser makes those requests itself.
 - **An experiment run's sandbox has limits.** It hides the project, Eisoptric Workbench's data and the usual credential folders, but not every file a program could misuse: a key kept elsewhere in the home folder can be read, and with the network allowed (the default) whatever the program reads can be sent anywhere. On macOS a program can still ask the system's keychain service for an item the user's account may read without a prompt, Eisoptric Workbench's own included, but not read `secrets.json`, which that key opens; the shared temporary folders and the shared caches stay writable, so one run can leave files there for another. What the snapshot links to (an uncontrolled `.venv`, say) is readable. On Linux a program can overwrite its own run's `run.json` and `evidence.json`, which bubblewrap cannot keep read-only, so a Linux run's evidence is only as trustworthy as its program; on macOS it cannot. Where no sandbox works, or a version turns it off, the snapshot is protected by read-only permissions only, and a program can replace a file in it (which the check at the end records) and write anywhere the account can. A remote run's evidence is what the host's worker recorded; a compromised host can report anything.
 - **Claude Code's own shell is not in Eisoptric Workbench's sandbox.** Eisoptric Workbench judges its commands by the permission rules and, in the default mode, asks for one that matches a risky pattern or names Eisoptric Workbench's data folder; a command written to dodge the patterns can read what the user's account can. Codex runs its commands in its own sandbox, with the network off, and never asks Eisoptric Workbench.
+- **A plugin's hooks and local MCP servers run with the user's own rights once allowed.** What is approved is the command; a script it names can change afterwards.
 - **A sandboxed command can still read the rest of the home folder** (documents, other projects) and, with the network on, send it anywhere; it can also leave files in the shared caches and in the project's `.git` (hooks, configuration) that another program later runs.
 - **No third-party security audit yet.**
 
@@ -213,7 +214,7 @@ loopback 不是信任邊界：任何本機程式，以及透過使用者瀏覽�
 
 ### 3. 隨資料夾或外掛而來的東西
 
-- 專案或外掛的 **hooks** 要在使用者看過並允許那一組（依指紋）後才會執行（`crates/workbench-core/src/hooks.rs`、`crates/workbench-core/src/plugins.rs`）。
+- 專案或外掛的 **hooks** 要在使用者看過並允許那一組（依指紋）後才會執行。指紋涵蓋的是指令，不含指令所執行的腳本，因此專案的 hooks 另外一律在指令沙箱中執行，即使 Agent 的沙箱已關閉；沒有沙箱時不會執行，而原本要由它先檢查的呼叫會被拒絕（`crates/workbench-core/src/hooks.rs`、`crates/workbench-core/src/plugins.rs`）。
 - **本機 MCP 伺服器**要在使用者看過並允許其確切的指令、參數與變數後才會啟動，且只拿到最小的環境變數，從不包含 Eisoptric Workbench 自己的（`crates/workbench-core/src/mcp/local.rs`、`crates/workbench-core/src/catalog/mod.rs`）。
 - **指示檔案與 skills**（`AGENTS.md`、`CLAUDE.md`、`.workbench/rules`、`.agents/rules`、`.cursorrules`、專案的 `SKILL.md`）要等使用者讀過並允許那份確切的內容（以指紋比對）後，才會進入 Agent 的提示；任何變更，包括 Agent 自己新增的規則，都會讓它們再次暫停。在那之前，提示只保留使用者在 Eisoptric Workbench 裡儲存的規則，專案的 skills 不會被列出或載入，Codex 也會被告知不要自行讀取 `AGENTS.md`。允許之後它們仍是給模型的指示，並註明其優先順序低於使用者與 Eisoptric Workbench 的核准；專案的 skill 也無法以同名取代 Eisoptric Workbench 自己的 skill（`crates/workbench-core/src/rules.rs`、`crates/workbench-core/src/projects.rs`、`crates/workbench-core/src/research/agent.rs`）。
 
@@ -257,6 +258,7 @@ loopback 不是信任邊界：任何本機程式，以及透過使用者瀏覽�
 - **Agent 瀏覽器的位址檢查只涵蓋 `browser_navigate`。** 它開啟的頁面仍可能重新導向、連結或載入私有位址，因為這些請求由瀏覽器自己發出。
 - **執行快照只以唯讀權限保護，並非隔離。** 實驗程式仍可替換快照中的檔案（結束時的核對會記錄下來），也能透過連結的未受控資料夾寫入專案。遠端執行的證據是主機上的 worker 所記錄的內容；遭入侵的主機可以回報任何內容。
 - **Claude Code 自己的 shell 不在 Eisoptric Workbench 的沙箱中。** Eisoptric Workbench 以權限規則判斷它的指令，並在預設模式下對符合危險樣式或提到 Eisoptric Workbench 資料夾的指令詢問；刻意避開樣式的指令仍能讀取使用者帳號讀得到的內容。Codex 在它自己的沙箱中執行指令，網路關閉，且從不詢問 Eisoptric Workbench。
+- **外掛的 hooks 與本機 MCP 伺服器在允許後以使用者自己的權限執行。** 核准的是指令；它所執行的腳本之後仍可能改變。
 - **沙箱中的指令仍能讀取家目錄的其他部分**（文件、其他專案），網路開著時也能把它送出去；它也能在共用快取與專案的 `.git`（hooks、設定）中留下之後由其他程式執行的檔案。
 - **尚未經過第三方安全審計。**
 
