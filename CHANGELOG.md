@@ -2,6 +2,12 @@
 
 The major changes in each Eisoptric Workbench release, for deciding whether to upgrade and what changes when you do. Every release is on [GitHub Releases](https://github.com/eisoptric/Workbench/releases) with its downloads, checksums and build provenance; versions below 1.0.0 are previews. Security fixes are also published as [GitHub security advisories](https://github.com/eisoptric/Workbench/security/advisories).
 
+## Unreleased
+
+### Security
+
+- **A project's approved permission rules are held again after any effective rule changes.** Approval now names the complete ordered policy and its source, so removing or weakening an overlapping deny or ask rule cannot silently reuse approval for a broader allow rule. Existing approvals use the earlier short fingerprint and ask to be reviewed once.
+
 ## 0.7.2 (2026-12-13)
 
 ### Security

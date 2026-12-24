@@ -48,7 +48,7 @@ export function RulesEditor(props: { layer: PermissionLayer; target: { projectId
     }
   }
 
-  /** A project file's allow rules: allowed as the exact set shown (its fingerprint), or held again. */
+  /** A project file's allow rules: allowed under the exact complete policy shown by its fingerprint, or held again. */
   async function decideFile(allow: boolean) {
     const projectId = props.target.projectId;
     if (!projectId || !props.layer.path) return;
@@ -125,7 +125,7 @@ export function RulesEditor(props: { layer: PermissionLayer; target: { projectId
           ) : null}
           {props.layer.approved ? (
             <p className="m-0 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-              {t("You allowed this file's allow rules; a change to them asks again.")}{" "}
+              {t("You allowed this file's allow rules under its complete policy; any effective rule change asks again.")}{" "}
               <Button type="button" variant="outline" size="small" disabled={busy} onClick={() => void decideFile(false)}>{t("Revoke")}</Button>
             </p>
           ) : null}

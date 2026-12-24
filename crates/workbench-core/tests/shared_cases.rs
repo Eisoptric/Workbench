@@ -3,7 +3,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use workbench_core::history::tool_turns;
 use workbench_core::memory::{merge, parse_notes};
-use workbench_core::permissions::{allows_everything, rules_fingerprint};
+use workbench_core::permissions::{allows_everything, legacy_allow_rules_fingerprint};
 use workbench_domain::context::{
     budget_start, clip_middle, compact_actions, compaction_start, context_tokens_for,
     estimate_tokens, history_budget_chars,
@@ -127,7 +127,7 @@ fn answer(case: &Value) -> Value {
         "toolkitServer" => json!(toolkit_server(&words(case, "name"))),
         "loadNote" => json!(load_note(&words(case, "server"))),
         "allowsEverything" => json!(allows_everything(&field(case, "rule"))),
-        "rulesFingerprint" => json!(rules_fingerprint(&field::<Vec<_>>(case, "rules"))),
+        "rulesFingerprint" => json!(legacy_allow_rules_fingerprint(&field::<Vec<_>>(case, "rules"))),
         "parseNotes" => {
             let (global, project) = parse_notes(&words(case, "text"));
             json!({ "global": global, "project": project })
