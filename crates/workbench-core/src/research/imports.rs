@@ -24,6 +24,11 @@ pub(super) fn metric_output(path: &std::path::Path) -> std::io::Result<(u64, boo
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok((0, true)),
         Err(error) => return Err(error),
     };
+    metric_output_file(file)
+}
+
+/// Validates metrics from an already validated file handle, so callers need not reopen a mutable path.
+pub(super) fn metric_output_file(file: std::fs::File) -> std::io::Result<(u64, bool)> {
     let mut reader = BufReader::new(file);
     let mut count = 0;
     let mut line = Vec::new();

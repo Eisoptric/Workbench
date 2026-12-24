@@ -1,7 +1,7 @@
 //! The `files` tool: list, read, write and patch files in the workspace.
 use std::future::Future;
 use std::io::ErrorKind;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
 
@@ -15,6 +15,167 @@ use crate::{TEXT_LIMIT, ToolResult, clip, either, text};
 
 const LEADS_OUT: &str = "Path is outside the workspace (a symbolic link leads out of it)";
 const TOO_LARGE: &str = "File is too large";
+
+/// A directory handle used to open fixed children without following a child link between validation and open.
+pub struct AnchoredDirectory {
+    #[cfg(unix)]
+    handle: std::fs::File,
+    #[cfg(windows)]
+    _handle: std::fs::File,
+    #[cfg(windows)]
+    path: PathBuf,
+}
+
+impl AnchoredDirectory {
+    /// Opens the trusted root from an ambient path; fixed children are opened relative to this handle where supported.
+    pub fn open(path: &Path) -> std::io::Result<Self> {
+        #[cfg(unix)]
+        {
+            let handle = rustix::fs::open(
+                path,
+                rustix::fs::OFlags::RDONLY
+                    | rustix::fs::OFlags::DIRECTORY
+                    | rustix::fs::OFlags::CLOEXEC,
+                rustix::fs::Mode::empty(),
+            )?;
+            Ok(Self {
+                handle: handle.into(),
+            })
+        }
+        #[cfg(windows)]
+        {
+            let handle = windows_directory(path, false)?;
+            Ok(Self {
+                _handle: handle,
+                path: path.to_owned(),
+            })
+        }
+    }
+
+    /// Opens one directory child while refusing symbolic links and Windows reparse points at that child.
+    pub fn directory(&self, name: &str) -> std::io::Result<Self> {
+        child_name(name)?;
+        #[cfg(unix)]
+        {
+            let handle = rustix::fs::openat(
+                &self.handle,
+                name,
+                rustix::fs::OFlags::RDONLY
+                    | rustix::fs::OFlags::DIRECTORY
+                    | rustix::fs::OFlags::NOFOLLOW
+                    | rustix::fs::OFlags::CLOEXEC,
+                rustix::fs::Mode::empty(),
+            )?;
+            Ok(Self {
+                handle: handle.into(),
+            })
+        }
+        #[cfg(windows)]
+        {
+            let path = self.path.join(name);
+            let handle = windows_directory(&path, true)?;
+            Ok(Self {
+                _handle: handle,
+                path,
+            })
+        }
+    }
+
+    /// Opens or creates one regular-file child for writing without following a symbolic link or reparse point.
+    pub fn writable_file(&self, name: &str) -> std::io::Result<std::fs::File> {
+        child_name(name)?;
+        #[cfg(unix)]
+        {
+            let handle = rustix::fs::openat(
+                &self.handle,
+                name,
+                rustix::fs::OFlags::RDWR
+                    | rustix::fs::OFlags::CREATE
+                    | rustix::fs::OFlags::NOFOLLOW
+                    | rustix::fs::OFlags::NONBLOCK
+                    | rustix::fs::OFlags::CLOEXEC,
+                rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR,
+            )?;
+            let file = std::fs::File::from(handle);
+            if file.metadata()?.is_file() {
+                Ok(file)
+            } else {
+                Err(std::io::Error::new(
+                    ErrorKind::InvalidInput,
+                    "anchored child is not a regular file",
+                ))
+            }
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+
+            const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
+            const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+            let file = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(self.path.join(name))?;
+            let metadata = file.metadata()?;
+            if metadata.is_file()
+                && metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0
+            {
+                Ok(file)
+            } else {
+                Err(std::io::Error::new(
+                    ErrorKind::InvalidInput,
+                    "anchored child is not a regular file",
+                ))
+            }
+        }
+    }
+}
+
+/// Refuses a name that could make an anchored open traverse another path component.
+fn child_name(name: &str) -> std::io::Result<()> {
+    let mut components = Path::new(name).components();
+    if matches!(components.next(), Some(Component::Normal(_))) && components.next().is_none() {
+        Ok(())
+    } else {
+        Err(std::io::Error::new(
+            ErrorKind::InvalidInput,
+            "anchored child name must be one path component",
+        ))
+    }
+}
+
+/// Opens a Windows directory itself so its reparse-point attribute can be rejected before using its path.
+#[cfg(windows)]
+fn windows_directory(path: &Path, no_follow: bool) -> std::io::Result<std::fs::File> {
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    let flags = FILE_FLAG_BACKUP_SEMANTICS
+        | if no_follow {
+            FILE_FLAG_OPEN_REPARSE_POINT
+        } else {
+            0
+        };
+    let directory = std::fs::OpenOptions::new()
+        .access_mode(0)
+        .custom_flags(flags)
+        .open(path)?;
+    let metadata = directory.metadata()?;
+    if metadata.is_dir()
+        && (!no_follow || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0)
+    {
+        Ok(directory)
+    } else {
+        Err(std::io::Error::new(
+            ErrorKind::InvalidInput,
+            "anchored child is not a directory",
+        ))
+    }
+}
 
 /// Moves a regular file without ever replacing a destination created by another writer.
 pub fn rename_without_replacing(from: &Path, to: &Path) -> std::io::Result<()> {

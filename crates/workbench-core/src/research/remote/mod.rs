@@ -16,11 +16,13 @@ pub use worker::worker_entry;
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use sha2::{Digest, Sha256};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncSeekExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 use workbench_domain::new_id;
-use workbench_domain::research::{is_id, sha256_hex};
+use workbench_domain::research::{hex, is_id, sha256_hex};
 use workbench_domain::time::{iso_time, now_millis};
+use workbench_tools::file::AnchoredDirectory;
 use workbench_tools::shell::Invocation;
 use workbench_tools::{EndOnDrop, in_own_group, launch_env, no_window, run_captured};
 
@@ -236,7 +238,101 @@ struct RemoteExchange {
     launched: bool,
     records: PathBuf,
     folder: PathBuf,
+    outputs: LocalOutputs,
     request: Value,
+}
+
+/// The fixed local outputs, opened once beneath anchored project directories and retained for the whole exchange.
+struct LocalOutputs {
+    files: HashMap<&'static str, tokio::sync::Mutex<tokio::fs::File>>,
+}
+
+impl LocalOutputs {
+    /// Opens every output as a regular file without following a mutable project link on the way to it.
+    fn open(records: &Path, id: &str) -> Result<Self, CoreError> {
+        let root = records
+            .parent()
+            .and_then(Path::parent)
+            .ok_or_else(|| CoreError::new(500, "The research records have no project folder."))?;
+        let folder = AnchoredDirectory::open(root)
+            .and_then(|root| root.directory(".workbench"))
+            .and_then(|workbench| workbench.directory("research"))
+            .and_then(|records| records.directory("runs"))
+            .and_then(|runs| runs.directory(id))
+            .map_err(|_| unsafe_local_output())?;
+        let mut files = HashMap::new();
+        for name in OUTPUTS {
+            let file = folder
+                .writable_file(name)
+                .map_err(|_| unsafe_local_output())?;
+            files.insert(
+                name,
+                tokio::sync::Mutex::new(tokio::fs::File::from_std(file)),
+            );
+        }
+        Ok(Self { files })
+    }
+
+    /// The retained regular-file handle for one protocol-fixed output name.
+    fn file(&self, name: &str) -> Result<&tokio::sync::Mutex<tokio::fs::File>, CoreError> {
+        self.files
+            .get(name)
+            .ok_or_else(|| CoreError::new(502, "The worker named an unexpected output."))
+    }
+
+    /// The cursor sent to the worker, read from the same handles that later receive its bytes.
+    async fn cursors(&self) -> Result<HashMap<&'static str, u64>, CoreError> {
+        let mut cursors = HashMap::new();
+        for name in OUTPUTS {
+            let file = self.file(name)?.lock().await;
+            cursors.insert(name, file.metadata().await?.len());
+        }
+        Ok(cursors)
+    }
+
+    /// A retained output's bytes from the beginning, used for the bounded completed samples stream.
+    async fn bytes(&self, name: &str) -> Result<Vec<u8>, CoreError> {
+        let mut file = self.file(name)?.lock().await;
+        file.seek(SeekFrom::Start(0)).await?;
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes).await?;
+        Ok(bytes)
+    }
+
+    /// A standard-library duplicate of a retained output, positioned for the existing streaming validators.
+    async fn standard_file(&self, name: &str) -> Result<std::fs::File, CoreError> {
+        let file = self.file(name)?.lock().await;
+        let duplicate = file.try_clone().await?;
+        drop(file);
+        let mut duplicate = duplicate.into_std().await;
+        duplicate.seek(SeekFrom::Start(0))?;
+        Ok(duplicate)
+    }
+
+    /// Hashes one retained output handle without reopening its mutable project path.
+    async fn hash(&self, name: &str) -> Result<(String, u64), CoreError> {
+        let mut file = self.file(name)?.lock().await;
+        file.seek(SeekFrom::Start(0)).await?;
+        let mut hash = Sha256::new();
+        let mut buffer = vec![0; 64 * 1024];
+        let mut size = 0;
+        loop {
+            let read = file.read(&mut buffer).await?;
+            if read == 0 {
+                return Ok((hex(&hash.finalize()), size));
+            }
+            hash.update(&buffer[..read]);
+            size += read as u64;
+        }
+    }
+}
+
+/// The fixed local output path no longer names an anchored regular file.
+fn unsafe_local_output() -> CoreError {
+    CoreError::new(
+        409,
+        "The local remote run folder or one of its outputs was replaced by a link or non-file.",
+    )
 }
 
 /// One message from the worker, or the error it reports.
@@ -558,15 +654,8 @@ impl Kernel {
         let launched = launch["launched"] == true;
         let records = self.records_folder(project).await?;
         let folder = records.join("runs").join(id);
-        let mut cursors = HashMap::new();
-        for name in OUTPUTS {
-            cursors.insert(
-                name,
-                tokio::fs::metadata(folder.join(name))
-                    .await
-                    .map_or(0, |info| info.len()),
-            );
-        }
+        let outputs = LocalOutputs::open(&records, id)?;
+        let cursors = outputs.cursors().await?;
         let request = json!({ "action": action, "workdir": target["workdir"], "id": id, "cancel": run.get("cancelRequested").and_then(Value::as_bool).unwrap_or(false), "cursors": cursors });
         Ok(Some(RemoteExchange {
             run,
@@ -575,6 +664,7 @@ impl Kernel {
             launched,
             records,
             folder,
+            outputs,
             request,
         }))
     }
@@ -707,6 +797,7 @@ impl Kernel {
             version,
             records,
             folder,
+            outputs,
             ..
         } = exchange;
         let lock = self.records_lock(records);
@@ -729,20 +820,13 @@ impl Kernel {
             let offset = chunk["offset"]
                 .as_u64()
                 .ok_or_else(|| CoreError::new(502, "Missing remote cursor."))?;
-            let target = folder.join(name);
-            let mut file = tokio::fs::OpenOptions::new()
-                .create(true)
-                .write(true)
-                .truncate(false)
-                .open(&target)
-                .await?;
+            let mut file = outputs.file(name)?.lock().await;
             if chunk["reset"] == true {
                 file.set_len(0).await?;
             }
             if file.metadata().await?.len() != offset {
                 return Err(CoreError::new(409, "Remote stream cursor changed."));
             }
-            use tokio::io::{AsyncSeekExt, AsyncWriteExt};
             file.seek(SeekFrom::Start(offset)).await?;
             file.write_all(&bytes).await?;
         }
@@ -768,9 +852,9 @@ impl Kernel {
         current["updatedAt"] = json!(iso_time(now_millis()));
         let complete = finished(remote_status) && response["more"] == false;
         if complete {
-            let bytes = tokio::fs::read(folder.join("samples.jsonl")).await?;
+            let bytes = outputs.bytes("samples.jsonl").await?;
             for name in OUTPUTS {
-                let (hash, _) = super::freeze::hash_file(&folder.join(name)).await?;
+                let (hash, _) = outputs.hash(name).await?;
                 if response["hashes"][name] != hash {
                     return Err(CoreError::new(
                         409,
@@ -778,11 +862,14 @@ impl Kernel {
                     ));
                 }
             }
-            let scan = super::runs::scan_samples(&folder.join("samples.jsonl"))?;
+            let scan = super::runs::scan_samples_file(
+                outputs.standard_file("samples.jsonl").await?,
+            )?;
             let count = scan.samples;
             let mut protocol_error = !scan.problems.is_empty();
-            let (metric_count, metrics_valid) =
-                super::imports::metric_output(&folder.join("metrics.jsonl"))?;
+            let (metric_count, metrics_valid) = super::imports::metric_output_file(
+                outputs.standard_file("metrics.jsonl").await?,
+            )?;
             let has_metrics = metric_count > 0;
             protocol_error |= !metrics_valid;
             let status = match remote_status {
@@ -869,6 +956,67 @@ mod tests {
         }
         for status in [409, 500, 502, 503, 504] {
             assert!(!final_remote_error(status), "{status} may clear");
+        }
+    }
+
+    /// An existing link at a fixed output is refused before remote bytes can reach its outside target.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn local_remote_outputs_refuse_output_links() {
+        use std::os::unix::fs::symlink;
+
+        let temporary = tempfile::tempdir().unwrap();
+        let records = temporary.path().join(".workbench/research");
+        let run = records.join("runs/run_test");
+        std::fs::create_dir_all(&run).unwrap();
+        let outside = temporary.path().join("outside");
+        std::fs::write(&outside, b"keep").unwrap();
+        symlink(&outside, run.join("stdout.log")).unwrap();
+
+        assert!(LocalOutputs::open(&records, "run_test").is_err());
+        std::fs::remove_file(run.join("stdout.log")).unwrap();
+        let outputs = LocalOutputs::open(&records, "run_test").unwrap();
+        std::fs::remove_file(run.join("stdout.log")).unwrap();
+        symlink(&outside, run.join("stdout.log")).unwrap();
+        let mut stdout = outputs.file("stdout.log").unwrap().lock().await;
+        stdout.set_len(0).await.unwrap();
+        stdout.write_all(b"remote bytes").await.unwrap();
+
+        assert_eq!(std::fs::read(outside).unwrap(), b"keep");
+    }
+
+    /// A replaced collection directory is refused while the anchored walk reaches the local run.
+    #[cfg(unix)]
+    #[test]
+    fn local_remote_outputs_refuse_parent_links() {
+        use std::os::unix::fs::symlink;
+
+        let temporary = tempfile::tempdir().unwrap();
+        let records = temporary.path().join(".workbench/research");
+        let moved = temporary.path().join("moved-runs/run_test");
+        std::fs::create_dir_all(&records).unwrap();
+        std::fs::create_dir_all(&moved).unwrap();
+        symlink(temporary.path().join("moved-runs"), records.join("runs")).unwrap();
+
+        assert!(LocalOutputs::open(&records, "run_test").is_err());
+    }
+
+    /// Missing regular outputs are created and remain usable through their retained handles.
+    #[tokio::test]
+    async fn local_remote_outputs_create_regular_files() {
+        let temporary = tempfile::tempdir().unwrap();
+        let records = temporary.path().join(".workbench/research");
+        let run = records.join("runs/run_test");
+        std::fs::create_dir_all(&run).unwrap();
+
+        let outputs = LocalOutputs::open(&records, "run_test").unwrap();
+        let mut stdout = outputs.file("stdout.log").unwrap().lock().await;
+        stdout.write_all(b"remote bytes").await.unwrap();
+        drop(stdout);
+
+        assert_eq!(outputs.bytes("stdout.log").await.unwrap(), b"remote bytes");
+        for name in OUTPUTS {
+            assert!(std::fs::symlink_metadata(run.join(name)).unwrap().is_file());
         }
     }
 }

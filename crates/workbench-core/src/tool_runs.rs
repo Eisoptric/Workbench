@@ -629,6 +629,16 @@ impl Kernel {
         {
             writable.push(dir);
         }
+        let mut hidden = crate::research::hidden_from_commands(self.store.root());
+        if let Some(folder) = &workdir {
+            // Research records are changed through research tools, never by an ordinary sandboxed project command.
+            hidden.push(
+                folder
+                    .join(".workbench/research")
+                    .to_string_lossy()
+                    .into_owned(),
+            );
+        }
         let checkpoint: Option<Arc<dyn FileCheckpoint>> = workdir.as_ref().map(|folder| {
             Arc::new(StepCheckpoint {
                 kernel: Arc::clone(self),
@@ -650,7 +660,7 @@ impl Kernel {
             CodeOptions {
                 sandbox: Some(self.sandbox_of(run_id)),
                 writable,
-                hidden: crate::research::hidden_from_commands(self.store.root()),
+                hidden,
                 jobs: Some(ScopedJobs {
                     table: self.jobs.clone(),
                     scope: self.job_scope_of(run),

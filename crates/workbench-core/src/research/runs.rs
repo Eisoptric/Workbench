@@ -70,16 +70,28 @@ pub(super) struct Scan {
 
 /// Reads a samples file line by line, without holding it in memory.
 pub(super) fn scan_samples(path: &Path) -> std::io::Result<Scan> {
+    let file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return scan_samples_reader(std::io::empty());
+        }
+        Err(error) => return Err(error),
+    };
+    scan_samples_file(file)
+}
+
+/// Reads samples from an already validated file handle, so callers need not reopen a mutable path.
+pub(super) fn scan_samples_file(file: std::fs::File) -> std::io::Result<Scan> {
+    scan_samples_reader(file)
+}
+
+/// Reads and validates samples from one stream.
+fn scan_samples_reader(file: impl Read) -> std::io::Result<Scan> {
     let mut scan = Scan {
         samples: 0,
         infrastructure_errors: 0,
         problems: Vec::new(),
         partial_line: false,
-    };
-    let file = match std::fs::File::open(path) {
-        Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(scan),
-        Err(error) => return Err(error),
     };
     let mut reader = BufReader::new(file);
     let mut seen = HashSet::new();
