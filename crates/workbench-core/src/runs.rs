@@ -8,7 +8,9 @@ use workbench_domain::hooks::HookDecision;
 use workbench_domain::js;
 use workbench_domain::new_id;
 use workbench_domain::permissions::{Effect, Rule, Scope};
-use workbench_domain::policies::{GuardrailMode, is_read_only_call, is_sensitive_operation};
+use workbench_domain::policies::{
+    GuardrailMode, is_read_only_call, is_sensitive_operation, spends_money,
+};
 use workbench_domain::prompt::{
     RunMode, clip, explain_run_error, join_thinking, read_only_refusal_for,
 };
@@ -60,6 +62,8 @@ const SEES_IMAGES: [&str; 6] = [
     "codex",
 ];
 
+/// What the user sees when a turn ends because the app itself made a mistake.
+const OWN_MISTAKE: &str = "Something went wrong inside the app while it worked on this. Send your message again; if it happens again, please report it with what you asked.";
 /// What the user sees when a turn stops at the step limit.
 pub fn step_limit_note(limit: usize) -> String {
     format!(
@@ -85,6 +89,8 @@ pub struct StartOptions {
     pub parent: Option<ParentRun>,
     /// Started because tasks this chat started reported back: their chats' ids.
     pub from_tasks: Vec<String>,
+    /// The experiment runs and batches of the queue whose reports started it.
+    pub from_runs: Vec<String>,
 }
 
 /// A tool call of a model's reply, with the id its result answers.
@@ -241,11 +247,17 @@ impl Kernel {
         let owned = key.clone();
         // The work belongs to the trace of the request that started it.
         let work = workbench_telemetry::carry(work);
-        let task = tokio::spawn(async move {
-            work.await;
-            locked(&kernel.stops).remove(&owned);
-        });
+        let task = tokio::spawn(work);
         stops.insert(key, task.abort_handle());
+        let id = run_id.to_owned();
+        tokio::spawn(async move {
+            let ended = task.await;
+            locked(&kernel.stops).remove(&owned);
+            // A mistake in the app itself, in a tool say, takes the pass with it. The turn must not stand there as working.
+            if ended.is_err_and(|error| error.is_panic()) {
+                kernel.fail(&id, generation, OWN_MISTAKE).await;
+            }
+        });
     }
 
     /// Begins or continues a run in the background.
@@ -333,6 +345,9 @@ impl Kernel {
         }
         if !options.from_tasks.is_empty() {
             run["fromTasks"] = json!(options.from_tasks);
+        }
+        if !options.from_runs.is_empty() {
+            run["fromRuns"] = json!(options.from_runs);
         }
         if let Some(parent) = &options.parent {
             run["parentRunId"] = parent.run_id.as_str().into();
@@ -679,6 +694,19 @@ impl Kernel {
                     .ok_or_else(|| CoreError::new(404, "Conversation not found"))?;
                 thread["chatMode"] = mode.into();
                 thread["updatedAt"] = now.into();
+                Ok(thread.clone())
+            })
+            .await?
+    }
+
+    /// Whether reports of what a chat started wait for its next message instead of starting a turn. A study that hands the
+    /// chat one step after another, within a budget, asks for that: a turn of its own would be outside it.
+    pub async fn set_reports_wait(&self, thread_id: &str, wait: bool) -> Result<Value, CoreError> {
+        self.store
+            .update(|state| {
+                let thread = by_id_mut(&mut state.threads, thread_id)
+                    .ok_or_else(|| CoreError::new(404, "Conversation not found"))?;
+                thread["reportsWait"] = wait.into();
                 Ok(thread.clone())
             })
             .await?
@@ -1389,6 +1417,9 @@ impl Kernel {
                 None
             } else if mode == GuardrailMode::Review {
                 Some("Request Review mode: every command requires approval".to_owned())
+            } else if spends_money(&call.name, &arguments) {
+                // Money is the person's in every mode, bypass too: only their own rule lets it go without asking.
+                Some("Rents a machine that is billed by the hour".to_owned())
             } else if mode == GuardrailMode::Default
                 && is_sensitive_operation(&call.name, &arguments)
             {
@@ -1709,5 +1740,34 @@ impl Kernel {
                 &format!("Could not save a failed run: {error}"),
             ),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_turn_does_not_go_on_for_ever_when_the_app_makes_a_mistake_in_it() {
+        let (kernel, _data) = crate::testing::kernel().await;
+        let run = json!({ "id": "run_a", "agentId": "agent_a", "threadId": "thread_a", "status": "running", "generation": 0 });
+        kernel
+            .store
+            .update(|state| state.runs.push(run))
+            .await
+            .unwrap();
+        kernel.spawn_tracked("run_a", 0, async {
+            panic!("a mistake that this test makes on purpose");
+        });
+        for _ in 0..500 {
+            if text(&kernel.find_run("run_a").unwrap(), "status") != "running" {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let run = kernel.find_run("run_a").unwrap();
+        assert_eq!(text(&run, "status"), "failed");
+        assert!(text(&run, "error").contains("Something went wrong inside the app"));
+        assert!(locked(&kernel.stops).is_empty());
     }
 }

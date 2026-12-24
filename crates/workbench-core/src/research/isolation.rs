@@ -121,6 +121,7 @@ fn passed_always(name: &str) -> bool {
         return true;
     }
     PASSED.contains(&name)
+        || workbench_tools::devices::CHOICES.contains(&name)
         || PASSED_PREFIXES
             .iter()
             .any(|prefix| name.starts_with(prefix))
@@ -393,14 +394,17 @@ pub(super) async fn command(
     };
     let (mut command, observed) = match wrapped {
         Ok(confined) => {
-            let mut command = Command::new(&confined.invocation.file);
+            // The GPUs, where the sandbox would otherwise leave them out.
+            let (invocation, devices) =
+                workbench_tools::devices::with_graphics(confined.invocation);
+            let mut command = Command::new(&invocation.file);
             workbench_tools::no_window(&mut command);
             #[cfg(windows)]
-            for argument in &confined.invocation.args {
+            for argument in &invocation.args {
                 command.raw_arg(argument);
             }
             #[cfg(not(windows))]
-            command.args(&confined.invocation.args);
+            command.args(&invocation.args);
             let observed = json!({
                 "requested": true,
                 "isolation": "sandbox",
@@ -416,6 +420,7 @@ pub(super) async fn command(
                 },
                 "hidden": listed(&hidden),
                 "readable": listed(&visible),
+                "devices": devices,
                 "environment": environment,
             });
             (command, observed)
@@ -500,7 +505,7 @@ pub(crate) fn sandboxed_invocation(
     writable: &[String],
     readable: &[String],
 ) -> workbench_tools::shell::Invocation {
-    workbench_tools::sandbox::wrap_command(
+    let plan = workbench_tools::sandbox::wrap_command(
         invocation,
         settings,
         &root.to_string_lossy(),
@@ -509,8 +514,9 @@ pub(crate) fn sandboxed_invocation(
         readable,
         workbench_tools::sandbox::Platform::current(),
         &workbench_tools::shell::process_env(),
-    )
-    .invocation
+    );
+    // The environment check, a notebook and looking inside a model use the GPU a run would.
+    workbench_tools::devices::with_graphics(plan.invocation).0
 }
 
 /// What a sandboxed command may neither read nor write: the app's data folders (the runtime's token, the keys, every
@@ -556,6 +562,8 @@ mod tests {
                 ("PATH", "/usr/bin"),
                 ("HF_HOME", "/cache"),
                 ("CUDA_VISIBLE_DEVICES", "0"),
+                ("ROCR_VISIBLE_DEVICES", "1"),
+                ("HSA_OVERRIDE_GFX_VERSION", "10.3.0"),
                 ("OPENAI_API_KEY", "named"),
                 ("ANTHROPIC_API_KEY", "not named"),
                 ("HF_TOKEN", "not named"),
@@ -568,7 +576,14 @@ mod tests {
             .iter()
             .map(|(name, _)| name.to_string_lossy().into_owned())
             .collect();
-        for given in ["PATH", "HF_HOME", "CUDA_VISIBLE_DEVICES", "OPENAI_API_KEY"] {
+        for given in [
+            "PATH",
+            "HF_HOME",
+            "CUDA_VISIBLE_DEVICES",
+            "ROCR_VISIBLE_DEVICES",
+            "HSA_OVERRIDE_GFX_VERSION",
+            "OPENAI_API_KEY",
+        ] {
             assert!(names.contains(&given.to_owned()), "{given} in {names:?}");
         }
         for kept in [

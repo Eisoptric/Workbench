@@ -57,6 +57,8 @@ The audit and the tools skill use `research_read` with `data_list`, `data_profil
 | `run-failures` | Diagnose failed, interrupted and protocol-error runs without repeating the same attempt. Read when a run did not complete. |
 | `pause-and-resume` | Pause a run and continue it, and resume one that stopped, was interrupted or failed, from where it was. Read before pausing or resuming, and when writing a program that should be resumable. |
 | `remote-runs` | Run a frozen experiment on the SSH host the person configured, leave it going, and follow it. Read when a run needs a machine other than this computer. |
+| `gputw-machines` | Rent a GPU on GPUtw for a run this computer cannot do, make it the remote host, and stop it afterwards. Read before renting any machine. |
+| `colab-notebooks` | Hand a run to Google Colab as a notebook the person opens and runs, then bring its results back. Read when the person wants to use Colab. |
 | `notebooks` | Run a project notebook's cells in its kernel, and know when a notebook should become an experiment. Read before running or changing a notebook. |
 
 ## Training

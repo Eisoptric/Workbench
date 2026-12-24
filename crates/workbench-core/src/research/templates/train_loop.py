@@ -8,11 +8,11 @@ tokenizer. `--smoke` runs a few steps of the tiny model on this file's own text,
 run. AdamW with linear warmup and cosine decay, gradient clipping at 1.0. It writes a metric line (loss, lr, tokens_seen)
 every `--log-every` steps, a sample `eval-step-<n>` with score `loss` on a fixed held-out batch every `--eval-every`
 steps, and a checkpoint folder `step-<n>` (model, optimizer, scheduler, step, and the state of every random generator in
-use: Python's, NumPy's, torch's CPU one and each CUDA device's; saved atomically and listed with `run.checkpoint`) every
-`--checkpoint-every` steps and when stopped. A resume restores all of it from `WORKBENCH_RESUME_FROM` and reports exactly
-what it restored. On CPU a resumed run then goes on as the uninterrupted one would have; on CUDA some kernels are not
-deterministic, so the two agree only to within those kernels' noise unless `torch.use_deterministic_algorithms(True)`
-is set. What to change: the model in `build`, the batch sampling in the loop, and the defaults below.
+use: Python's, NumPy's, torch's CPU one and each CUDA device's or Apple GPU's; saved atomically and listed with
+`run.checkpoint`) every `--checkpoint-every` steps and when stopped. A resume restores all of it from
+`WORKBENCH_RESUME_FROM` and reports exactly what it restored. On CPU a resumed run then goes on as the uninterrupted one
+would have; on a GPU some kernels are not deterministic, so the two agree only to within those kernels' noise unless
+`torch.use_deterministic_algorithms(True)` is set. It trains on CUDA, else on Apple's GPU, else on the CPU. What to change: the model in `build`, the batch sampling in the loop, and the defaults below.
 """
 import argparse
 import math
@@ -82,16 +82,19 @@ def batch_at(ids, starts, seq, device):
 
 
 def generator_states():
-    """The state of every random generator training draws from: Python's, NumPy's, torch's CPU one, and each CUDA device's
-    (the batch sampling uses NumPy; dropout, initialization and CUDA kernels use torch's). `cuda` is None without CUDA."""
+    """The state of every random generator training draws from: Python's, NumPy's, torch's CPU one, and each CUDA device's or
+    Apple GPU's (the batch sampling uses NumPy; dropout, initialization and GPU kernels use torch's). `cuda` and `mps` are
+    None without one."""
     import torch
     return {"python": random.getstate(), "numpy": np.random.get_state(), "torch": torch.get_rng_state(),
-            "cuda": torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None}
+            "cuda": torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None,
+            "mps": torch.mps.get_rng_state() if torch.backends.mps.is_available() else None}
 
 
 def restore_generators(saved):
-    """Puts the saved generator states back; what was restored (`rng:cpu`, `rng:cuda`) and what could not be: CUDA state
-    saved on another number of devices, or on a machine with CUDA when this one has none, is left alone and said so.
+    """Puts the saved generator states back; what was restored (`rng:cpu`, `rng:cuda`, `rng:mps`) and what could not be: a
+    GPU's state saved on another number of devices, or on a machine with that GPU when this one has none, is left alone
+    and said so.
     A generator takes its state as a CPU byte tensor only, wherever `torch.load` mapped the checkpoint's tensors."""
     import torch
     random.setstate(saved["python"])
@@ -105,6 +108,13 @@ def restore_generators(saved):
             restored.append("rng:cuda")
         else:
             not_restored.append("rng:cuda")
+    mps = saved.get("mps")
+    if mps is not None:
+        if torch.backends.mps.is_available():
+            torch.mps.set_rng_state(mps.cpu())
+            restored.append("rng:mps")
+        else:
+            not_restored.append("rng:mps")
     return restored, not_restored
 
 
@@ -141,7 +151,7 @@ def main():
     run = Run()
     run.seed(default=0)
     import torch
-    device = "cuda" if torch.cuda.is_available() else "cpu"
+    device = "cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu"
     model, tokenizer = build(args.model, device)
     run.report("model", source="template" if args.model == "tiny" else "huggingface", id=args.model,
                revision=getattr(getattr(model, "config", None), "_commit_hash", None), parameters=sum(p.numel() for p in model.parameters()))

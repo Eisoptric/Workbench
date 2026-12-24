@@ -271,6 +271,9 @@ test("a dropped connection resumes with a range request, and the whole file is s
     await workbench.until("the download", () => workbench.api("GET", "/programs/claude-code"), (item) => item.source === "workbench", 30_000);
     assert.equal(server.requests[0], "", "the first request asks for the whole file");
     assert.equal(server.requests[1], `bytes=${half}-`, "the retry asks only for the rest");
+    const { host } = new URL(server.url);
+    const { recent } = await workbench.api("GET", "/network");
+    assert.equal(recent.filter((entry) => entry.host === host).length, 2, "both are on the network log");
   } finally {
     server.close();
     await workbench.stop();

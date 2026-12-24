@@ -18,11 +18,12 @@ description: Search settings within a budget, without contaminating the test set
 
 ## With the app
 - Put settings in a config file named in `inputs.code`, or as arguments in the command. Either way, each setting is a new version, and the record shows it.
+- Freeze each trial, then queue the versions: `research_run { action: "queue", versions: [...], keepGoing: true }`. See `freeze-and-run`.
 - Keep the evaluation identical across trials: `research_read { what: "compare" }`.
 - Use validation scores. Note the split in `evaluation`.
 - Record the table of trials in a finding, including those that failed.
 
 ## Honesty
 - The best of many trials is biased upward. Report how many you tried.
-- Re-train the winner with new seeds before claiming it beats a baseline. See `statistics-for-comparisons`.
+- Re-train the winner with new seeds (`research_run { action: "queue", version, seeds }`) before claiming it beats a baseline. See `statistics-for-comparisons`.
 - Run the test split once, at the end.

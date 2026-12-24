@@ -2,7 +2,7 @@
 // lists and stops them, and they belong to their chat.
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
-import { bench, command, idle, node, until } from "./files-support.mjs";
+import { bench, command, idle, node, until, write } from "./files-support.mjs";
 
 let workbench;
 before(async () => { workbench = await bench(); });
@@ -24,6 +24,21 @@ const WAITING = idle(60);
 
 const gone = (pid) => until(`process ${pid} to end`, () => !alive(pid));
 const jobs = (thread) => workbench.api("GET", `/threads/${thread.id}/jobs`);
+
+test("a command and the project's check learn which GPUs to use, and nothing else of the environment", async () => {
+  const shared = await bench({ env: { CUDA_VISIBLE_DEVICES: "3", ROCR_VISIBLE_DEVICES: "1", HF_TOKEN: "a secret" } });
+  try {
+    const setup = await shared.chat(await shared.folder());
+    const print = node("console.log(['CUDA_VISIBLE_DEVICES', 'ROCR_VISIBLE_DEVICES', 'HF_TOKEN'].map((name) => process.env[name] || 'none').join(' '))");
+    await shared.api("PATCH", `/projects/${setup.project.id}`, { verifyCommand: print });
+    const run = await setup.turn([command(print), write("a.txt", "x")]);
+    assert.equal(run.actions[0].result.stdout.trim(), "3 1 none");
+    const checked = await until("the check", () => shared.api("GET", `/runs/${run.id}`), (item) => item.verification);
+    assert.equal(checked.verification.output, "3 1 none");
+  } finally {
+    await shared.stop();
+  }
+});
 
 test("a background command returns at once, and the agent can read it, wait for it and see it end", async () => {
   const setup = await workbench.chat();
@@ -79,7 +94,7 @@ test("the app lists a chat's background commands and stops them, with the proces
 test("the runtime says what is still working, so the app can ask before quitting", async () => {
   const commands = async () => (await workbench.api("GET", "/activity")).commands;
   const before = await workbench.api("GET", "/activity");
-  assert.deepEqual(Object.keys(before).sort(), ["chats", "commands", "runs"]);
+  assert.deepEqual(Object.keys(before).sort(), ["chats", "commands", "runs", "waiting"]);
   assert.equal(before.chats, 0);
   const setup = await workbench.chat();
   const run = await setup.turn([command(WAITING, { background: true })]);

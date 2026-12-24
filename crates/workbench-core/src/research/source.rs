@@ -22,7 +22,7 @@ use crate::{CoreError, Kernel};
 /// The largest file the editor opens.
 const OPEN_LIMIT: u64 = 2 * 1024 * 1024;
 /// The largest notebook the editor opens: its stored images are most of it, and it still fits a save's request.
-const NOTEBOOK_OPEN_LIMIT: u64 = 8 * 1024 * 1024;
+pub(super) const NOTEBOOK_OPEN_LIMIT: u64 = 8 * 1024 * 1024;
 /// The largest paper or figure the Workspace shows.
 const DOCUMENT_LIMIT: u64 = 32 * 1024 * 1024;
 
@@ -117,9 +117,24 @@ impl Kernel {
         thread: Option<&str>,
     ) -> Result<Value, CoreError> {
         let (target, relative) = self.source_path(project, requested, thread).await?;
-        let lock = self.records_lock(&self.research_source(project, thread)?);
+        let source = self.research_source(project, thread)?;
+        let revision = self
+            .source_write_at(&source, &target, content, expected)
+            .await?;
+        Ok(json!({ "path": relative, "revision": revision }))
+    }
+
+    /// The same for a file already found, in the folder `source`. Answers with the file's new revision.
+    pub(super) async fn source_write_at(
+        &self,
+        source: &Path,
+        target: &Path,
+        content: &str,
+        expected: Option<&str>,
+    ) -> Result<String, CoreError> {
+        let lock = self.records_lock(source);
         let _writing = lock.lock().await;
-        let link = tokio::fs::symlink_metadata(&target).await;
+        let link = tokio::fs::symlink_metadata(target).await;
         if link
             .as_ref()
             .is_ok_and(|info| info.file_type().is_symlink())
@@ -129,7 +144,7 @@ impl Kernel {
                 "This is a symbolic link, which is not saved through.",
             ));
         }
-        let current = match tokio::fs::read(&target).await {
+        let current = match tokio::fs::read(target).await {
             Ok(bytes) => Some(sha256_hex(&bytes)),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
             Err(error) => return Err(error.into()),
@@ -144,11 +159,11 @@ impl Kernel {
             tokio::fs::create_dir_all(parent).await?;
         }
         let permissions = link.ok().map(|info| info.permissions());
-        write_whole(&target, content.as_bytes()).await?;
+        write_whole(target, content.as_bytes()).await?;
         if let Some(permissions) = permissions {
-            tokio::fs::set_permissions(&target, permissions).await?;
+            tokio::fs::set_permissions(target, permissions).await?;
         }
-        Ok(json!({ "path": relative, "revision": sha256_hex(content.as_bytes()) }))
+        Ok(sha256_hex(content.as_bytes()))
     }
 
     /// Renames one regular source file without overwriting a destination; an open editor supplies its last revision.
@@ -219,6 +234,7 @@ impl Kernel {
             if let Some(parent) = to.parent() {
                 tokio::fs::create_dir_all(parent).await?;
             }
+            let (old, new) = (from.clone(), to.clone());
             tokio::task::spawn_blocking(move || {
                 workbench_tools::file::rename_without_replacing(&from, &to)
             })
@@ -234,8 +250,9 @@ impl Kernel {
                     CoreError::from(error)
                 }
             })?;
+            self.notebook_moved(&old, &new, &relative);
         }
-        self.research_changed();
+        self.collection_changed("source");
         Ok(json!({ "path": relative, "previousPath": previous, "revision": expected }))
     }
 

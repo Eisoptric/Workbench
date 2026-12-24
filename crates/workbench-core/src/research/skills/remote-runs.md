@@ -7,7 +7,9 @@ description: Run a frozen experiment on the SSH host the person configured, leav
 The app can start a frozen version on an existing Linux or macOS host over SSH and follow it while the app is closed. It does not provision machines or copy the project there.
 
 ## What is the person's
-The host itself: its address and working folder, set in Environment, with the person's own SSH configuration and host keys, and installing the app's worker there. You never set or change the host, never install anything on it, and never handle SSH keys or passwords. If no host is configured, say what you would run there and ask the person to set one.
+The host itself: its address and working folder, set in Environment, with the person's own SSH configuration and host keys, and installing the app's worker there. You never set or change the host, never install anything on it, and never handle SSH keys or passwords. If no host is configured, say what you would run there and ask the person to set one, or rent one (`gputw-machines`) or hand the run to Colab (`colab-notebooks`).
+
+The one exception is a machine you rented with `research_compute` and connected to: nobody else set it up, so you may install the worker and put the code there. See `gputw-machines`. You still never handle SSH keys or passwords.
 
 ## Before starting
 1. `research_read` with `what: "remote"`: the configured host, and the remote runs so far.

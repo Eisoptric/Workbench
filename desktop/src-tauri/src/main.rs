@@ -1,5 +1,6 @@
 //! The desktop app: starts the runtime and shows the interface in the system's web view.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod downloads;
 mod notify;
 mod permissions;
 mod runtime;
@@ -284,6 +285,7 @@ pub(crate) fn show_main_window(app: &AppHandle) {
         // A hidden window keeps running: chats update and notifications arrive with the app in the background.
         .background_throttling(BackgroundThrottlingPolicy::Disabled)
         .initialization_script(script)
+        .on_download(|webview, event| downloads::handle(&webview, event))
         .on_new_window(|address, _| {
             open_in_browser(&address);
             NewWindowResponse::Deny

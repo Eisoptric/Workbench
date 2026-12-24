@@ -4,26 +4,37 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
+use workbench_domain::context::RESULT_CHARS;
 use workbench_domain::js;
+use workbench_domain::research::python::told_briefly;
 use workbench_domain::research::{
     TASK_PREFIX, agent_change, agent_record, run_is_active, task_mode, task_refusal, task_title,
 };
-use workbench_domain::skill_files::parse_skill;
+use workbench_domain::skill_files::{parse_skill, share_out};
 
 use super::data::DataOverlapRequest;
+use super::runs::Asked;
 use super::skills::{bundled_skill, bundled_skills};
+use crate::catalog::connection_of;
 use crate::records::{strings, text};
 use crate::skill_files::{list_skills, load_skill};
 use crate::{CoreError, Kernel};
 
 /// The longest answer handed to a model, in characters. Anything longer is paged or read in parts.
 const LONGEST_ANSWER: usize = 60_000;
+/// What the assistant is told with the figures of a text that were looked for in the records.
+const NOT_FOUND: &str = "\"nowhere\" does not mean wrong: the figure may come from a paper, or be worked out from others, or be in what `unread` counts. Say where it comes from, or correct it. \"nearest\" may be what was meant. \"elsewhere\" is in a run the text does not name: name that run, or correct the figure. \"aside\" is only a setting, printed in a log, or one of very many numbers in a file, where a made-up figure would be found as well: say what it is, or measure it. \"here\" says the records hold the number, not that the sentence around it is right.";
+/// How much an entry of the list of skills takes besides its words.
+const LISTED_AROUND: usize = 45;
 /// The most sample lines one read returns: a model reads a few closely, and the summary for the rest.
 const SAMPLES_READ: u64 = 50;
 /// The longest one wait holds a turn. A longer run is waited for again.
 const LONGEST_WAIT: u64 = 600;
 /// How often a wait looks at the run.
 const WAIT_STEP: Duration = Duration::from_secs(2);
+/// How long a run of notebook cells is waited for when the call does not say: long enough for most cells, short enough
+/// to see that one is stuck.
+const CELLS_WAIT: u64 = 120;
 /// Resource readings an answer carries: the newest ones say where a run stands.
 const READINGS_SHOWN: usize = 5;
 
@@ -32,17 +43,82 @@ fn said(error: CoreError) -> String {
     error.message
 }
 
-/// An answer short enough to hand to a model.
-fn fitted(answer: Value) -> Value {
+/// An answer short enough to hand to a model. A picture goes to it as a picture, so its size does not count.
+fn fitted(mut answer: Value) -> Value {
+    let picture = answer
+        .as_object_mut()
+        .and_then(|fields| fields.shift_remove("image"));
     let whole = answer.to_string();
-    if js::length(&whole) <= LONGEST_ANSWER {
-        return answer;
+    if js::length(&whole) > LONGEST_ANSWER {
+        answer = json!({
+            "clipped": true,
+            "note": "This answer was too long and was cut. Read a smaller part: a cursor and limit, one record, or the summary.",
+            "text": js::prefix(&whole, LONGEST_ANSWER),
+        });
     }
-    json!({
-        "clipped": true,
-        "note": "This answer was too long and was cut. Read a smaller part: a cursor and limit, one record, or the summary.",
-        "text": js::prefix(&whole, LONGEST_ANSWER),
-    })
+    if let Some(picture) = picture {
+        answer["image"] = picture;
+    }
+    answer
+}
+
+/// The queue as a model is sent it, whole on every one: what is going, then what has ended, the newest first, for as long
+/// as there is room. `older` counts the rest.
+fn queue_told(queue: &Value) -> Value {
+    let batches = queue["items"].as_array().map_or(&[][..], Vec::as_slice);
+    let mut items: Vec<Value> = Vec::new();
+    let mut left = RESULT_CHARS - 200;
+    let (going, ended): (Vec<&Value>, Vec<&Value>) = batches
+        .iter()
+        .rev()
+        .partition(|batch| batch["endedAt"].is_null());
+    for batch in going.iter().rev().chain(&ended) {
+        let mut told = json!({});
+        for field in [
+            "id",
+            "title",
+            "standing",
+            "said",
+            "threadId",
+            "minutes",
+            "parallel",
+            "paused",
+            "stopped",
+            "createdAt",
+            "endedAt",
+        ] {
+            if batch
+                .get(field)
+                .is_some_and(|value| !value.is_null() && *value != false)
+            {
+                told[field] = batch[field].clone();
+            }
+        }
+        told["place"] = batch["place"]["kind"].clone();
+        let jobs = batch["jobs"].as_array().into_iter().flatten();
+        told["jobs"] = jobs
+            .map(|job| {
+                let run = job["runs"].as_array().and_then(|runs| runs.last());
+                json!([job["label"], job["status"], run, job["reason"]])
+            })
+            .collect();
+        let mut length = js::length(&told.to_string());
+        if length > left {
+            // Its jobs are in the runs, and in `wait` for the batch.
+            told["jobs"] = json!(format!(
+                "{} jobs",
+                batch["jobs"].as_array().map_or(0, Vec::len)
+            ));
+            length = js::length(&told.to_string());
+        }
+        if length > left {
+            break;
+        }
+        left -= length + 1;
+        items.push(told);
+    }
+    let older = batches.len() - items.len();
+    json!({ "items": items, "older": older, "jobs": "each as label, status, newest run and why it did not complete" })
 }
 
 /// The newest of a run's resource readings.
@@ -52,6 +128,11 @@ fn newest_readings(mut resources: Value) -> Value {
         points.drain(..skipped);
     }
     resources
+}
+
+/// The chat a turn belongs to, whose copy of the project its files are.
+fn chat_of(turn: &Value) -> Option<&str> {
+    Some(text(turn, "threadId")).filter(|thread| !thread.is_empty())
 }
 
 /// A field a request must name.
@@ -71,6 +152,7 @@ impl Kernel {
         tool: &str,
         arguments: &Value,
         run: &Value,
+        action: &str,
     ) -> Result<Value, String> {
         if tool == "research_skill" {
             return self.research_skill(arguments, run).await;
@@ -82,8 +164,15 @@ impl Kernel {
             "This chat is not in a project. Research records belong to a project: open the chat from one.",
         )?;
         let answer = match tool {
-            "research_read" => self.research_read(&project, arguments).await,
+            "research_read" => self.research_read(&project, arguments, run).await,
+            "research_papers" => self.research_papers(arguments).await,
             "research_wait" => self.research_wait(&project, arguments, run).await,
+            "research_write" if arguments["collection"] == "hypotheses" => {
+                self.research_check_run(run, "before research_write").await;
+                let saved = self.research_write(&project, arguments).await?;
+                self.note_hypothesis_write(run, &saved).await;
+                Ok(saved)
+            }
             "research_write" => self.research_write(&project, arguments).await,
             "research_run" => self.research_run_action(&project, arguments, run).await,
             "research_environment_action" => {
@@ -92,13 +181,68 @@ impl Kernel {
             "research_inspect" => self.research_inspect(&project, arguments).await,
             "research_evidence" => self.research_evidence(&project, arguments).await,
             "research_remote" => self.research_remote_action(&project, arguments, run).await,
-            "research_notebook" => self.research_notebook_action(&project, arguments).await,
+            "research_compute" => self
+                .research_compute(&project, arguments)
+                .await
+                .map_err(said),
+            "research_notebook" => {
+                self.research_notebook_action(&project, arguments, run, action)
+                    .await
+            }
             "research_task_start" => self.research_task_start(&project, arguments, run).await,
             "research_task_read" => self.research_task_read(&project, arguments, run).await,
             "research_task_delete" => self.research_task_delete(&project, arguments, run).await,
             _ => Err(format!("Unknown research tool: {tool}")),
         }?;
+        self.note_runs_seen(tool, arguments, &answer, run).await;
         Ok(fitted(answer))
+    }
+
+    /// Follows what a call means for the chat's reports: a run it started is watched, and one whose end it was told, or that
+    /// it stopped itself, no longer is.
+    async fn note_runs_seen(&self, tool: &str, arguments: &Value, answer: &Value, turn: &Value) {
+        let Some(chat) = chat_of(turn) else { return };
+        let started = matches!(
+            (tool, text(arguments, "action")),
+            ("research_run", "start" | "resume") | ("research_remote", "start")
+        );
+        if started {
+            // A local start answers with the run in `run`, a remote one with the run itself.
+            let run = answer
+                .get("run")
+                .filter(|run| run.is_object())
+                .unwrap_or(answer);
+            let project = self.thread_project(turn).unwrap_or_default();
+            if run_is_active(text(run, "status")) {
+                self.watch_run(chat, &project, text(run, "id")).await;
+            }
+            return;
+        }
+        // A queue it was shown the end of, by waiting for it or by looking at the queue.
+        let shown = answer
+            .get("queue")
+            .into_iter()
+            .chain(answer["items"].as_array().into_iter().flatten());
+        for batch in
+            shown.filter(|batch| batch["endedAt"].is_string() && text(batch, "threadId") == chat)
+        {
+            self.batch_known(chat, text(batch, "id")).await;
+        }
+        let named = text(arguments, "run");
+        if named.is_empty() || !matches!(tool, "research_run" | "research_wait" | "research_read") {
+            return;
+        }
+        let project = self.thread_project(turn).unwrap_or_default();
+        // One that it paused, or lets go on, has still to end.
+        let stopped = tool == "research_run" && arguments["action"] == "stop";
+        let over = stopped
+            || self
+                .research_run(&project, named)
+                .await
+                .is_ok_and(|run| !run_is_active(text(&run, "status")));
+        if over {
+            self.run_known(chat, named).await;
+        }
     }
 
     /// The list of skills, or one skill's instructions. The user's own skill of a name comes first (and a plugin's), then
@@ -128,32 +272,51 @@ impl Kernel {
                     )
                 });
         }
-        let mut skills: Vec<Value> = list_skills(None, &user_dir, &plugins)
-            .await
-            .into_iter()
-            .map(|skill| json!({ "name": skill.name, "description": skill.description, "source": skill.source }))
-            .collect();
-        let listed = |skills: &[Value], name: &str| {
-            skills
+        // The person's own come first, then the app's, then the project's, each name once.
+        let mut skills: Vec<[String; 3]> = Vec::new();
+        let mut list = |name: String, description: String, source: &str| {
+            if !skills
                 .iter()
-                .any(|item| text(item, "name").eq_ignore_ascii_case(name))
-        };
-        for (skill, file) in bundled_skills() {
-            if !listed(&skills, skill) {
-                let parsed = parse_skill(file, skill);
-                skills.push(json!({ "name": parsed.name, "description": parsed.description, "source": "workbench" }));
+                .any(|[known, ..]| known.eq_ignore_ascii_case(&name))
+            {
+                skills.push([name, description, source.to_owned()]);
             }
+        };
+        for skill in list_skills(None, &user_dir, &plugins).await {
+            list(skill.name, skill.description, skill.source);
+        }
+        for (skill, file) in bundled_skills() {
+            let parsed = parse_skill(file, skill);
+            list(parsed.name, parsed.description, "workbench");
         }
         for skill in list_skills(folder.as_deref(), &user_dir, &plugins).await {
-            if skill.source == "project" && !listed(&skills, &skill.name) {
-                skills.push(json!({ "name": skill.name, "description": skill.description, "source": skill.source }));
+            if skill.source == "project" {
+                list(skill.name, skill.description, skill.source);
             }
         }
+        // Past the most an answer takes, the descriptions give way and no name does.
+        let around: usize = skills
+            .iter()
+            .map(|[name, _, source]| js::length(name) + js::length(source) + LISTED_AROUND)
+            .sum();
+        share_out(
+            skills.iter_mut().map(|[_, description, _]| description),
+            LONGEST_ANSWER.saturating_sub(around),
+        );
+        let skills: Vec<Value> = skills
+            .into_iter()
+            .map(|[name, description, source]| json!({ "name": name, "description": description, "source": source }))
+            .collect();
         Ok(json!({ "skills": skills, "startWith": "research-autopilot" }))
     }
 
     /// What can be read about a project's research.
-    async fn research_read(&self, project: &str, arguments: &Value) -> Result<Value, String> {
+    async fn research_read(
+        &self,
+        project: &str,
+        arguments: &Value,
+        turn: &Value,
+    ) -> Result<Value, String> {
         let run = || needed(arguments, "run");
         match needed(arguments, "what")? {
             "status" => self.research_status(project).await,
@@ -189,6 +352,15 @@ impl Kernel {
                     evidence["observed"]["snapshot"]["fileCount"] = json!(count);
                     evidence["observed"]["snapshot"]["filesLeftOut"] =
                         json!("Pass files: true to list every file with its hash.");
+                }
+                // Hundreds of packages, too: the ones that most often matter, and how many there are.
+                if arguments.get("packages") != Some(&Value::Bool(true))
+                    && let Some(python) = evidence.pointer_mut("/observed/python")
+                    && python["packages"].is_object()
+                {
+                    *python = told_briefly(python);
+                    python["packagesLeftOut"] =
+                        json!("Pass packages: true to list every package with its version.");
                 }
                 Ok(evidence)
             }
@@ -318,7 +490,40 @@ impl Kernel {
                     .await
                     .map_err(said)
             }
+            "claims" => {
+                let said_in = match text(arguments, "path") {
+                    "" => needed(arguments, "text")?.to_owned(),
+                    path => {
+                        let (file, _) = self
+                            .source_path(project, path, chat_of(turn))
+                            .await
+                            .map_err(said)?;
+                        let size = tokio::fs::metadata(&file).await.map(|file| file.len());
+                        if size.is_ok_and(|size| size > super::claims::LONGEST_TEXT as u64) {
+                            return Err(format!(
+                                "{path} is over 1 MiB, more than is checked at a time. Pass a part of it as `text`."
+                            ));
+                        }
+                        tokio::fs::read_to_string(&file)
+                            .await
+                            .map_err(|error| format!("{path}: {error}"))?
+                    }
+                };
+                let checked = self
+                    .research_claims(project, &said_in)
+                    .await
+                    .map_err(said)?;
+                let room = RESULT_CHARS - NOT_FOUND.len() - 100;
+                let mut checked = super::claims::for_a_model(&checked, room);
+                checked["note"] = json!(NOT_FOUND);
+                Ok(checked)
+            }
             "remote" => self.research_remote(project, None).await.map_err(said),
+            "queue" => self
+                .research_queue(project)
+                .await
+                .map(|queue| queue_told(&queue))
+                .map_err(said),
             "session_inside" => self
                 .research_inside_list(project, needed(arguments, "session")?)
                 .await
@@ -328,8 +533,9 @@ impl Kernel {
                 .await
                 .map_err(said),
             "notebook" => self
-                .research_notebook_status(project, needed(arguments, "path")?)
+                .notebook_look(project, needed(arguments, "path")?, chat_of(turn))
                 .await
+                .map(|look| self.as_seen_by(turn, look))
                 .map_err(said),
             "import_preview" => self
                 .research_import(project, arguments, true)
@@ -381,7 +587,7 @@ impl Kernel {
             "experiments": list(items("experiments").await?, &["title", "command", "hypothesisId", "revision"]),
             "versions": list(items("versions").await?, &["experimentId", "number"]),
             "models": list(items("models").await?, &["name", "source", "weightsRevision", "floating", "parentId"]),
-            "runs": list(runs, &["versionId", "experimentId", "status", "samples", "error", "warnings", "inputsChanged"]),
+            "runs": list(runs, &["versionId", "experimentId", "status", "samples", "error", "warnings", "inputsChanged","analysisCheck"]),
             // A finding's text is cut at 240 characters here; the record has it whole.
             "findings": list(items("findings").await?, &["kind", "text", "runIds"]).into_iter().map(|mut item| {
                 if let Some(whole) = item.get("text").and_then(Value::as_str)
@@ -396,6 +602,16 @@ impl Kernel {
         }))
     }
 
+    /// Whether a turn has ended, so that nothing waits on its behalf any longer.
+    fn turn_over(&self, turn: &str) -> bool {
+        self.find_run(turn).is_none_or(|current| {
+            matches!(
+                text(&current, "status"),
+                "cancelled" | "failed" | "completed"
+            )
+        })
+    }
+
     /// Holds the turn until a run ends, or for as long as it was told, or until the turn is stopped.
     async fn research_wait(
         &self,
@@ -403,6 +619,9 @@ impl Kernel {
         arguments: &Value,
         turn: &Value,
     ) -> Result<Value, String> {
+        if text(arguments, "run").is_empty() && !text(arguments, "queue").is_empty() {
+            return self.wait_for_queue(project, arguments, turn).await;
+        }
         let id = needed(arguments, "run")?;
         let seconds = arguments
             .get("seconds")
@@ -410,20 +629,13 @@ impl Kernel {
             .unwrap_or(LONGEST_WAIT)
             .clamp(1, LONGEST_WAIT);
         let deadline = Instant::now() + Duration::from_secs(seconds);
-        let turn_id = text(turn, "id");
         let run = loop {
             let run = self.research_run(project, id).await.map_err(said)?;
-            let stopped = self.find_run(turn_id).is_none_or(|current| {
-                matches!(
-                    text(&current, "status"),
-                    "cancelled" | "failed" | "completed"
-                )
-            });
             // A paused run does not move until someone continues it, so waiting longer would only use the turn.
             let paused = run["status"] == "paused";
             if !run_is_active(text(&run, "status"))
                 || paused
-                || stopped
+                || self.turn_over(text(turn, "id"))
                 || Instant::now() >= deadline
             {
                 break run;
@@ -448,6 +660,37 @@ impl Kernel {
                 .unwrap_or(Value::Null);
         }
         Ok(answer)
+    }
+
+    /// The same for a batch of the queue: how each of its jobs stands once it has ended, or when the wait is over.
+    async fn wait_for_queue(
+        &self,
+        project: &str,
+        arguments: &Value,
+        turn: &Value,
+    ) -> Result<Value, String> {
+        let id = needed(arguments, "queue")?;
+        let seconds = arguments
+            .get("seconds")
+            .and_then(Value::as_u64)
+            .unwrap_or(LONGEST_WAIT)
+            .clamp(1, LONGEST_WAIT);
+        let deadline = Instant::now() + Duration::from_secs(seconds);
+        loop {
+            let queue = self.research_queue(project).await.map_err(said)?;
+            let batch = queue["items"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|batch| text(batch, "id") == id)
+                .cloned()
+                .ok_or_else(|| format!("The queue has no \"{id}\"."))?;
+            let ended = batch["endedAt"].is_string();
+            if ended || Instant::now() >= deadline || self.turn_over(text(turn, "id")) {
+                return Ok(json!({ "queue": batch, "ended": ended }));
+            }
+            tokio::time::sleep(WAIT_STEP).await;
+        }
     }
 
     /// Makes or changes a record, under the rules for what an agent may write.
@@ -475,7 +718,11 @@ impl Kernel {
             .unwrap_or_else(|| json!({}));
         let id = text(arguments, "id");
         if id.is_empty() {
-            let record = agent_record(collection, &fields)?;
+            let mut record = agent_record(collection, &fields)?;
+            // Omission must not silently turn networking back on for an offline project.
+            if collection == "experiments" && !self.project_sandbox(project).network {
+                record["sandbox"] = json!({"isolated":true,"network":false});
+            }
             return self
                 .research_create(project, collection, &record)
                 .await
@@ -536,7 +783,7 @@ impl Kernel {
         arguments: &Value,
         turn: &Value,
     ) -> Result<Value, String> {
-        let thread = Some(text(turn, "threadId")).filter(|thread| !thread.is_empty());
+        let thread = chat_of(turn);
         match needed(arguments, "action")? {
             "freeze" => {
                 let (version, new) = self
@@ -556,7 +803,7 @@ impl Kernel {
                     .unwrap_or(1);
                 let client = format!("assistant-{}-{version}-{attempt}", text(turn, "id"));
                 let (run, new) = self
-                    .research_start_run(project, version, &client, thread)
+                    .start_run_as(project, version, &client, thread, Asked::by_assistant())
                     .await
                     .map_err(said)?;
                 Ok(json!({ "run": run, "new": new }))
@@ -582,18 +829,36 @@ impl Kernel {
                 // The same resume of the same run in one turn starts once, however often the call is repeated.
                 let client = format!("assistant-{}-resume-{resumed}-{attempt}", text(turn, "id"));
                 let (run, new) = self
-                    .research_resume_run(
+                    .resume_run_as(
                         project,
                         resumed,
                         &client,
                         arguments.get("checkpoint").and_then(Value::as_str),
                         arguments.get("step").and_then(Value::as_u64),
                         thread,
+                        Asked::by_assistant(),
                     )
                     .await
                     .map_err(said)?;
                 Ok(json!({ "run": run, "new": new }))
             }
+            "queue" => {
+                let queued = self
+                    .research_queue_add(
+                        project,
+                        arguments,
+                        thread,
+                        Some(workbench_domain::research::BY_ASSISTANT),
+                    )
+                    .await
+                    .map_err(said)?;
+                Ok(json!({ "queue": queued }))
+            }
+            "stop_queue" => self
+                .research_queue_change(project, needed(arguments, "queue")?, "stop", chat_of(turn))
+                .await
+                .map(|queue| json!({ "queue": queue }))
+                .map_err(said),
             other => Err(format!("research_run has no action \"{other}\".")),
         }
     }
@@ -616,20 +881,14 @@ impl Kernel {
         })
     }
 
-    /// The newest turn of a chat.
+    /// The newest turn of a chat. Turns are kept newest first, and carry no time of their own; a sub-agent's is not the
+    /// chat's.
     pub(super) fn newest_turn(&self, thread: &str) -> Option<Value> {
         self.store.read(|state| {
             state
                 .runs
                 .iter()
-                .filter(|run| text(run, "threadId") == thread)
-                .max_by(|left, right| text(left, "createdAt").cmp(text(right, "createdAt")))
-                .or_else(|| {
-                    state
-                        .runs
-                        .iter()
-                        .find(|run| text(run, "threadId") == thread)
-                })
+                .find(|run| text(run, "threadId") == thread && text(run, "parentRunId").is_empty())
                 .cloned()
         })
     }
@@ -813,7 +1072,7 @@ impl Kernel {
     ) -> Result<Value, String> {
         match needed(arguments, "action")? {
             "set" => self.research_set_environment(project, arguments).await,
-            "check" => self.research_check_environment(project).await,
+            "check" => self.check_for_study(project).await,
             "create" => self.research_create_environment(project, arguments).await,
             "install" => self.research_install_packages(project, arguments).await,
             "stop" => self.research_stop_environment_job(project).await,
@@ -893,6 +1152,14 @@ impl Kernel {
             "check" => self.research_remote_check(project).await,
             // A look only: pairing saves nothing for the assistant, and installing is the person's, in Environment.
             "pair" => self.research_remote_pair(project, false).await,
+            // Installing is the person's on their own host; on a machine the app rented for this project it is the
+            // assistant's, since nobody else set that machine up.
+            "install" => {
+                if !self.remote_is_rented(project).await {
+                    return Err("Installing the worker on the person's own host is theirs, from Environment. On a machine rented with research_compute, connect to it first.".to_owned());
+                }
+                self.research_remote_install(project).await
+            }
             "start" => {
                 let version = needed(arguments, "version")?;
                 let attempt = arguments
@@ -906,32 +1173,71 @@ impl Kernel {
                 if let Some(seconds) = arguments.get("timeoutSeconds") {
                     request["timeoutSeconds"] = seconds.clone();
                 }
-                self.research_remote_start(project, &request).await
+                self.remote_start_as(project, &request, chat_of(turn), Asked::by_assistant())
+                    .await
             }
             other => return Err(format!("research_remote has no action \"{other}\".")),
         }
         .map_err(said)
     }
 
-    /// Runs a notebook's cells in its kernel, or interrupts, restarts or stops the kernel.
+    /// A notebook's answer without its picture when the turn's model may not take one: sent a picture, a model that reads
+    /// only text refuses the whole request. The text says that there was one.
+    fn as_seen_by(&self, turn: &Value, mut answer: Value) -> Value {
+        let sees = self
+            .get_agent(text(turn, "agentId"))
+            .ok()
+            .and_then(|agent| self.model_of(&agent))
+            .is_some_and(|model| {
+                let known = match text(&model, "provider") {
+                    "claude" | "gemini" | "claude-code" | "codex" => true,
+                    "openai" => ["gpt-5", "gpt-6"]
+                        .iter()
+                        .any(|family| text(&model, "model").starts_with(family)),
+                    _ => false,
+                };
+                // A server of the person's own may run any model under any name.
+                known && self.broker.hosted(&connection_of(&model))
+            });
+        if !sees && let Some(fields) = answer.as_object_mut() {
+            fields.shift_remove("image");
+        }
+        answer
+    }
+
+    /// Runs a notebook's cells in its kernel and reads what they give, or interrupts, restarts or stops the kernel. The
+    /// notebook is the one in the folder the chat works in.
     async fn research_notebook_action(
-        &self,
+        self: &Arc<Self>,
         project: &str,
         arguments: &Value,
+        turn: &Value,
+        action: &str,
     ) -> Result<Value, String> {
         let path = needed(arguments, "path")?;
+        let chat = chat_of(turn);
         match needed(arguments, "action")? {
-            "start" => self.research_notebook_start(project, path).await,
+            "start" => self.research_notebook_start(project, path, chat).await,
             "run" => {
-                let cells = arguments
-                    .get("cells")
-                    .cloned()
-                    .ok_or("A run names the \"cells\" to run.")?;
-                self.research_notebook_run(project, path, &cells).await
+                let seconds = arguments
+                    .get("seconds")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(CELLS_WAIT)
+                    .clamp(1, LONGEST_WAIT);
+                self.notebook_run_and_read(
+                    project,
+                    (path, chat),
+                    arguments.get("cells").filter(|cells| !cells.is_null()),
+                    Duration::from_secs(seconds),
+                    (text(turn, "id"), action),
+                    || self.turn_over(text(turn, "id")),
+                )
+                .await
+                .map(|answer| self.as_seen_by(turn, answer))
             }
-            "interrupt" => self.research_notebook_interrupt(project, path).await,
-            "restart" => self.research_notebook_restart(project, path).await,
-            "stop" => self.research_notebook_stop(project, path).await,
+            "interrupt" => self.research_notebook_interrupt(project, path, chat).await,
+            "restart" => self.research_notebook_restart(project, path, chat).await,
+            "stop" => self.research_notebook_stop(project, path, chat).await,
             other => return Err(format!("research_notebook has no action \"{other}\".")),
         }
         .map_err(said)

@@ -50,7 +50,7 @@ impl WebSkill {
         let mut status = 0;
         let mut body = String::new();
         for _ in 0..HOPS {
-            let response = fetch_public(&current, &[], Arc::clone(&self.lookup)).await?;
+            let response = fetch_noted(&current, &[], Arc::clone(&self.lookup)).await?;
             status = response.status().as_u16();
             if (300..400).contains(&status) {
                 let location = response
@@ -78,6 +78,18 @@ impl WebSkill {
             "body": clipped,
         }))
     }
+}
+
+/// Fetches a public page with no redirects followed, on the network log like every request the runtime sends. It is noted
+/// before it goes, so one that never answers is on the log too.
+pub async fn fetch_noted(
+    url: &Url,
+    headers: &[(&str, &str)],
+    lookup: Arc<dyn Lookup>,
+) -> Result<reqwest::Response, String> {
+    workbench_telemetry::network::note("GET", url);
+    #[allow(clippy::disallowed_methods)]
+    fetch_public(url, headers, lookup).await
 }
 
 /// The page's text, up to PAGE_LIMIT.

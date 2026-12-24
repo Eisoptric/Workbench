@@ -2,9 +2,12 @@
 //! `docs/research-contract.md` is the contract, and `contract/research-*.test.mjs` hold the runtime to it.
 mod agent;
 mod artifacts;
+mod audit;
 mod bundles;
 mod checks;
+mod claims;
 mod comparison;
+mod compute;
 mod data;
 mod environment;
 mod evidence;
@@ -15,10 +18,14 @@ mod inspection_sessions;
 mod isolation;
 mod labels;
 mod language_servers;
+mod literature;
 mod manage;
 mod notebooks;
+mod packages;
 mod policy;
+mod queue;
 mod remote;
+mod repositories;
 mod resources;
 mod runs;
 mod skills;
@@ -35,7 +42,7 @@ pub(crate) use isolation::{hidden_from_commands, sandboxed_invocation};
 pub use labels::RunDigest;
 pub use remote::worker_entry;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
@@ -58,9 +65,11 @@ pub struct ResearchState {
     /// One writer at a time per project's records.
     locks: Mutex<HashMap<PathBuf, Arc<AsyncMutex<()>>>>,
     /// Moves on whenever a record changes.
-    changes: watch::Sender<u64>,
+    changes: watch::Sender<HashMap<String, u64>>,
     /// The experiment runs this runtime has started and that have not ended.
     active: Mutex<HashMap<String, runs::ActiveRun>>,
+    /// The runs being started, whose process does not exist yet, each with whether a stop was asked for meanwhile.
+    starting: Mutex<HashMap<String, bool>>,
     /// What each agent run last saw of its protected files.
     baselines: Mutex<HashMap<String, policy::Signatures>>,
     /// Set once the runtime is stopping: its runs end as interrupted, whatever their exit says.
@@ -76,6 +85,10 @@ pub struct ResearchState {
     /// The remote runs this runtime follows, each with what wakes its follower when a stop is requested. The detached
     /// workers run on regardless.
     remote: Mutex<HashMap<String, Arc<tokio::sync::Notify>>>,
+    /// The runs waiting for their turn.
+    queue: queue::Queue,
+    /// Held while chats are told what they started has ended.
+    waking: AsyncMutex<()>,
     /// Held while the record of what this runtime launched remotely is read and rewritten.
     remote_ledger: tokio::sync::Mutex<()>,
     /// Whether each sealed samples file still matches its seal, by its size and modification time when checked.
@@ -88,8 +101,9 @@ impl Default for ResearchState {
     fn default() -> Self {
         Self {
             locks: Mutex::default(),
-            changes: watch::channel(0).0,
+            changes: watch::channel(HashMap::new()).0,
             active: Mutex::default(),
+            starting: Mutex::default(),
             baselines: Mutex::default(),
             ending: AtomicBool::new(false),
             environment_jobs: Mutex::default(),
@@ -97,6 +111,8 @@ impl Default for ResearchState {
             notebooks: notebooks::Notebooks::default(),
             language_servers: language_servers::LanguageServers::default(),
             remote: Mutex::default(),
+            queue: queue::Queue::default(),
+            waking: AsyncMutex::default(),
             remote_ledger: tokio::sync::Mutex::new(()),
             seals: Mutex::default(),
             weights: Mutex::default(),
@@ -200,9 +216,11 @@ fn cannot_use(id: &str, reason: &str) -> CoreError {
 }
 
 impl ResearchState {
-    /// How many experiment runs this runtime started are still going.
+    /// How many experiment runs of this runtime are going, or being started: copying the data can take minutes.
     pub(crate) fn running_runs(&self) -> usize {
-        locked(&self.active).len()
+        let mut runs: HashSet<String> = locked(&self.active).keys().cloned().collect();
+        runs.extend(locked(&self.starting).keys().cloned());
+        runs.len()
     }
 }
 
@@ -257,11 +275,18 @@ impl Kernel {
 
     /// Tells whoever is watching that a record changed.
     fn research_changed(&self) {
-        self.research.changes.send_modify(|count| *count += 1);
+        self.collection_changed("*");
     }
 
-    /// A count that moves on whenever a research record changes.
-    pub fn research_changes(&self) -> watch::Receiver<u64> {
+    /// Only known collection names are counted. No project paths or record contents are broadcast.
+    fn collection_changed(&self, collection: &str) {
+        self.research.changes.send_modify(|counts| {
+            *counts.entry(collection.to_owned()).or_default() += 1;
+        });
+    }
+
+    /// Per-collection counts preserve all invalidations across a burst of writes.
+    pub fn research_changes(&self) -> watch::Receiver<HashMap<String, u64>> {
         self.research.changes.subscribe()
     }
 
@@ -300,6 +325,13 @@ impl Kernel {
         collection: &str,
         input: &Value,
     ) -> Result<Value, CoreError> {
+        let reviewed;
+        let input = if collection == "findings" && input.get("analysisReview").is_some() {
+            reviewed = self.reviewed_analysis(project, input).await?;
+            &reviewed
+        } else {
+            input
+        };
         let prefix = known(collection)?;
         if !writable(collection) {
             return Err(CoreError::new(
@@ -317,7 +349,7 @@ impl Kernel {
         let folder = Self::collection_folder(&records, collection).await?;
         tokio::fs::create_dir_all(&folder).await?;
         write_whole(&folder.join(format!("{id}.json")), &pretty(&record)?).await?;
-        self.research_changed();
+        self.collection_changed(collection);
         Ok(record)
     }
 
@@ -361,10 +393,36 @@ impl Kernel {
                 ),
             ));
         }
+        if collection == "findings"
+            && (record.get("analysisReview").is_some() || changes.get("analysisReview").is_some())
+        {
+            return Err(CoreError::new(
+                409,
+                "Preserve the review. Append a new correction instead.",
+            ));
+        }
+        if collection == "experiments"
+            && let Some(spec) = changes.get("evaluation")
+        {
+            let old = &record["evaluation"]["analysis"];
+            let next = &spec["analysis"];
+            if old != next
+                && (!old.is_null() || !next.is_null())
+                && (text(next, "reason").trim().is_empty() || next["reason"] == old["reason"])
+            {
+                let (versions, _) = read_folder(&records.join("versions")).await?;
+                if versions.iter().any(|v| text(v, "experimentId") == id) {
+                    return Err(CoreError::new(
+                        409,
+                        "Give a new analysis.reason before changing a frozen design.",
+                    ));
+                }
+            }
+        }
         let next = changed_record(collection, &record, changes, &iso_time(now_millis()))
             .map_err(|message| CoreError::new(400, message))?;
         write_whole(&path, &pretty(&next)?).await?;
-        self.research_changed();
+        self.collection_changed(collection);
         Ok(next)
     }
 }

@@ -3,6 +3,7 @@ use std::collections::{BTreeSet, HashSet};
 
 use serde_json::{Value, json};
 use tokio::io::AsyncReadExt;
+use workbench_domain::research::python::{changes_said, environment_changes, environments_agree};
 use workbench_domain::research::{
     compare_versions, comparison::paired, sample_identity, sha256_hex,
 };
@@ -12,11 +13,33 @@ use crate::{CoreError, Kernel};
 
 const MAX_BYTES: u64 = 64 * 1024 * 1024;
 
+/// How many packages that differ a comparison lists, and how many of them its sentence names.
+const PACKAGES_LISTED: usize = 50;
+const PACKAGES_NAMED: usize = 5;
+
 /// One side of a comparison, with a single explicit or unambiguous model selected.
 struct Side {
     rows: Vec<Value>,
     run: Value,
     version: Value,
+    /// The Python and packages the run had, as its evidence recorded them.
+    python: Value,
+}
+
+/// What differs between the Pythons the two sides ran with, or null when either is not known. It does not make them
+/// incomparable, as a changed evaluation does: it is something else that a change in score may come from.
+fn environments(left: &Value, right: &Value) -> Value {
+    let Some(mut changes) = environment_changes(left, right) else {
+        return Value::Null;
+    };
+    changes["same"] = json!(environments_agree(&changes));
+    changes["said"] = json!(changes_said(&changes, PACKAGES_NAMED));
+    if let Some(packages) = changes["packages"].as_array_mut() {
+        let count = packages.len();
+        packages.truncate(PACKAGES_LISTED);
+        changes["count"] = json!(count);
+    }
+    changes
 }
 
 impl Kernel {
@@ -32,12 +55,13 @@ impl Kernel {
         let version = self
             .research_record(project, "versions", text(&run, "versionId"))
             .await?;
-        let path = self
+        let folder = self
             .records_folder(project)
             .await?
             .join("runs")
-            .join(text(&run, "id"))
-            .join("samples.jsonl");
+            .join(text(&run, "id"));
+        let python = super::evidence::python_of(&folder).await;
+        let path = folder.join("samples.jsonl");
         let end = run.get("samplesSize").and_then(Value::as_u64).unwrap_or(0);
         if end > MAX_BYTES {
             return Err(CoreError::new(
@@ -110,7 +134,12 @@ impl Kernel {
         })
         .await
         .map_err(|error| CoreError::new(500, error.to_string()))??;
-        Ok(Side { rows, run, version })
+        Ok(Side {
+            rows,
+            run,
+            version,
+            python,
+        })
     }
 
     /// Computes a paired delta, its prompt-level uncertainty and category slices; saves all regressions when asked.
@@ -163,6 +192,7 @@ impl Kernel {
                 differs.push(json!(changed_inputs_text(&changed)));
             }
         }
+        let environment = environments(&left.python, &right.python);
         let inference = comparison["result"] == "comparable";
         let higher = request
             .get("higherIsBetter")
@@ -187,6 +217,7 @@ impl Kernel {
         .await
         .map_err(|error| CoreError::new(500, error.to_string()))?;
         result["comparison"] = comparison;
+        result["environment"] = environment;
         result["note"] = json!(
             "Delta is right minus left. Mean delta weights each sample ID equally after averaging its trials. The conservative 95% paired t interval assumes independent sample IDs and approximately normal prompt means; it is not uncertainty across training seeds, has no multiple-comparison correction, and is omitted for unknown/different evaluation conditions or fewer than two sample IDs. Slice names come from the left sample when present."
         );

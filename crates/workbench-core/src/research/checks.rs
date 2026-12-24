@@ -1,20 +1,105 @@
-//! What a run is checked for when it ends: whether it measured as much as the last completed run its version compares
-//! with, since a stated evaluation can go stale while the program changes.
+//! What a run is checked for when it ends, wherever it ran: whether it measured as much as the last completed run its
+//! version compares with, since a stated evaluation can go stale while the program changes, whether it ran with the same
+//! packages as the one before it, and whether its reported interval follows from its samples.
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use workbench_domain::research::compare_versions;
+use workbench_domain::research::python::{changes_said, environment_changes, environments_agree};
 
 use super::labels::each_sample;
 use crate::Kernel;
 use crate::records::text;
 
+/// How many differences between two environments a warning names.
+const CHANGES_NAMED: usize = 5;
+
+/// What the checks of a run that has ended found, to be kept on its record.
+#[derive(Debug, Default)]
+pub(super) struct Checked {
+    /// The most samples any one model got.
+    pub per_model: u64,
+    pub warnings: Vec<String>,
+    /// The version's planned analysis, worked out again from the sealed samples, when it has one.
+    pub analysis: Option<Value>,
+}
+
+impl Checked {
+    /// Writes what was found on the run's record. Only a whole run is compared with others or stands for its analysis:
+    /// a partial one would warn about its own stopping.
+    pub fn record(&self, run: &mut Value) {
+        run["samplesPerModel"] = json!(self.per_model);
+        let whole = text(run, "status") == "completed";
+        run["warnings"] = if whole {
+            json!(self.warnings)
+        } else {
+            json!([])
+        };
+        if whole && let Some(analysis) = &self.analysis {
+            run["analysisCheck"] = analysis.clone();
+        }
+    }
+}
+
 impl Kernel {
+    /// Checks a run whose outputs are all in `directory`, sealed as `seal` says.
+    pub(super) async fn check_ended(
+        &self,
+        project: &str,
+        run: &str,
+        version: &Value,
+        directory: &Path,
+        seal: &Value,
+    ) -> Checked {
+        let (per_model, mut warnings) = self.drift_check(project, version, directory).await;
+        warnings.extend(self.packages_check(project, run, version, directory).await);
+        Checked {
+            per_model,
+            warnings,
+            analysis: super::audit::check(directory, version, seal).await,
+        }
+    }
+
+    /// A warning when the run's Python or packages are not those of the experiment's last completed run: a score that
+    /// moved between them may have moved for that alone. Nothing when either is not known.
+    async fn packages_check(
+        &self,
+        project: &str,
+        run: &str,
+        version: &Value,
+        directory: &Path,
+    ) -> Option<String> {
+        let now = super::evidence::python_of(directory).await;
+        now["packages"].as_object()?;
+        let records = self.records_folder(project).await.ok()?;
+        let (runs, _) = super::runs::read_runs(&records).await.ok()?;
+        for earlier in runs.iter().rev() {
+            let id = text(earlier, "id");
+            if id == run
+                || text(earlier, "experimentId") != text(version, "experimentId")
+                || text(earlier, "status") != "completed"
+            {
+                continue;
+            }
+            let before = super::evidence::python_of(&records.join("runs").join(id)).await;
+            let Some(changes) = environment_changes(&before, &now) else {
+                continue;
+            };
+            return (!environments_agree(&changes)).then(|| {
+                format!(
+                    "Its packages are not the ones {id}, the experiment's last completed run, had: {}. A score that moved between them may have moved for that.",
+                    changes_said(&changes, CHANGES_NAMED)
+                )
+            });
+        }
+        None
+    }
+
     /// The most samples any one model got in a run's file, and a warning when the last completed comparable run of the
     /// same experiment got a different number: two whole runs that "measured the same way" should measure as much. A run
     /// that failed or was stopped says nothing about how much the evaluation holds.
-    pub(super) async fn drift_check(
+    async fn drift_check(
         &self,
         project: &str,
         version: &Value,

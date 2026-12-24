@@ -16,7 +16,9 @@ use tokio::task::JoinSet;
 use workbench_domain::js;
 use workbench_domain::new_id;
 use workbench_domain::permissions::Effect;
-use workbench_domain::policies::{GuardrailMode, is_read_only_call, is_sensitive_operation};
+use workbench_domain::policies::{
+    GuardrailMode, is_read_only_call, is_sensitive_operation, spends_money,
+};
 use workbench_domain::prompt::{
     RunMode, mode_instructions, read_only_refusal, read_only_refusal_for,
 };
@@ -371,7 +373,10 @@ impl ClaudeTurn {
             Some(Effect::Ask) => true,
             _ => {
                 pair || match self.approval {
-                    GuardrailMode::Bypass => false,
+                    // Renting a machine spends the person's money, so it asks in Agent mode too.
+                    GuardrailMode::Bypass => skill_of(tool).is_some_and(|skill| {
+                        spends_money(skill, &input.as_object().cloned().unwrap_or_default())
+                    }),
                     GuardrailMode::Default => {
                         risky(tool, &input, &self.workdir, self.turn.kernel.store.root())
                     }

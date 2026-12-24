@@ -232,10 +232,15 @@ impl crate::Kernel {
 /// The evidence of a remote run that has ended, from what its host recorded: its snapshot, what changed, and why it
 /// was refused if it was. The host observed it; the app here only received it.
 pub(super) async fn remote_finished(directory: &Path, version: &Value, state: &Value, run: &Value) {
-    let snapshot = match tokio::fs::read(directory.join("snapshot.json")).await {
+    let mut snapshot: Value = match tokio::fs::read(directory.join("snapshot.json")).await {
         Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or(Value::Null),
         Err(_) => Value::Null,
     };
+    // The host asked the Python there what it has as it made the snapshot, and sent both back as one.
+    let python = snapshot
+        .as_object_mut()
+        .and_then(|fields| fields.remove("python"))
+        .unwrap_or(Value::Null);
     let after = state.get("afterRun").filter(|after| after.is_object());
     let refused = text(state, "status") == "refused";
     let status = text(run, "status");
@@ -253,6 +258,7 @@ pub(super) async fn remote_finished(directory: &Path, version: &Value, state: &V
             "snapshot": snapshot,
             "source": state.get("source").cloned().unwrap_or(Value::Null),
             "system": state.get("system").cloned().unwrap_or(Value::Null),
+            "python": python,
             "refused": if refused { state["error"].clone() } else { Value::Null },
             "sandbox": state.get("sandbox").cloned().unwrap_or(Value::Null),
             "afterRun": after.cloned().unwrap_or(Value::Null),
@@ -288,6 +294,14 @@ pub(super) async fn sandboxed(directory: &Path, sandbox: &Value) {
     if let Ok(text) = pretty(&evidence) {
         let _ = write_whole(&file, &text).await;
     }
+}
+
+/// The Python and packages a run's evidence recorded for it, or null.
+pub(super) async fn python_of(directory: &Path) -> Value {
+    let evidence = super::read_record(&directory.join(EVIDENCE)).await;
+    evidence.ok().flatten().map_or(Value::Null, |evidence| {
+        evidence["observed"]["python"].clone()
+    })
 }
 
 /// Writes a run's evidence file.

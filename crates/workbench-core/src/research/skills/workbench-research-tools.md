@@ -24,10 +24,16 @@ They live in `.workbench/research` in the project. Your file tools refuse to wri
 - `what: "data_list"`: every declared data file, its hash, whether it changed, and which runs read it. `what: "data_profile"`, `path`, `split`: its rows and columns. `what: "data_preview"`, `path`: the rows themselves. `what: "data_overlap"`, `left`, `right` (files, here), `columns`, `leftSplit`, `rightSplit`: exact duplicates between two files. See `data-leakage-audit`.
 - `what: "metrics"`, `run`: the training metrics a program logged to `WORKBENCH_RUN_METRICS`. See `training-debugging`.
 - `what: "paired"`, `left`, `right` (`{runId, modelId}`), `scorer`: sample by sample, improvements, regressions and slices. See `paired-comparisons`.
+- `what: "claims"`, `text` or the `path` of a file: which of its figures the records hold, and in which run. Use it before handing in results. See `study-report`.
 - `what: "remote"`: the SSH host the person configured and the remote runs. See `remote-runs`.
-- `what: "notebook"`, `path`: a notebook kernel's state. See `notebooks`.
+- `what: "queue"`: the runs lined up, and how each queue went. See `freeze-and-run`.
+- `what: "notebook"`, `path`: a notebook kernel's state, and what its cells last gave. See `notebooks`.
 - `what: "session_inside"`, `session`: what an inspection session read. `what: "artifact"`, `id`: a kept output.
 - `what: "import_preview"` and `what: "bundle_preview"`, `path`: what an import or a bundle would bring in, changing nothing. See `importing-results` and `research-bundles`.
+
+## Papers: `research_papers`
+- `action: "search"`, `query`, `source` (`arxiv`, `openalex`, `semantic`, `crossref`), `since`, `limit`: papers with their abstracts and links.
+- `action: "check"`, `references`: whether each exists, and what it is. See `literature-review`.
 
 ## Writing: `research_write`
 Leave out `id` to make a record. To change one, pass `id` and `expectedRevision` from your read; a stale revision is refused, so read again.
@@ -55,7 +61,8 @@ Experiments, and one that a finding or other record refers to is not moved: the 
 - `action: "stop"`, `run`.
 - `action: "pause"` and `action: "continue"`, `run`: hold a running run where it is, and let it go on.
 - `action: "resume"`, `run`, `attempt`, optional `checkpoint` and `step`: a new run of the same version taking over from one that stopped, was interrupted or failed. See `pause-and-resume`.
-- `research_wait`, `run`, `seconds`: up to 600 at a time. It returns at once when the run is paused.
+- `action: "queue"`, `version` with `seeds`, or `versions`; `minutes`, `parallel`, `devices`, `place`, `retry`, `keepGoing`, `title`: runs the app works through by itself. `action: "stop_queue"`, `queue`. `research_read { what: "queue" }` shows them. See `freeze-and-run`.
+- `research_wait`, `run` or `queue`, `seconds`: up to 600 at a time. It returns at once when the run is paused. Without waiting, this chat gets a report and a new turn when what it started has ended.
 
 ## Environment: `research_environment_action`
 `check` (the interpreter, packages, devices, and the programs on its PATH such as `lake` or `tectonic`), `create`, `install`, `set`, `stop`. Create and install are jobs: follow them with `what: "environment"`.
@@ -67,7 +74,7 @@ Experiments, and one that a finding or other record refers to is not moved: the 
 `import` results made elsewhere, `bundle_export` and `bundle_import` a project's evidence, `artifact_register` a figure, JSON, notebook, document (PDF or text) or reference, `artifacts_from_run` for what a run listed, and `save_counterexamples` from a paired comparison. See `importing-results`, `research-bundles`, `analysis-outputs`, `paired-comparisons`.
 
 ## Elsewhere: `research_remote` and `research_notebook`
-`research_remote`: `check` the configured SSH host, `start` a frozen version there. See `remote-runs`. `research_notebook`: `start`, `run`, `interrupt`, `restart`, `stop` a notebook's kernel. See `notebooks`.
+`research_remote`: `check` the configured SSH host, `start` a frozen version there. See `remote-runs`. `research_compute`: rent a GPU on GPUtw, follow it, `connect` it as the remote host, `stop` it. See `gputw-machines`. `research_notebook`: `start`, `run`, `interrupt`, `restart`, `stop` a notebook's kernel. See `notebooks`.
 
 ## Skills: `research_skill`
 With no name, lists them. A project's own skill of the same name is used first.

@@ -43,7 +43,8 @@ impl Kernel {
         }
     }
 
-    /// Runs a project's check as the code tool runs a command: in the project's sandbox, with PATH alone. The command
+    /// Runs a project's check as the code tool runs a command: in the project's sandbox, with PATH and the choice of GPUs
+    /// alone. The command
     /// comes from the project (with "auto", its own package.json's script), so it gets neither the app's data, the
     /// credential folders, nor the runtime's environment.
     pub(crate) async fn run_verification(
@@ -63,6 +64,7 @@ impl Kernel {
             &[],
         );
         let mut variables = command_env(platform, &env);
+        variables.extend(workbench_tools::devices::chosen(&env));
         variables.push(("CI".into(), "1".into()));
         variables.push(("FORCE_COLOR".into(), "0".into()));
         let result = run_captured(&shell, cwd, &variables, b"", TIMEOUT, 4 * 1024 * 1024).await;

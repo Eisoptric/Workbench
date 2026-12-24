@@ -25,6 +25,14 @@ A file in the project, for example `reports/<short-name>.md`. It should let some
 - Keep it short, and link rather than paste. A long report hides weak points.
 
 ## Check before finishing
-Re-read the numbers against `what: "summary"`. Confirm that runs you cite are `completed`, with no `inputsChanged` and with warnings explained. Confirm that compared versions are `comparable`.
+`research_read` with `what: "claims"` and `path`, the report's file, looks for each figure in the records:
+- `here`: a run the report names has that number. Read `as` and see that it is the number your sentence is about.
+- `elsewhere`: only a run the report does not name has it. Name that run, or correct the figure.
+- `aside`: the same number is only among the settings, printed in a log, or one of very many in a file, where a made-up one would be found too. Read `as`. If it is your number, say what it is and where it is from; if not, treat it as `nowhere`.
+- `nowhere`: no record has it. Correct it (`nearest` may be what was meant), or say in the report where it comes from: a paper, or a sum of yours with its terms.
+- `unread`: runs, files and comparisons that were not looked through. A figure that is nowhere may be there: check those runs in a text of their own.
+- `problems`: a run you cite that is not there, did not complete, or changed after it ended.
+
+Then confirm that runs you cite are `completed`, with no `inputsChanged` and with warnings explained. Confirm that compared versions are `comparable`.
 
 If the result is null or negative, write it the same way. That is a result.

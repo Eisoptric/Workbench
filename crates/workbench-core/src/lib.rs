@@ -29,11 +29,13 @@ mod claude_code;
 pub mod cli_install;
 mod codex;
 pub mod context;
+mod download;
 pub mod events;
 pub mod hooks;
 pub mod logger;
 pub mod mcp;
 pub mod memory;
+pub mod notices;
 mod origin;
 pub mod permissions;
 pub mod plugins;
@@ -165,6 +167,8 @@ pub struct Kernel {
     checking_pull_requests: Mutex<HashSet<String>>,
     /// The projects' research records.
     research: research::ResearchState,
+    /// What ended or needs the person, for notifications and for whoever asks later.
+    notices: notices::Notices,
 }
 
 impl Kernel {
@@ -200,6 +204,33 @@ impl Kernel {
             described: Mutex::default(),
             checking_pull_requests: Mutex::default(),
             research: research::ResearchState::default(),
+            notices: notices::Notices::default(),
         }))
+    }
+}
+
+/// What the crate's own tests share.
+#[cfg(test)]
+pub(crate) mod testing {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use tempfile::TempDir;
+    use workbench_llm::Http;
+    use workbench_store::key_store::{KeyStoreName, key_store};
+    use workbench_store::{FileStore, SecretsFile};
+
+    use crate::Kernel;
+
+    /// A runtime on a data folder of its own, which is gone with the second.
+    pub async fn kernel() -> (Arc<Kernel>, TempDir) {
+        let data = tempfile::tempdir().expect("a folder");
+        let root = data.path().to_path_buf();
+        let keys = move || key_store(KeyStoreName::File, &root);
+        let secrets = SecretsFile::with_preferred(data.path(), Box::new(keys));
+        let store = FileStore::load_with(data.path(), secrets).await;
+        let http = Http::with_retry_delay(Duration::from_millis(1));
+        let kernel = Kernel::with_http(Arc::new(store.expect("a store")), http.expect("a client"));
+        (kernel.expect("a kernel"), data)
     }
 }

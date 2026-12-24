@@ -1,6 +1,6 @@
 // The SSH stand-in runs the real Rust worker on another temporary folder. No user host, key or model is used.
 import assert from "node:assert/strict";
-import { chmod, cp, mkdir, readFile, writeFile } from "node:fs/promises";
+import { chmod, cp, mkdir, readFile, symlink, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { mkdtemp, realpath, rm } from "node:fs/promises";
 import os from "node:os";
@@ -10,7 +10,7 @@ import { createHash } from "node:crypto";
 import { createServer } from "node:http";
 import { api as apiCall } from "./client.mjs";
 import { startRuntime } from "./runtime.mjs";
-import { until } from "./files-support.mjs";
+import { commitAll, git, until } from "./files-support.mjs";
 
 let runtime, folder, remote, binaries, data, origin, releases, served, runtimeEnv;
 const worker = path.resolve("target/debug", process.platform === "win32" ? "workbench-server.exe" : "workbench-server");
@@ -217,6 +217,32 @@ test("a job whose folder is gone from the remote host is reported, not started a
   assert.equal(launches.length, 1, "launched once, never again");
 });
 
+test("a batch on a host that is gone can be forgotten once it was stopped, and the next one has its turn", { skip: process.platform === "win32" }, async () => {
+  await writeFile(path.join(remote, "gone.mjs"), `import { appendFileSync } from 'node:fs'; appendFileSync(process.env.WORKBENCH_RUN_SAMPLES, JSON.stringify({schemaVersion:1,sampleId:'a',scores:{s:1}})+'\\n'); setTimeout(() => {}, 20000);`);
+  const { route, version } = await experiment("node gone.mjs");
+  const add = () => api("POST", `${route}/queue`, { version: version.id, place: "ssh", minutes: 1 });
+  const of = async (id) => (await api("GET", `${route}/queue`)).items.find((item) => item.id === id);
+  const batch = await add();
+  const next = await add();
+  const run = await until("its run", async () => (await of(batch.id)).jobs[0].runs[0]);
+  await until("it to run there", () => api("GET", `${route}/runs/${run}`), (item) => item.status === "running");
+  await writeFile(path.join(binaries, "ssh.offline"), "offline");
+  try {
+    await until("the host to be gone", () => api("GET", `${route}/runs/${run}`), (item) => item.remoteConnection === "disconnected");
+    await assert.rejects(api("POST", `${route}/queue/${batch.id}/forget`, {}), /Stop this batch first/);
+    const stopped = await api("POST", `${route}/queue/${batch.id}/stop`, {});
+    assert.deepEqual([stopped.stopped, stopped.standing], [true, "going"], "nobody there says that it has ended");
+    await api("POST", `${route}/queue/${batch.id}/forget`, {});
+    assert.equal(await of(batch.id), undefined);
+    await until("the next to have its turn", () => of(next.id), (item) => item.jobs[0].status === "running");
+  } finally {
+    await rm(path.join(binaries, "ssh.offline"));
+  }
+  await api("POST", `${route}/queue/${next.id}/stop`, {});
+  await until("the next to end", () => of(next.id), (item) => Boolean(item.endedAt), 30);
+  await until("the first to end once its host is back", () => api("GET", `${route}/runs/${run}`), (item) => item.status === "stopped", 30);
+});
+
 test("a host whose files differ from the version is refused before anything runs", { skip: process.platform === "win32" }, async () => {
   const marker = path.join(folder, `ran-${Date.now()}`);
   const local = `import { appendFileSync } from 'node:fs'; appendFileSync(process.env.WORKBENCH_RUN_SAMPLES, JSON.stringify({schemaVersion:1,sampleId:'a',scores:{s:1}})+'\\n');`;
@@ -259,6 +285,112 @@ test("a host that holds the version runs it from a checked snapshot, and the evi
   } else {
     assert.ok(sandbox.unavailable, JSON.stringify(sandbox));
   }
+});
+
+test("a host that is a clone keeps its own environment and data beside the version, though git knows nothing of them", { skip: process.platform === "win32" }, async () => {
+  const probe = `import { appendFileSync, readFileSync } from 'node:fs'; appendFileSync(process.env.WORKBENCH_RUN_SAMPLES, JSON.stringify({ schemaVersion: 1, sampleId: readFileSync('data/set.txt', 'utf8') + ' ' + readFileSync('env/pyvenv.cfg', 'utf8'), input: 'a', scores: { s: 1 } }) + '\\n');`;
+  const local = await mkdtemp(path.join(folder, "clone-"));
+  await writeFile(path.join(local, "probe.mjs"), probe);
+  await writeFile(path.join(local, ".gitignore"), "data/\n");
+  commitAll(local);
+  // On the host the data is a link to shared storage, which the pattern for a folder does not match.
+  const host = path.join(folder, "cloned");
+  git(folder, "clone", "-q", local, host);
+  const shared = await mkdtemp(path.join(folder, "shared-"));
+  await writeFile(path.join(shared, "set.txt"), "shared");
+  await symlink(shared, path.join(host, "data"));
+  await mkdir(path.join(host, "env"));
+  await writeFile(path.join(host, "env/pyvenv.cfg"), "lab");
+  const project = await api("POST", "/projects", { path: local, grant: true });
+  const route = `/projects/${project.id}/research`;
+  await api("PUT", `${route}/remote`, { host: "fixture-host", workdir: host, program: worker });
+  const draft = await api("POST", `${route}/experiments`, { title: "Cloned", command: "node probe.mjs", inputs: { code: ["probe.mjs"] } });
+  const version = await api("POST", `${route}/experiments/${draft.id}/versions`, {});
+  const run = await api("POST", `${route}/remote/runs`, { versionId: version.id, clientId: "cloned", timeoutSeconds: 30 });
+  const ended = await until("the cloned run to end", () => api("GET", `${route}/runs/${run.id}`), (item) => !["starting", "running"].includes(item.status), 30);
+  assert.equal(ended.status, "completed", JSON.stringify(ended));
+  assert.equal((await api("GET", `${route}/runs/${run.id}/samples`)).items[0].sample.sampleId, "shared lab");
+  const { snapshot } = (await api("GET", `${route}/runs/${run.id}/evidence`)).observed;
+  assert.deepEqual(snapshot.uncontrolled.map((item) => item.path), ["data", "env"]);
+});
+
+test("a host whose submodule or cloned repository is not the version's is refused before anything runs, by name", { skip: process.platform === "win32" }, async () => {
+  const save = (at) => { git(at, "add", "-A", "."); git(at, "commit", "-q", "-m", "more"); };
+  const other = await mkdtemp(path.join(folder, "other-"));
+  await writeFile(path.join(other, "a.txt"), "one");
+  commitAll(other);
+  const local = await mkdtemp(path.join(folder, "beside-"));
+  await writeFile(path.join(local, "probe.mjs"), `import { appendFileSync, readFileSync } from 'node:fs'; appendFileSync(process.env.WORKBENCH_RUN_SAMPLES, JSON.stringify({ schemaVersion: 1, sampleId: readFileSync('sub/a.txt', 'utf8') + ' ' + readFileSync('bench/a.txt', 'utf8'), scores: { s: 1 } }) + '\\n');`);
+  commitAll(local);
+  git(local, "-c", "protocol.file.allow=always", "submodule", "add", "-q", other, "sub");
+  save(local);
+  git(local, "clone", "-q", other, "bench");
+  const project = await api("POST", "/projects", { path: local, grant: true });
+  const route = `/projects/${project.id}/research`;
+  const draft = await api("POST", `${route}/experiments`, { title: "Beside", command: "node probe.mjs", inputs: { code: ["probe.mjs"] } });
+  const version = await api("POST", `${route}/experiments/${draft.id}/versions`, {});
+  let clients = 0;
+  const run = async (host) => {
+    await api("PUT", `${route}/remote`, { host: "fixture-host", workdir: host, program: worker });
+    const { id } = await api("POST", `${route}/remote/runs`, { versionId: version.id, clientId: `beside-${clients += 1}`, timeoutSeconds: 30 });
+    return until("the run to end", () => api("GET", `${route}/runs/${id}`), (item) => !["starting", "running"].includes(item.status), 30);
+  };
+  const host = path.join(folder, `beside-host-${Date.now()}`);
+  git(folder, "-c", "protocol.file.allow=always", "clone", "-q", "--recurse-submodules", local, host);
+  git(host, "clone", "-q", other, "bench");
+  const same = await run(host);
+  assert.equal(same.status, "completed", JSON.stringify(same));
+  assert.equal((await api("GET", `${route}/runs/${same.id}/samples`)).items[0].sample.sampleId, "one one");
+
+  await writeFile(path.join(host, "bench/a.txt"), "edited");
+  const edited = await run(host);
+  assert.equal(edited.refused, true);
+  assert.match(edited.error, /differ from version 1 — bench\/a\.txt, in another repository\. /);
+  save(path.join(host, "bench"));
+  await writeFile(path.join(host, "sub/a.txt"), "two");
+  save(path.join(host, "sub"));
+  const moved = await run(host);
+  assert.match(moved.error, /sub, another repository \(expected commit [0-9a-f]{12}…, found commit [0-9a-f]{12}…\).*bench, another repository \(expected commit/);
+  const bare = path.join(folder, `beside-bare-${Date.now()}`);
+  git(folder, "clone", "-q", local, bare);
+  assert.match((await run(bare)).error, /sub, another repository that is not there; bench, another repository that is not there\. /);
+});
+
+test("a run on the host is checked as one here is: its analysis, its sample count and its packages", { skip: process.platform === "win32" }, async () => {
+  // The host's Python: asked what it has, it says; given a program, it writes as many samples as count.txt says.
+  await mkdir(path.join(remote, "env"));
+  await writeFile(path.join(remote, "env/python"), `#!${process.execPath}
+    const fs = require("node:fs");
+    if (process.argv[2] === "-") {
+      fs.readFileSync(0);
+      console.log(JSON.stringify({ executable: "/env/python", implementation: "CPython", version: "3.12.4", packages: { torch: fs.readFileSync("torch.txt", "utf8") }, from: {} }));
+    } else {
+      for (let index = 0; index < Number(fs.readFileSync("count.txt", "utf8")); index += 1) fs.appendFileSync(process.env.WORKBENCH_RUN_SAMPLES, JSON.stringify({ schemaVersion: 1, sampleId: String(index), input: "a", scores: { s: index } }) + "\\n");
+    }
+  `);
+  await chmod(path.join(remote, "env/python"), 0o755);
+  const analysis = { unit: "pair", score: "s", method: "paired-mean-python-choices", count: 2, seed: 42, resamples: 500, quantiles: [0.025, 0.975] };
+  const evaluation = { dataset: "d", split: "test", sampleSet: "all", scorer: "v1", promptFormat: "plain", chatTemplate: null, generation: {}, analysis };
+  const { route, version } = await experiment("env/python probe.py", "evaluation", {}, undefined, { evaluation });
+  const run = async (count, torch) => {
+    await writeFile(path.join(remote, "count.txt"), String(count));
+    await writeFile(path.join(remote, "torch.txt"), torch);
+    const started = await api("POST", `${route}/remote/runs`, { versionId: version.id, clientId: `checked-${count}`, timeoutSeconds: 30 });
+    const ended = await until("the run", () => api("GET", `${route}/runs/${started.id}`), (item) => !["starting", "running", "stopping"].includes(item.status), 30);
+    assert.equal(ended.status, "completed", JSON.stringify(ended));
+    return ended;
+  };
+  const first = await run(2, "2.5.1");
+  assert.equal(first.samplesPerModel, 2);
+  assert.deepEqual([first.analysisCheck.state, first.analysisCheck.mean], ["recomputed", 0.5]);
+  assert.equal(first.warnings.length, 1, "only that the source is the host's own");
+  const { python, snapshot } = (await api("GET", `${route}/runs/${first.id}/evidence`)).observed;
+  assert.deepEqual([python.asked, python.version, python.packages], ["env/python", "3.12.4", { torch: "2.5.1" }]);
+  assert.equal(snapshot.python, undefined);
+  const second = await run(3, "2.6.0");
+  assert.equal(second.analysisCheck.state, "unchecked", "not the samples the analysis was planned for");
+  assert.match(second.warnings.join("\n"), new RegExp(`Measured 3 samples per model where ${first.id}.*measured 2`));
+  assert.match(second.warnings.join("\n"), /torch 2\.5\.1 → 2\.6\.0/);
 });
 
 /** A host with an empty home of its own, set as the project's target with no worker named yet. */
@@ -343,4 +475,31 @@ test("a worker of another version is found as such, refused for runs, and replac
     await rm(path.join(binaries, "ssh.home"), { force: true });
     await rm(home, { recursive: true, force: true });
   }
+});
+
+test("Slurm requests an allocation before starting a checked worker, and refuses malformed resources", {skip:process.platform==="win32"}, async()=>{
+  const fake=path.join(binaries,"srun");
+  await writeFile(fake,`#!/bin/sh
+printf "%s\\n" "$@" > "$0.args"
+while [ "$#" -gt 0 ]; do
+ case "$1" in --export=*) shift; break;; --*) shift;; *) exit 12;; esac
+done
+export WORKBENCH_ALLOCATION_STEP=1 SLURM_JOB_ID=777
+exec "$@"
+`,{mode:0o755});
+  const program=`import {appendFileSync} from 'node:fs';appendFileSync(process.env.WORKBENCH_RUN_SAMPLES, JSON.stringify({schemaVersion:1,sampleId:'one',scores:{s:1},input:process.cwd()})+'\\n')`;
+  await writeFile(path.join(remote,"allocation.mjs"),program);
+  const {route,version}=await experiment("node allocation.mjs","evaluation",{"allocation.mjs":program},{code:["allocation.mjs"]});
+  const slurm={cpus:2,gpus:1,partition:"gpu-test",memoryGiB:8};
+  const request={versionId:version.id,clientId:"allocation",timeoutSeconds:30,slurm};
+  await assert.rejects(api("POST",route+"/remote/runs",{...request,slurm:{...slurm,partition:"two words"}}),/Invalid Slurm/);
+  assert.equal(existsSync(fake+".args"),false);
+  const run=await api("POST",route+"/remote/runs",request);
+  const ended=await until("slurm",()=>api("GET",route+"/runs/"+run.id),r=>!["starting","running","stopping"].includes(r.status),30);
+  assert.equal(ended.status,"completed",JSON.stringify(ended));
+  assert.equal(ended.slurmJobId,"777");
+  assert.equal(ended.samples,1);
+  const args=await readFile(fake+".args","utf8");
+  assert.match(args,/--gpus=1/);assert.match(args,/--partition=gpu-test/);
+  assert.doesNotMatch(args,/node allocation/);
 });

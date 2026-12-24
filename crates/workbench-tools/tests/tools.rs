@@ -1,4 +1,7 @@
 //! What the tools do on a real file system with real commands, in temporary folders.
+// What is tested here includes the SDK's own fetching, which the runtime only uses through `fetch_noted`.
+#![allow(clippy::disallowed_methods)]
+
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::Path;
@@ -1223,4 +1226,28 @@ async fn the_built_in_skills_choose_by_name() {
         alone.run("mcp", &args(json!({ "tool": "other" }))).await,
         Err("No other MCP server is enabled".to_owned())
     );
+}
+
+/// The record of requests promises every one the runtime sends, and a page the assistant opens is one of them.
+#[tokio::test]
+async fn a_page_the_web_tool_opens_is_on_the_network_log() {
+    let web = WebSkill::new(Arc::new(NoLookup));
+    let refused = web
+        .run(&args(
+            json!({ "url": "https://noted.example/page?token=secret" }),
+        ))
+        .await;
+    assert_eq!(refused.unwrap_err(), "Could not resolve noted.example");
+    let view = workbench_telemetry::network::view(100);
+    let noted = view["recent"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["host"] == "noted.example")
+        .expect("the request is on the log");
+    assert_eq!(
+        (&noted["method"], &noted["path"]),
+        (&json!("GET"), &json!("/page"))
+    );
+    assert!(!view.to_string().contains("secret"));
 }

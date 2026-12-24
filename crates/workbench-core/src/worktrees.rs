@@ -42,6 +42,14 @@ pub(crate) async fn git_or_empty(cwd: &Path, args: &[&str]) -> String {
     run_git(cwd, args).await.unwrap_or_default()
 }
 
+/// The name in a line of `git status --porcelain`, after its state. The state is two columns, the first a space for a
+/// file that is only edited, and `run_git` trims that space off the first line: so the line is split after the state,
+/// not at a column.
+fn porcelain_path(line: &str) -> Option<&str> {
+    let (_, file) = line.trim_start().split_once(' ')?;
+    Some(js::trim(file)).filter(|file| !file.is_empty())
+}
+
 /// The output; a failure is refused with what git said.
 async fn git_checked(cwd: &Path, args: &[&str]) -> Result<String, CoreError> {
     run_git(cwd, args).await.map_err(|message| {
@@ -216,9 +224,8 @@ impl Kernel {
         let porcelain = git_or_empty(&folder, &["status", "--porcelain"]).await;
         let changed: Vec<String> = porcelain
             .split('\n')
-            .filter_map(|line| line.get(3..))
-            .map(|file| js::trim(file).to_owned())
-            .filter(|file| !file.is_empty())
+            .filter_map(porcelain_path)
+            .map(str::to_owned)
             .collect();
         let mut files: Vec<String> = Vec::new();
         if ahead > 0 {
@@ -344,6 +351,10 @@ impl Kernel {
             }
             merged = true;
         }
+        // A notebook's kernel in this copy would go on without it, and nothing in the app could name it any more.
+        if let Ok(source) = self.research_source(project, Some(thread_id)) {
+            self.research_notebooks_stop_in(&source).await;
+        }
         let _ = run_git(
             &root,
             &["worktree", "remove", "--force", &folder.to_string_lossy()],
@@ -360,6 +371,7 @@ impl Kernel {
                 }
             })
             .await?;
+        self.hand_over_reports(thread_id).await;
         log(
             "worktrees",
             "info",

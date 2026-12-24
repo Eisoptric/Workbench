@@ -3,6 +3,9 @@ name: study-design
 description: Plan variables, sample size, seeds and a stop rule before spending compute. Read before the first real run.
 ---
 # Study design
+## Independent check for a paired mean
+For one score difference per independent pair and a Python percentile bootstrap, BEFORE freezing set the experiment's evaluation.analysis (adapt all values) to {"method":"paired-mean-python-choices","unit":"pair","score":"delta","count":200,"seed":20261221,"resamples":10000,"quantiles":[0.025,0.975],"direction":"positive","stop":"fixed 200 complete pairs"}. Use one unique sampleId per pair and scores.delta. Use random.Random(seed).choices on whole ordered pairs, linear interpolation at (B-1)*p. Write {"delta":mean,"ci":[lower,upper]} as full precision JSON to run.output/"analysis.json". Inspect run.analysisCheck before reporting. On mismatch disclose both, retain the original, request human review and keep verdict undecided. Never claim other methods were independently checked. Do not set a supported/refuted verdict for the researcher. Record suggestions as observations.
+
 
 Write the plan as a finding before running. It is what the report is checked against later.
 

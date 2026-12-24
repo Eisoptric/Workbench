@@ -85,12 +85,14 @@ test("the training template saves every generator's state and reports only what 
   const checkpoint = path.join(first, "workbench-run/written/step-30");
   const manifest = await readFile(path.join(first, "workbench-run/artifacts.jsonl"), "utf8");
   assert.match(manifest, /"kind": "checkpoint", "path": "written\/step-30", "step": 30/);
-  // The checkpoint holds each generator by name, the CUDA devices' as None where there are none.
-  const kept = spawnSync(python, ["-I", "-c", "import json, sys, torch; rng = torch.load(sys.argv[1], weights_only=False)['rng']; print(json.dumps({'keys': sorted(rng), 'cuda': rng.get('cuda') is not None, 'available': torch.cuda.is_available()}))", path.join(checkpoint, "state.pt")], { encoding: "utf8", timeout: 120_000 });
+  // The checkpoint holds each generator by name, a GPU's as None where there is none.
+  const kept = spawnSync(python, ["-I", "-c", "import json, sys, torch; rng = torch.load(sys.argv[1], weights_only=False)['rng']; print(json.dumps({'keys': sorted(rng), 'cuda': rng.get('cuda') is not None, 'available': torch.cuda.is_available(), 'mps': rng.get('mps') is not None, 'apple': torch.backends.mps.is_available()}))", path.join(checkpoint, "state.pt")], { encoding: "utf8", timeout: 120_000 });
   assert.equal(kept.status, 0, kept.stderr);
   const saved = JSON.parse(kept.stdout);
-  assert.deepEqual(saved.keys, ["cuda", "numpy", "python", "torch"]);
+  assert.deepEqual(saved.keys, ["cuda", "mps", "numpy", "python", "torch"]);
   assert.equal(saved.cuda, saved.available);
+  assert.equal(saved.mps, saved.apple);
+  const apple = saved.apple ? ["rng:mps"] : [];
   const resumeReport = async (folder) => {
     const reports = (await readFile(path.join(folder, "workbench-run/report.jsonl"), "utf8")).trim().split("\n").map((line) => JSON.parse(line));
     return reports.find((item) => item.kind === "resume");
@@ -102,7 +104,7 @@ test("the training template saves every generator's state and reports only what 
   assert.equal(resume.step, 30);
   // Each generator is named; the plain "rng" that once stood for the CPU generator alone is gone, and CUDA's state is
   // claimed only where it was put back.
-  const expected = ["weights", "optimizer", "scheduler", "step", "rng:cpu", ...(saved.available ? ["rng:cuda"] : [])];
+  const expected = ["weights", "optimizer", "scheduler", "step", "rng:cpu", ...(saved.available ? ["rng:cuda"] : []), ...apple];
   assert.deepEqual(resume.restored, expected);
   assert.equal(resume.notRestored, undefined);
   // A checkpoint from a machine with more CUDA devices than this one: its CUDA state is not put back, and the report
@@ -115,12 +117,12 @@ test("the training template saves every generator's state and reports only what 
   const moved = smoke(elsewhere, { WORKBENCH_RESUME_FROM: foreign });
   assert.equal(moved.status, 0, moved.stderr);
   const honest = await resumeReport(elsewhere);
-  assert.deepEqual(honest.restored, ["weights", "optimizer", "scheduler", "step", "rng:cpu"]);
+  assert.deepEqual(honest.restored, ["weights", "optimizer", "scheduler", "step", "rng:cpu", ...apple]);
   assert.deepEqual(honest.notRestored, ["rng:cuda"]);
   // The template loads the checkpoint onto the training device, which moves the generator states there too, and a
   // generator takes its state as a CPU tensor only: the restore brings them back. Tried on the accelerator this machine
   // has (CUDA or Apple's MPS), and on the CPU where it has none.
   const mapped = spawnSync(python, ["-c", "import json, sys, torch, train_loop; device = 'cuda' if torch.cuda.is_available() else 'mps' if torch.backends.mps.is_available() else 'cpu'; saved = torch.load(sys.argv[1], map_location=device, weights_only=False); print(json.dumps({'device': device, 'restored': train_loop.restore_generators(saved['rng'])[0]}))", path.join(checkpoint, "state.pt")], { cwd: first, encoding: "utf8", timeout: 120_000 });
   assert.equal(mapped.status, 0, mapped.stderr);
-  assert.deepEqual(JSON.parse(mapped.stdout).restored, ["rng:cpu", ...(saved.available ? ["rng:cuda"] : [])]);
+  assert.deepEqual(JSON.parse(mapped.stdout).restored, ["rng:cpu", ...(saved.available ? ["rng:cuda"] : []), ...apple]);
 });

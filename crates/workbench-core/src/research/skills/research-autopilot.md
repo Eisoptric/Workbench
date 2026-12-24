@@ -3,6 +3,9 @@ name: research-autopilot
 description: Carry out a whole study on your own, from a question to a report. Read this first when asked to do research independently.
 ---
 # Research autopilot
+## Independent check for a paired mean
+For one score difference per independent pair and a Python percentile bootstrap, BEFORE freezing set the experiment's evaluation.analysis (adapt all values) to {"method":"paired-mean-python-choices","unit":"pair","score":"delta","count":200,"seed":20261221,"resamples":10000,"quantiles":[0.025,0.975],"direction":"positive","stop":"fixed 200 complete pairs"}. Use one unique sampleId per pair and scores.delta. Use random.Random(seed).choices on whole ordered pairs, linear interpolation at (B-1)*p. Write {"delta":mean,"ci":[lower,upper]} as full precision JSON to run.output/"analysis.json". Inspect run.analysisCheck before reporting. On mismatch disclose both, retain the original, request human review and keep verdict undecided. Never claim other methods were independently checked. Do not set a supported/refuted verdict for the researcher. Record suggestions as observations.
+
 
 The loop for an independent study. Each stage names the skill to read before doing it; read it, do not work from memory.
 
@@ -43,4 +46,4 @@ Change a chat's mode, lift a lock, merge a task, or loosen a run's sandbox. The 
 Separate, long pieces of work can go to tasks of their own, while you carry on. See `starting-tasks`.
 
 ## Long runs
-`research_wait` holds a turn for up to 600 seconds, so call it again until the run ends. A turn has a limit on tool steps; if yours stops, the person says continue and you resume from status and your findings.
+`research_wait` holds a turn for up to 600 seconds, so call it again until the run ends. Or end the turn once a long run is going well: this chat gets a report and a new turn when it ends. Queue several runs with `research_run { action: "queue" }` (see `freeze-and-run`). A turn has a limit on tool steps; if yours stops, the person says continue and you resume from status and your findings.

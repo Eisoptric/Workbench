@@ -1,8 +1,9 @@
-//! System notifications from the interface: an agent finished, failed, or needs an approval.
+//! System notifications from the interface: an agent finished, failed, or needs an approval; an experiment run or a queue
+//! ended.
 use serde::Deserialize;
 use tauri::{AppHandle, Manager};
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Options {
     title: Option<String>,
@@ -10,16 +11,26 @@ pub struct Options {
     silent: Option<bool>,
     agent_id: Option<String>,
     thread_id: Option<String>,
+    project_id: Option<String>,
+    experiment_id: Option<String>,
 }
 
-/// The script that tells the interface which chat to open; JSON, so nothing in an id can become code.
+/// The script that tells the interface what to open: a chat, or an experiment of a project. It is JSON, so nothing in an
+/// id can become code.
 fn open_thread_script(options: &Options) -> Option<String> {
-    let thread_id = options.thread_id.as_ref()?;
-    let payload = serde_json::json!({ "agentId": options.agent_id, "threadId": thread_id });
+    if options.thread_id.is_none() && options.project_id.is_none() {
+        return None;
+    }
+    let payload = serde_json::json!({
+        "agentId": options.agent_id,
+        "threadId": options.thread_id,
+        "projectId": options.project_id,
+        "experimentId": options.experiment_id,
+    });
     Some(format!("window.__workbenchOpenThread({payload})"))
 }
 
-/// What a click does: brings the window forward and opens the chat.
+/// What a click does: brings the window forward and opens what the notification is about.
 fn clicked(app: &AppHandle, options: &Options) {
     let handle = app.clone();
     let script = open_thread_script(options);
@@ -94,24 +105,27 @@ mod tests {
     #[test]
     fn a_chat_id_cannot_become_code() {
         let options = Options {
-            title: None,
-            body: None,
-            silent: None,
-            agent_id: None,
             thread_id: Some("\");alert(1);(\"".to_owned()),
+            ..Options::default()
         };
         let script = open_thread_script(&options).expect("a thread id gives a script");
         assert_eq!(
             script,
-            r#"window.__workbenchOpenThread({"agentId":null,"threadId":"\");alert(1);(\""})"#
+            r#"window.__workbenchOpenThread({"agentId":null,"experimentId":null,"projectId":null,"threadId":"\");alert(1);(\""})"#
         );
-        let none = Options {
-            title: None,
-            body: None,
-            silent: None,
-            agent_id: None,
-            thread_id: None,
-        };
-        assert_eq!(open_thread_script(&none), None);
+        assert_eq!(open_thread_script(&Options::default()), None);
+    }
+
+    #[test]
+    fn a_runs_end_opens_its_experiment() {
+        // As the interface sends it.
+        let options: Options = serde_json::from_str(
+            r#"{ "title": "An experiment run completed", "body": "Probe v3", "projectId": "proj_1", "experimentId": "experiment_1" }"#,
+        )
+        .expect("the interface's options are read");
+        assert_eq!(
+            open_thread_script(&options).expect("a project gives a script"),
+            r#"window.__workbenchOpenThread({"agentId":null,"experimentId":"experiment_1","projectId":"proj_1","threadId":null})"#
+        );
     }
 }

@@ -15,6 +15,7 @@ regex = "1"
 reqwest = { version = "0.13", default-features = false, features = ["brotli", "deflate", "gzip", "native-tls"] }
 workbench-domain = { path = "../workbench-domain" }
 workbench-sandbox = { path = "../../../workbench-sdk/crates/workbench-sandbox" }
+workbench-telemetry = { path = "../workbench-telemetry" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip", "preserve_order"] }
 tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process", "rt", "sync", "time"] }

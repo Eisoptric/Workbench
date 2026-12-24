@@ -4,6 +4,7 @@
   if (window.location.origin !== __WORKBENCH_INTERFACE__) return;
   const invoke = (command, args) => window.__TAURI_INTERNALS__.invoke(command, args);
   const threadListeners = new Set();
+  const downloadListeners = new Set();
   const closeListeners = new Set();
   let windowButtons = null;
 
@@ -47,7 +48,7 @@
     isFocused: () => document.hasFocus() && document.visibilityState === "visible",
     /** Asks the user to confirm, in the system's own dialog: this web view has no window.confirm. */
     confirm: (message) => invoke("confirm_action", { message: String(message) }),
-    /** A system notification; clicking it brings the app forward and opens the chat named by `threadId`. */
+    /** A system notification; clicking it brings the app forward and opens what it names: a chat, or an experiment. */
     notify: (options) => void invoke("notify", { options: options ?? {} }),
     /** Asks macOS for Accessibility or Screen Recording (its own prompt, and the app listed in System Settings). */
     requestPermission: (which) => invoke("request_permission", { which }),
@@ -66,11 +67,20 @@
     },
     /** Quits the app and its runtime. */
     quit: () => invoke("quit_app"),
-    /** Called with { agentId, threadId } when a notification is clicked. */
+    /** Called with { agentId, threadId, projectId, experimentId } when a notification is clicked. */
     onOpenThread: (listener) => {
       threadListeners.add(listener);
       return () => threadListeners.delete(listener);
     },
+    /** Called with { name, saved } when a file the page saves is in the Downloads folder, or could not be put there. */
+    onDownloaded: (listener) => {
+      downloadListeners.add(listener);
+      return () => downloadListeners.delete(listener);
+    },
+  });
+  // The app calls this when a download has ended.
+  Object.defineProperty(window, "__workbenchDownloaded", {
+    value: (payload) => downloadListeners.forEach((listener) => listener(payload)),
   });
   // The app calls this when a notification is clicked.
   Object.defineProperty(window, "__workbenchOpenThread", {

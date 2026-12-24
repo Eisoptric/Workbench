@@ -1,6 +1,6 @@
 //! Keeps what each model call carries bounded on long runs: the latest tool results stay whole, older ones are cleared to a
-//! stub (the run keeps the originals), one oversized result is clipped to its head and tail, and earlier turns of a chat fit
-//! a budget sized to the model's context window.
+//! stub (the run keeps the originals), one oversized result is clipped to its head and tail unless it is instructions or a
+//! program to follow, and earlier turns of a chat fit a budget sized to the model's context window.
 use regex::Regex;
 use serde_json::Value;
 use std::sync::LazyLock;
@@ -11,6 +11,10 @@ use crate::js;
 pub const RECENT_ACTIONS: usize = 6;
 /// Characters of one tool result the model sees, head and tail together.
 pub const RESULT_CHARS: usize = 8_000;
+/// Tools that answer with instructions to follow or a program to copy. With their middle cut out, steps go missing, a list
+/// of skills loses half its names, and a copied program does not run, so a recent one is sent whole. Each has a limit of
+/// its own where it is read.
+const SENT_WHOLE: [&str; 3] = ["skill", "research_skill", "research_template"];
 /// Characters of earlier turns sent before the current request, when the model's window is unknown.
 pub const HISTORY_CHARS: usize = 60_000;
 /// A rough 4 characters per token, the usual estimate for English and code.
@@ -55,6 +59,20 @@ fn serialized(value: &Value) -> String {
     }
 }
 
+/// How much of `room` each text gets, given their lengths: an even share, with what the short ones leave going to the
+/// longer ones.
+pub fn shares(lengths: &[usize], room: usize) -> Vec<usize> {
+    let mut shortest_first: Vec<usize> = (0..lengths.len()).collect();
+    shortest_first.sort_by_key(|at| lengths[*at]);
+    let mut shares = vec![0; lengths.len()];
+    let mut left = room;
+    for (place, at) in shortest_first.into_iter().enumerate() {
+        shares[at] = lengths[at].min(left / (lengths.len() - place));
+        left -= shares[at];
+    }
+    shares
+}
+
 /// Head and tail of a long text, with what was cut in between.
 pub fn clip_middle(text: &str, limit: usize) -> String {
     let length = js::length(text);
@@ -83,12 +101,12 @@ pub fn compact_actions(actions: &[Value]) -> Vec<Value> {
             };
             let text = serialized(result);
             let length = js::length(&text);
+            let tool = action.get("toolId").and_then(Value::as_str).unwrap_or("");
             let replacement = if index < first_recent {
-                let tool = action.get("toolId").and_then(Value::as_str).unwrap_or("");
                 format!(
                     "[result cleared to save context: {length} characters. Call {tool} again if you need it.]"
                 )
-            } else if length <= RESULT_CHARS {
+            } else if length <= RESULT_CHARS || SENT_WHOLE.contains(&tool) {
                 return action.clone();
             } else {
                 clip_middle(&text, RESULT_CHARS)
@@ -133,4 +151,46 @@ pub fn compaction_start(sizes: &[usize], keep_chars: usize) -> usize {
         start -= 1;
     }
     start
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn what_the_short_ones_leave_goes_to_the_long_ones() {
+        assert_eq!(shares(&[10, 500, 40, 500], 300), [10, 125, 40, 125]);
+        assert_eq!(shares(&[10, 20], 300), [10, 20]);
+        assert!(shares(&[], 300).is_empty());
+    }
+
+    #[test]
+    fn instructions_and_programs_are_sent_whole_and_other_long_results_are_cut() {
+        let long = "x".repeat(RESULT_CHARS * 2);
+        let action = |tool: &str| json!({ "toolId": tool, "result": { "text": long } });
+        for tool in SENT_WHOLE {
+            assert_eq!(compact_actions(&[action(tool)]), [action(tool)], "{tool}");
+        }
+        let cut = compact_actions(&[action("files")]);
+        assert!(
+            cut[0]["result"]
+                .as_str()
+                .unwrap()
+                .contains("characters omitted")
+        );
+        // An old one goes like any other, and says how to read it again.
+        let mut actions = vec![action("research_skill")];
+        actions.extend(std::iter::repeat_n(
+            json!({ "toolId": "files", "result": "ok" }),
+            RECENT_ACTIONS,
+        ));
+        let cleared = compact_actions(&actions);
+        assert!(
+            cleared[0]["result"]
+                .as_str()
+                .unwrap()
+                .contains("Call research_skill again")
+        );
+    }
 }

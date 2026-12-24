@@ -161,7 +161,7 @@ fn clean_package(name: &str) -> Result<&str, CoreError> {
 }
 
 /// A shell word with no interpretation: single quotes for the POSIX shell, double quotes for cmd, which knows no other.
-fn quoted(word: &str) -> String {
+pub(super) fn quoted(word: &str) -> String {
     if cfg!(windows) {
         format!("\"{}\"", word.replace('"', "\\\""))
     } else {
@@ -255,13 +255,14 @@ impl Kernel {
 
     /// The job record with its log's end, and whether it is still running here.
     pub(super) async fn environment_job(&self, records: &Path) -> Result<Value, CoreError> {
+        // Looked at before the record is read: a job writes how it ended first, and then no longer counts as running here.
+        let running_here = locked(&self.research.environment_jobs).contains(records);
         let Some(mut job) = read_record(&records.join(JOB_FILE))
             .await
             .map_err(|reason| CoreError::new(422, reason))?
         else {
             return Ok(Value::Null);
         };
-        let running_here = locked(&self.research.environment_jobs).contains(records);
         if text(&job, "status") == "running" && !running_here {
             // This runtime did not start it, so the process is gone with the runtime that did.
             job["status"] = json!("interrupted");

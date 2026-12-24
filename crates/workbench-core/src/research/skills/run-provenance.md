@@ -8,9 +8,13 @@ Every local run starts from its own snapshot of the version, made and checked be
 - Committed files come from git's own objects for the frozen commit, not from the folder.
 - Uncommitted files come from the copies saved when the version was frozen, or are copied and checked.
 - Declared data and scorers are copied in (copy-on-write where the disk can) and checked against the version's hashes.
-- A file that differs refuses the run before anything runs. Freeze a new version to run the new content.
+- So an older version runs what it froze after the project has moved on, and the run says `projectChanged`. A file kept only
+  by its hash that differs refuses the run before anything runs. Freeze a new version to run the new content.
 - Top-level folders that are neither in the version nor declared (a `.venv`, a cache) are reached by link and listed as
-  **uncontrolled**.
+  **uncontrolled**, and so is another repository inside the project, with its commit. Such a repository has to be at the
+  version's commit, with the version's edits, or the run is refused and names the file.
+- What was added to the project after the version, and git would commit, is left out and named in `leftOut`: look there
+  first when an older version does not find a file.
 
 ## The sandbox
 By default the program runs in the system sandbox (seatbelt on macOS, bubblewrap on Linux):
@@ -32,7 +36,11 @@ By default the program runs in the system sandbox (seatbelt on macOS, bubblewrap
 - `expected`: what the version says (command, commit, inputs, models, seeds).
 - `observed`: what the app saw (the snapshot's files and hashes, how each input got there, what is uncontrolled, what
   changed during the run, the seeds passed, and `sandbox`: how the program was confined, whether it had the network,
-  and the names of the variables it was given).
+  and the names of the variables it was given), and `python`: the interpreter's version and every package it has, asked
+  just before the run started, with the commit of one installed from git. You get the ones that most often matter and
+  `count`; `packages: true` lists them all. `by: "project"` means the command names no Python, so this is only the
+  project's, and nothing is compared with it. `reason` says why nothing is known: the Python did not answer, or a program
+  such as conda or a command such as `module load` chooses it. Name the environment's own Python in the command to have it.
 - `reported`: what the program said about itself. `null` means it did not say. Never fill it in from `expected`.
 
 And three verdicts:
@@ -40,6 +48,11 @@ And three verdicts:
 - `inputs`: `verified` (every input controlled and unchanged), `partial` (something uncontrolled or linked), `changed`
   or `unverified`.
 - `outputs`: `sealed`, `incomplete`, `changed` (the samples no longer match their seal), or `none`.
+
+Packages are recorded, not frozen: running a version again uses what is installed now. When a score moved between two runs
+of one version, compare their `python` first; `packages: true` lists every package. A lock file declared as an
+`environment` input is kept with the version, so the same packages can be installed from it again before a rerun. The app
+neither installs it nor checks it against what is installed.
 
 A hash shows which content a file had. It does not show that the program used it, or that the scorer or the
 conclusion is right. Say so when you cite a run, and name what was uncontrolled.

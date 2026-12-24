@@ -19,13 +19,15 @@ use workbench_domain::time::{iso_time, now_millis};
 use workbench_tools::{force, in_own_group, terminate};
 
 use super::evidence;
-use super::freeze::hash_file;
+use super::freeze::{hash_file, is_as_frozen};
 use super::{ResearchState, isolation, pretty, read_record, write_whole};
 use crate::records::text;
 use crate::{CoreError, Kernel, locked};
 
 /// A process that has been asked to stop gets this long before it is ended by force.
 const GRACE: Duration = Duration::from_secs(3);
+/// How long after the end of a run could not be saved it is tried again.
+const SAVE_AGAIN: Duration = Duration::from_secs(2);
 /// How many bad lines a run records.
 const PROBLEMS_KEPT: usize = 20;
 /// The process's id and start time, written by the app as soon as it starts, so a runtime that dies later still knows
@@ -56,7 +58,7 @@ fn starting_line(command: &str) -> &str {
 pub(super) struct ActiveRun {
     pid: u32,
     thread: Option<String>,
-    project: String,
+    pub(super) project: String,
 }
 
 /// What a samples file holds once its process has ended.
@@ -182,15 +184,24 @@ async fn recorded_identity(directory: &Path) -> Option<(u32, String)> {
 
 /// Asks a process group to end, then ends it by force after a moment if it has not, and waits until it is gone.
 pub(super) async fn end_group(pid: u32) {
-    terminate(pid);
+    end_groups(&[pid]).await;
+}
+
+/// The same for several at once, which share that moment.
+async fn end_groups(pids: &[u32]) {
+    for pid in pids {
+        terminate(*pid);
+    }
     let deadline = tokio::time::Instant::now() + GRACE;
-    while tokio::time::Instant::now() < deadline {
-        if !group_exists(pid) {
+    while pids.iter().any(|pid| group_exists(*pid)) {
+        if tokio::time::Instant::now() >= deadline {
+            for pid in pids.iter().filter(|pid| group_exists(**pid)) {
+                force(*pid);
+            }
             return;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    force(pid);
 }
 
 /// Whether any process of the group is still there.
@@ -297,11 +308,25 @@ impl Kernel {
         client_id: &str,
         thread: Option<&str>,
     ) -> Result<(Value, bool), CoreError> {
-        self.start_research_run(project, version_id, client_id, thread, None)
+        self.start_run_as(project, version_id, client_id, thread, Asked::default())
             .await
     }
 
-    /// Starts a run of a version, new or taking over from a run that ended before its work was done.
+    /// The same, for whoever asks for it: the assistant, or the queue.
+    pub(super) async fn start_run_as(
+        self: &Arc<Self>,
+        project: &str,
+        version_id: &str,
+        client_id: &str,
+        thread: Option<&str>,
+        asked: Asked,
+    ) -> Result<(Value, bool), CoreError> {
+        self.start_research_run(project, version_id, client_id, thread, None, asked)
+            .await
+    }
+
+    /// Starts a run of a version, new or taking over from a run that ended before its work was done. The start is a task of
+    /// its own: whoever asked for it may go away, as a chat that is stopped does, without leaving a run half started.
     async fn start_research_run(
         self: &Arc<Self>,
         project: &str,
@@ -309,6 +334,65 @@ impl Kernel {
         client_id: &str,
         thread: Option<&str>,
         resume: Option<Resume>,
+        asked: Asked,
+    ) -> Result<(Value, bool), CoreError> {
+        let kernel = Arc::clone(self);
+        let [project, version, client] = [project, version_id, client_id].map(str::to_owned);
+        let thread = thread.map(str::to_owned);
+        tokio::spawn(async move {
+            let begun = kernel
+                .begin_research_run(
+                    &project,
+                    &version,
+                    &client,
+                    thread.as_deref(),
+                    resume,
+                    asked,
+                )
+                .await;
+            // While the app closes, the next start of it settles what this one leaves.
+            if let Err(error) = &begun
+                && !kernel.research.ending.load(Ordering::SeqCst)
+            {
+                kernel.never_began(&project, &client, &error.message).await;
+            }
+            begun
+        })
+        .await
+        .map_err(|error| CoreError::new(500, error.to_string()))?
+    }
+
+    /// Ends the record of a run whose start came to nothing after it was made, for want of room on the disk, say: no process
+    /// of it exists that would.
+    async fn never_began(&self, project: &str, client: &str, reason: &str) {
+        let Ok(records) = self.records_folder(project).await else {
+            return;
+        };
+        let Ok(Some(run)) = run_with_client(&records, client).await else {
+            return;
+        };
+        let id = text(&run, "id");
+        if run["status"] != "starting" || locked(&self.research.active).contains_key(id) {
+            return;
+        }
+        let _ = tokio::fs::remove_dir_all(self.snapshot_folder(id)).await;
+        let _ = self
+            .settle_run(&records, id, |run| {
+                run["status"] = json!("failed");
+                run["error"] = json!(reason);
+                run["endedAt"] = json!(iso_time(now_millis()));
+            })
+            .await;
+    }
+
+    async fn begin_research_run(
+        self: &Arc<Self>,
+        project: &str,
+        version_id: &str,
+        client_id: &str,
+        thread: Option<&str>,
+        resume: Option<Resume>,
+        asked: Asked,
     ) -> Result<(Value, bool), CoreError> {
         if client_id.is_empty() {
             return Err(CoreError::new(
@@ -332,16 +416,17 @@ impl Kernel {
         if let Some(existing) = run_with_client(&records, client_id).await? {
             return Ok((existing, false));
         }
-        let content = self.frozen_content(&records, &source, &version).await?;
-        if workbench_domain::research::fingerprint(&content) != text(&version, "fingerprint")
-            && workbench_domain::research::fingerprint(&before_model_identity(&content))
-                != text(&version, "fingerprint")
-        {
-            return Err(CoreError::new(
-                409,
-                "The code, data or models changed since this version was frozen. Freeze a new version to run them.",
-            ));
-        }
+        // A version runs as it was frozen, whatever the project has become since: its files come from git and the copies
+        // saved with it. When the project has moved on, that is said on the run, and what the version holds only by its
+        // hash, such as data and local weights, has to be there still.
+        let now = self.frozen_content(&records, &source, &version).await;
+        let as_frozen = now
+            .as_ref()
+            .is_ok_and(|content| is_as_frozen(&version, content));
+        let (models, held) = match now {
+            Ok(content) if as_frozen => (content["models"].clone(), Vec::new()),
+            _ => self.still_there(&source, &version).await?,
+        };
 
         let lock = self.records_lock(&records);
         let writing = lock.lock().await;
@@ -369,17 +454,23 @@ impl Kernel {
             "createdAt": now,
             "updatedAt": now,
         });
+        if !as_frozen {
+            run["projectChanged"] = json!(true);
+        }
+        asked.record(&mut run);
         if let (Some(resume), Some(carried)) = (&resume, &carried) {
             run["resumes"] = json!(resume.from);
             run["carried"] = carried.clone();
         }
+        // From the moment the run can be seen, a stop of it is noted.
+        let _starting = Starting::of(self, &id);
         write_whole(&directory.join("run.json"), &pretty(&run)?).await?;
         drop(writing);
-        self.research_changed();
+        self.collection_changed("runs");
 
         // The run reads its own copy of the version, checked file by file, never the folder being edited.
         let snapshot = match self
-            .prepare_snapshot(&records, &source, &version, &id)
+            .prepare_snapshot(&records, &source, &version, &held, &id)
             .await
         {
             Ok(snapshot) => snapshot,
@@ -400,14 +491,6 @@ impl Kernel {
         let seeds = seeds_of(&version);
         let mut observed = snapshot.observed;
         observed["source"] = json!(source);
-        let mut starting = evidence::starting(&version, &observed, &seeds, &content["models"]);
-        // What a resumed run took over is part of what the app saw, beside the snapshot it ran from.
-        if let Some(carried) = &carried {
-            starting["observed"]["resume"] = carried.clone();
-        }
-        evidence::write(&directory, &starting).await?;
-        test_hold("before-process").await;
-
         let working_folder = snapshot.tree.join(text(&version, "cwd"));
         let mut sources = vec![source.clone()];
         if let Ok(project_folder) = self.workdir(project)
@@ -415,16 +498,68 @@ impl Kernel {
         {
             sources.push(project_folder);
         }
+        let placement = isolation::Placement {
+            tree: snapshot.tree,
+            temporary: self.snapshot_folder(&id).join("tmp"),
+            records: directory.clone(),
+            protected: ["run.json", evidence::EVIDENCE, "resources.jsonl"]
+                .iter()
+                .map(|name| directory.join(name))
+                .collect(),
+            sources,
+            readable: resume
+                .iter()
+                .flat_map(|resume| {
+                    std::iter::once(resume.directory.clone()).chain(resume.checkpoint.clone())
+                })
+                .collect(),
+        };
+        let mut starting = evidence::starting(&version, &observed, &seeds, &models);
+        // What a resumed run took over is part of what the app saw, beside the snapshot it ran from.
+        if let Some(carried) = &carried {
+            starting["observed"]["resume"] = carried.clone();
+        }
+        // Written before anything is asked or started, so that what a crash leaves behind is found and removed.
+        evidence::write(&directory, &starting).await?;
+        starting["observed"]["python"] = super::packages::observed(
+            &version,
+            &placement,
+            &isolation::data_folders(self.store.root()),
+            &working_folder,
+            text(&version, "command"),
+            self.research_python(project).await.ok().as_deref(),
+        )
+        .await;
+        evidence::write(&directory, &starting).await?;
+        test_hold("before-process").await;
+        if self.research.ending.load(Ordering::SeqCst) {
+            // The next start of the app settles it, as it does any run this one leaves behind.
+            return Err(CoreError::new(503, "The app is closing."));
+        }
+        if self.asked_to_stop(&id) {
+            let closed = self
+                .close_snapshot(&id, &directory, &observed, &source, true)
+                .await;
+            let stopped = self
+                .settle_ended(&records, &id, Some(&closed), |run| {
+                    run["status"] = json!("stopped");
+                    run["endedAt"] = json!(iso_time(now_millis()));
+                })
+                .await?;
+            return Ok((stopped, true));
+        }
+
         let started = self
             .spawn_run(
                 &id,
                 &version,
-                &sources,
+                &placement,
                 &working_folder,
                 &directory,
                 Handed {
                     seeds: &seeds,
                     resume: resume.as_ref(),
+                    device: asked.device.as_deref(),
                 },
             )
             .await;
@@ -470,11 +605,17 @@ impl Kernel {
         test_hold("after-process").await;
         let running = self
             .settle_run(&records, &id, |run| {
-                run["status"] = json!("running");
+                if run["status"] == "starting" {
+                    run["status"] = json!("running");
+                }
                 run["pid"] = json!(pid);
                 run["startedAt"] = json!(iso_time(now_millis()));
             })
             .await?;
+        // A stop asked for in the moment its process came to be found none to end.
+        if self.asked_to_stop(&id) {
+            self.end_soon(&id, pid);
+        }
 
         let kernel = Arc::clone(self);
         let finishing = FinishingRun {
@@ -500,12 +641,16 @@ impl Kernel {
         &self,
         id: &str,
         version: &Value,
-        sources: &[PathBuf],
+        placement: &isolation::Placement,
         working_folder: &Path,
         directory: &Path,
         handed: Handed<'_>,
     ) -> std::io::Result<(tokio::process::Child, Value)> {
-        let Handed { seeds, resume } = handed;
+        let Handed {
+            seeds,
+            resume,
+            device,
+        } = handed;
         let stdout = tokio::fs::File::create(directory.join("stdout.log"))
             .await?
             .into_std()
@@ -514,27 +659,9 @@ impl Kernel {
             .await?
             .into_std()
             .await;
-        let snapshot = self.snapshot_folder(id);
-        let placement = isolation::Placement {
-            tree: snapshot.join("tree"),
-            temporary: snapshot.join("tmp"),
-            records: directory.to_path_buf(),
-            protected: ["run.json", evidence::EVIDENCE, "resources.jsonl"]
-                .iter()
-                .map(|name| directory.join(name))
-                .collect(),
-            sources: sources.to_vec(),
-            readable: resume
-                .map(|resume| {
-                    std::iter::once(resume.directory.clone())
-                        .chain(resume.checkpoint.clone())
-                        .collect()
-                })
-                .unwrap_or_default(),
-        };
         let (mut command, sandbox) = isolation::command(
             version,
-            &placement,
+            placement,
             &isolation::data_folders(self.store.root()),
             working_folder,
             starting_line(text(version, "command")),
@@ -569,6 +696,10 @@ impl Kernel {
                 .env("WORKBENCH_RUN_SEED", first)
                 .env("WORKBENCH_RUN_SEEDS", seeds.join(","));
         }
+        // The one GPU it takes, among several jobs of the queue that go at once.
+        if let Some(device) = device {
+            command.env("CUDA_VISIBLE_DEVICES", device);
+        }
         in_own_group(&mut command);
         Ok((command.spawn()?, sandbox))
     }
@@ -584,13 +715,60 @@ impl Kernel {
             return self.research_remote_stop(project, id).await;
         }
         let records = self.records_folder(project).await?;
+        // One whose process does not exist yet is stopped by whoever is starting it, before the process does.
+        if let Some(asked) = locked(&self.research.starting).get_mut(id) {
+            *asked = true;
+        }
         let pid = locked(&self.research.active).get(id).map(|run| run.pid);
-        let Some(pid) = pid else {
+        if pid.is_none() && !self.asked_to_stop(id) {
+            if run_is_active(text(&current, "status")) {
+                // On record as going, with nothing here that is: its end could not be saved. This is it.
+                self.interrupt(&records, id, "gone").await;
+                return self.research_run(project, id).await;
+            }
             return Ok(current);
-        };
+        }
         let stopping = self
             .change_active_run(&records, id, |run| run["status"] = json!("stopping"))
             .await?;
+        if let Some(pid) = pid {
+            self.end_soon(id, pid);
+        }
+        Ok(stopping)
+    }
+
+    /// Ends the experiment runs of a project that is being removed.
+    pub(crate) async fn research_stop_project(self: &Arc<Self>, project: &str) {
+        self.queue_forget_project(project).await;
+        let theirs: Vec<(String, u32)> = locked(&self.research.active)
+            .iter()
+            .filter(|(_, run)| run.project == project)
+            .map(|(id, run)| (id.clone(), run.pid))
+            .collect();
+        for (id, pid) in theirs {
+            if self.research_stop_run(project, &id).await.is_err() {
+                self.end_soon(&id, pid);
+            }
+        }
+    }
+
+    /// Ends a run's process, whether or not its project can still be read.
+    pub(super) async fn stop_anyway(self: &Arc<Self>, project: &str, id: &str) {
+        if self.research_stop_run(project, id).await.is_err() {
+            let pid = locked(&self.research.active).get(id).map(|run| run.pid);
+            if let Some(pid) = pid {
+                self.end_soon(id, pid);
+            }
+        }
+    }
+
+    /// Whether a stop was asked for while the run was being started.
+    fn asked_to_stop(&self, id: &str) -> bool {
+        locked(&self.research.starting).get(id) == Some(&true)
+    }
+
+    /// Asks a run's process to end, and ends it by force if it has not after a moment.
+    fn end_soon(self: &Arc<Self>, id: &str, pid: u32) {
         terminate(pid);
         let kernel = Arc::clone(self);
         let run = id.to_owned();
@@ -600,7 +778,6 @@ impl Kernel {
                 force(pid);
             }
         });
-        Ok(stopping)
     }
 
     /// Pauses a running run's whole process where it is. It keeps its memory and devices, a GPU's included, and is still
@@ -702,6 +879,33 @@ impl Kernel {
         step: Option<u64>,
         thread: Option<&str>,
     ) -> Result<(Value, bool), CoreError> {
+        self.resume_run_as(
+            project,
+            id,
+            client_id,
+            checkpoint,
+            step,
+            thread,
+            Asked::default(),
+        )
+        .await
+    }
+
+    /// The same, for whoever asks for it: the assistant, or the queue.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each says what to take over from, or who asks"
+    )]
+    pub(super) async fn resume_run_as(
+        self: &Arc<Self>,
+        project: &str,
+        id: &str,
+        client_id: &str,
+        checkpoint: Option<&str>,
+        step: Option<u64>,
+        thread: Option<&str>,
+        asked: Asked,
+    ) -> Result<(Value, bool), CoreError> {
         let previous = self.research_run(project, id).await?;
         if previous.get("remote").is_some() {
             return Err(CoreError::new(
@@ -753,6 +957,7 @@ impl Kernel {
             client_id,
             thread,
             Some(resume),
+            asked,
         )
         .await
     }
@@ -775,7 +980,7 @@ impl Kernel {
         run["revision"] = json!(run["revision"].as_u64().unwrap_or(0) + 1);
         run["updatedAt"] = json!(iso_time(now_millis()));
         write_whole(&file, &pretty(&run)?).await?;
-        self.research_changed();
+        self.collection_changed("runs");
         Ok(run)
     }
 
@@ -802,7 +1007,7 @@ impl Kernel {
             evidence::finish(&records.join("runs").join(id), &run, closed).await;
         }
         write_whole(&file, &pretty(&run)?).await?;
-        self.research_changed();
+        self.collection_changed("runs");
         Ok(run)
     }
 
@@ -859,55 +1064,76 @@ impl Kernel {
                 .unwrap_or((0, false));
         let training = version["kind"] == "training";
         let sealed = seal(&directory).await;
-        let (per_model, warnings) = self.drift_check(&project, &version, &directory).await;
-        let saved = self
-            .settle_ended(&records, &id, Some(&closed), |run| {
-                if !run_is_active(text(run, "status")) {
-                    return;
-                }
-                let stopped = text(run, "status") == "stopping";
-                match &sealed {
-                    Ok((scan, fields)) => {
-                        run["status"] = json!(if stopped {
-                            "stopped"
-                        } else if exit == Some(0) && !metrics.1 {
-                            "protocol_error"
-                        } else if exit == Some(0)
-                            && training
-                            && scan.problems.is_empty()
-                            && metrics.0 > 0
-                        {
-                            "completed"
-                        } else {
-                            status_after(exit, scan)
-                        });
-                        if !metrics.1 {
-                            run["error"] =
-                                json!("The training metrics stream is malformed or incomplete.");
-                        }
-                        merge(run, fields);
+        let checked = match &sealed {
+            Ok((_, fields)) => {
+                self.check_ended(&project, &id, &version, &directory, fields)
+                    .await
+            }
+            Err(_) => super::checks::Checked::default(),
+        };
+        let ended_at = iso_time(now_millis());
+        let settled = |run: &mut Value| {
+            if !run_is_active(text(run, "status")) {
+                return;
+            }
+            let stopped = text(run, "status") == "stopping";
+            match &sealed {
+                Ok((scan, fields)) => {
+                    run["status"] = json!(if stopped {
+                        "stopped"
+                    } else if exit == Some(0) && !metrics.1 {
+                        "protocol_error"
+                    } else if exit == Some(0)
+                        && training
+                        && scan.problems.is_empty()
+                        && metrics.0 > 0
+                    {
+                        "completed"
+                    } else {
+                        status_after(exit, scan)
+                    });
+                    if !metrics.1 {
+                        run["error"] =
+                            json!("The training metrics stream is malformed or incomplete.");
                     }
-                    Err(error) => {
-                        run["status"] = json!("failed");
-                        run["error"] = json!(format!("The samples could not be read: {error}"));
-                    }
+                    merge(run, fields);
                 }
-                run["exitCode"] = json!(exit);
-                run["endedAt"] = json!(iso_time(now_millis()));
-                run["inputsChanged"] = json!(changed);
-                run["samplesPerModel"] = json!(per_model);
-                // Only a whole run is compared; a partial one would warn about its own stopping.
-                run["warnings"] = if text(run, "status") == "completed" {
-                    json!(warnings)
-                } else {
-                    json!([])
-                };
-            })
-            .await;
-        if let Err(error) = saved {
-            eprintln!("Could not save the end of research run {id}: {error}");
-        }
+                Err(error) => {
+                    run["status"] = json!("failed");
+                    run["error"] = json!(format!("The samples could not be read: {error}"));
+                }
+            }
+            run["exitCode"] = json!(exit);
+            run["endedAt"] = json!(ended_at);
+            run["inputsChanged"] = json!(changed);
+            checked.record(run);
+        };
+        let mut told = false;
+        let saved = loop {
+            let saved = self
+                .settle_ended(&records, &id, Some(&closed), settled)
+                .await;
+            let Err(error) = &saved else { break saved };
+            // A disk that is full now may have room again soon. Until then the run is on record as going, and whoever waits
+            // for its end would wait for ever.
+            if self.research.ending.load(Ordering::SeqCst) || !records.is_dir() {
+                break saved;
+            }
+            if !told {
+                let said =
+                    format!("The end of run {id} could not be saved, and is tried again: {error}");
+                crate::log("runtime", "warning", &said);
+                told = true;
+            }
+            tokio::time::sleep(SAVE_AGAIN).await;
+        };
         locked(&self.research.active).remove(&id);
+        match saved {
+            Ok(run) => self.run_news(&project, &run).await,
+            Err(error) => eprintln!("Could not save the end of research run {id}: {error}"),
+        }
+        // The queue counts the runs that are going, and this one no longer is.
+        self.collection_changed("runs");
     }
 
     /// Ends this runtime's runs because it is stopping: each one is interrupted, its samples kept.
@@ -917,8 +1143,9 @@ impl Kernel {
             .iter()
             .map(|(id, run)| (id.clone(), run.pid, run.project.clone()))
             .collect();
-        for (id, pid, project) in active {
-            end_group(pid).await;
+        let pids: Vec<u32> = active.iter().map(|(_, pid, _)| *pid).collect();
+        end_groups(&pids).await;
+        for (id, _, project) in active {
             if let Ok(records) = self.records_folder(&project).await {
                 self.interrupt(&records, &id, "ended").await;
             }
@@ -928,7 +1155,15 @@ impl Kernel {
     /// Runs a runtime that died left behind: those still on record as active become interrupted. A process is ended
     /// only when it is confirmed to be the same one.
     pub async fn research_recover(self: &Arc<Self>) {
+        self.recover_runs().await;
+        // Only now: what the last runtime left behind has been settled, and is reported and queued as it ended.
         self.follow_task_reports();
+        self.follow_run_reports();
+        self.keep_queue();
+    }
+
+    /// Settles the runs that were going when the last runtime ended.
+    async fn recover_runs(self: &Arc<Self>) {
         let projects: Vec<String> = self.store.read(|state| {
             state
                 .projects
@@ -972,7 +1207,7 @@ impl Kernel {
         }
     }
 
-    /// Seals a run as interrupted, saying what became of its process.
+    /// Seals a run as interrupted, or as stopped when that is what it was being, saying what became of its process.
     async fn interrupt(&self, records: &Path, id: &str, process: &str) {
         let directory = records.join("runs").join(id);
         let sealed = seal(&directory).await;
@@ -992,6 +1227,10 @@ impl Kernel {
                     .await,
             )
         } else {
+            if process == "none" {
+                // It was still being made, and nothing ever ran in it.
+                let _ = tokio::fs::remove_dir_all(self.snapshot_folder(id)).await;
+            }
             None
         };
         let saved = self
@@ -999,7 +1238,11 @@ impl Kernel {
                 if !run_is_active(text(run, "status")) {
                     return;
                 }
-                run["status"] = json!("interrupted");
+                run["status"] = json!(if run["status"] == "stopping" {
+                    "stopped"
+                } else {
+                    "interrupted"
+                });
                 run["process"] = json!(process);
                 run["endedAt"] = json!(iso_time(now_millis()));
                 if let Ok((_, fields)) = &sealed {
@@ -1014,10 +1257,66 @@ impl Kernel {
     }
 }
 
-/// What a run is handed beside its version: the seeds to pass, and what it resumes, if it does.
+/// A run that is being started: for as long as this is held, a stop is noted for it.
+struct Starting {
+    kernel: Arc<Kernel>,
+    id: String,
+}
+
+impl Starting {
+    fn of(kernel: &Arc<Kernel>, id: &str) -> Self {
+        locked(&kernel.research.starting).insert(id.to_owned(), false);
+        Self {
+            kernel: Arc::clone(kernel),
+            id: id.to_owned(),
+        }
+    }
+}
+
+impl Drop for Starting {
+    fn drop(&mut self) {
+        locked(&self.kernel.research.starting).remove(&self.id);
+    }
+}
+
+/// What a run is handed beside its version: the seeds to pass, what it resumes, if it does, and the GPU it takes, if it is
+/// told one.
 struct Handed<'a> {
     seeds: &'a [String],
     resume: Option<&'a Resume>,
+    device: Option<&'a str>,
+}
+
+/// Who asked for a run, when it was not the person from a screen, the batch of the queue it belongs to, and the GPU it is
+/// to take.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Asked {
+    pub by: Option<String>,
+    pub batch: Option<String>,
+    pub device: Option<String>,
+}
+
+impl Asked {
+    /// The same for a run the assistant starts.
+    pub fn by_assistant() -> Self {
+        Self {
+            by: Some(workbench_domain::research::BY_ASSISTANT.to_owned()),
+            ..Self::default()
+        }
+    }
+
+    /// Writes it on the run's record.
+    pub fn record(&self, run: &mut Value) {
+        for (field, value) in [
+            ("by", &self.by),
+            ("batch", &self.batch),
+            ("device", &self.device),
+        ] {
+            if let Some(value) = value {
+                run[field] = json!(value);
+            }
+        }
+    }
 }
 
 /// What a resumed run takes over from: the run, its folder (which the program may read), the checkpoint its program
@@ -1117,24 +1416,6 @@ struct FinishingRun {
     pid: u32,
 }
 
-/// A version's content as it was fingerprinted before models had a revision kind and a weights hash, so a version
-/// frozen then still starts when nothing it held has changed. Its models are not pinned by those fields.
-fn before_model_identity(content: &Value) -> Value {
-    let mut old = content.clone();
-    for model in old["models"].as_array_mut().into_iter().flatten() {
-        if let Some(fields) = model.as_object_mut() {
-            fields.remove("revisionKind");
-            fields.remove("weightsSha256");
-            let named = fields
-                .get("weightsRevision")
-                .and_then(Value::as_str)
-                .is_some_and(|revision| !revision.is_empty());
-            fields.insert("floating".to_owned(), json!(!named));
-        }
-    }
-    old
-}
-
 /// The version's seeds as text, in order.
 fn seeds_of(version: &Value) -> Vec<String> {
     version["seeds"]
@@ -1222,29 +1503,10 @@ pub(super) async fn read_runs(records: &Path) -> Result<(Vec<Value>, Vec<Value>)
 }
 
 /// The run an earlier start with this `clientId` made.
-async fn run_with_client(records: &Path, client: &str) -> Result<Option<Value>, CoreError> {
+pub(super) async fn run_with_client(
+    records: &Path,
+    client: &str,
+) -> Result<Option<Value>, CoreError> {
     let (runs, _) = read_runs(records).await?;
     Ok(runs.into_iter().find(|run| text(run, "clientId") == client))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_version_frozen_before_model_identity_is_read_as_it_was_fingerprinted() {
-        let now = json!({ "command": "run", "models": [
-            { "modelId": "model_a", "weightsRevision": "main", "floating": true, "revisionKind": "name" },
-            { "modelId": "model_b", "weightsRevision": null, "floating": true, "revisionKind": "none", "weightsSha256": "ff" },
-        ] });
-        let old = before_model_identity(&now);
-        assert_eq!(
-            old["models"],
-            json!([
-                { "modelId": "model_a", "weightsRevision": "main", "floating": false },
-                { "modelId": "model_b", "weightsRevision": null, "floating": true },
-            ])
-        );
-        assert_eq!(old["command"], "run");
-    }
 }

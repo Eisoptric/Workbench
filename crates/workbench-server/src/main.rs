@@ -194,6 +194,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         })
     });
     kernel.recover_interrupted().await?;
+    kernel.follow_turns();
     kernel.research_recover().await;
     kernel.sweep_worktrees().await;
     start_wakeups(Arc::clone(&kernel));

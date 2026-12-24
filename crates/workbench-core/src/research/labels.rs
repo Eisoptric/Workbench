@@ -8,6 +8,7 @@ use std::time::SystemTime;
 use serde_json::{Map, Value, json};
 use workbench_domain::research::{
     MAX_SAMPLE_LINE, SCHEMA_VERSION, compare_versions, is_id, labels_agree, sample_identity,
+    score_number,
 };
 use workbench_domain::time::{iso_time, now_millis};
 
@@ -487,10 +488,7 @@ impl ModelTally {
             .flatten()
         {
             let entry = self.scores.entry(name.clone()).or_default();
-            let number = score
-                .as_f64()
-                .or_else(|| score.as_bool().map(|yes| f64::from(u8::from(yes))));
-            match number {
+            match score_number(score) {
                 Some(number) if number.is_finite() => {
                     entry.0 += number;
                     entry.1 += 1;

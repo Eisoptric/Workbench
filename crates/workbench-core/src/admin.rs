@@ -161,7 +161,8 @@ impl Kernel {
     }
 
     /// What is still working here and would stop with the runtime: chats whose turn is under way, experiment runs
-    /// started on this computer, and background commands. The app asks before quitting while any of these is going.
+    /// started on this computer, and background commands. The app asks before quitting while any of these is going, and
+    /// says how many runs wait in the queue, which goes on when it opens again.
     pub fn activity(&self) -> Value {
         let chats = crate::locked(&self.stops).len();
         let runs = self.research.running_runs();
@@ -171,7 +172,7 @@ impl Kernel {
             .iter()
             .filter(|job| job.running)
             .count();
-        json!({ "chats": chats, "runs": runs, "commands": commands })
+        json!({ "chats": chats, "runs": runs, "commands": commands, "waiting": self.queue_waiting() })
     }
 
     /// Whether commands can be sandboxed on this computer, with what, and whether a setup from here would help.

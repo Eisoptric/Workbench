@@ -295,6 +295,22 @@ impl Drop for ClosedBridge {
     }
 }
 
+/// A runtime operator can explicitly select an already signed-in CLI. Project records cannot opt in.
+pub(crate) fn external_codex() -> Option<PathBuf> {
+    std::env::var_os("WORKBENCH_CODEX_CLI").map(PathBuf::from)
+}
+
+/// The external login belongs to its owner. Never sign it out or replace it from the app.
+fn require_private_login() -> Result<(), CoreError> {
+    if external_codex().is_some() {
+        return Err(CoreError::new(
+            409,
+            "Manage this login in the selected Codex CLI.",
+        ));
+    }
+    Ok(())
+}
+
 impl Kernel {
     /// Codex's home for the app, so this login stays apart from the user's own `codex` setup.
     fn codex_home(&self) -> PathBuf {
@@ -307,7 +323,11 @@ impl Kernel {
         for variable in CREDENTIAL_VARIABLES {
             command.env_remove(variable);
         }
-        command.env("CODEX_HOME", self.codex_home());
+        if external_codex().is_some() {
+            command.env_remove("CODEX_HOME");
+        } else {
+            command.env("CODEX_HOME", self.codex_home());
+        }
     }
 
     async fn make_codex_home(&self) -> Result<(), CoreError> {
@@ -326,6 +346,10 @@ impl Kernel {
     pub async fn codex_status(&self) -> Result<Value, CoreError> {
         self.make_codex_home().await?;
         let mut base = json!({ "loggedIn": false, "authMethod": "none", "configDir": self.codex_home().to_string_lossy() });
+        if external_codex().is_some() {
+            base["external"] = json!(true);
+            base["configDir"] = json!("");
+        }
         if let Some(shown) = self.sign_in_shown() {
             base["signIn"] = shown;
         }
@@ -366,6 +390,7 @@ impl Kernel {
     /// under the runtime, so it is still listening when the browser comes back, and it ends once signed in, cancelled, or after 15
     /// minutes.
     pub async fn start_codex_sign_in(self: &Arc<Self>, browser: bool) -> Result<Value, CoreError> {
+        require_private_login()?;
         let mode = if browser { "browser" } else { "device" };
         let same = locked(&self.programs.sign_in)
             .as_ref()
@@ -585,6 +610,7 @@ impl Kernel {
 
     /// Signs the app's Codex out with the official `codex logout`; the user's own Codex setup is untouched.
     pub async fn codex_logout(&self) -> Result<Value, CoreError> {
+        require_private_login()?;
         self.cancel_codex_sign_in();
         let cli = self.program_path("codex")?;
         let answer = ask_program(
@@ -706,6 +732,13 @@ impl Kernel {
             resume.as_deref(),
             &images,
         );
+        if external_codex().is_some() {
+            args.insert(1, "--ignore-user-config".to_owned());
+            // Codex stores this policy with the new session and refuses the option on resume.
+            if resume.is_none() {
+                args.insert(2, "--no-subagents".to_owned());
+            }
+        }
         if !context.instructions_allowed {
             // AGENTS.md has not been allowed as it is: Codex, which reads it by itself, reads none of it.
             args.splice(

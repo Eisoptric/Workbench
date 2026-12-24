@@ -13,13 +13,14 @@ description: Estimate and keep to a budget of time, memory and money. Read befor
 
 ## Keep to it
 - If the estimate exceeds the budget, shrink first: a smaller model, fewer steps, a sample of the data. Say what that costs in what the answer can claim.
-- Set a time limit in the program, so it saves and exits on its own.
+- Set a time limit in the program, so it saves and exits on its own. Runs in the queue also have `minutes`, after which they are stopped.
 - `research_wait` returns resource readings while a run lives: elapsed time, processor, memory, GPU, samples. Check that speed matches the estimate early. If it is far off, stop and find out why: `research_run { action: "stop", run }`.
 
 ## Money
 - Running a hosted model through an API, or using an API model for your own turns, costs the person money. The app does not cap it.
 - Before a large evaluation on a paid API, compute `samples × (input + output tokens) × price`, and ask if the person set no budget.
 - Report `usage` on sample lines, so the summary shows tokens per model.
+- A rented GPU (`gputw-machines`) bills by the hour from the moment it starts deploying until it stops: hours × the hourly price, and stop it as soon as the run ends.
 
 ## Stopping
 Stopping a run keeps its complete samples. If a run is failing, stop it rather than letting it finish. Spending the whole budget on one attempt is the commonest way to end with nothing, so plan a pilot, the main run, and one retry.

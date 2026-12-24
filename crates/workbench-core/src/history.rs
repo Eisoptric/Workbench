@@ -10,7 +10,7 @@ use workbench_domain::js;
 use workbench_domain::prompt::{
     PromptInput, RunMode, build_system_prompt, explain_run_error, number_of,
 };
-use workbench_domain::skill_files::skills_prompt;
+use workbench_domain::skill_files::{SKILL_LIST_LIMIT, share_out, skills_prompt};
 use workbench_domain::time::{iso_time, now_millis};
 use workbench_llm::{
     CallContext, ChatMessage, ChatToolCall, Completion, CompletionInput, ImagePart, Replay, Role,
@@ -29,10 +29,15 @@ const CONTINUE_AFTER_TOOLS: &str = "Continue from the tool results above: use mo
 /// A call the turn never ran (it paused for approval or a wait first): providers need a result for every call.
 const NOT_RUN: &str = r#"{"status":"not_run","reason":"Not run: the turn paused before this call. Call it again if it is still needed."}"#;
 
-/// Screenshots, and computer-use actions that return the screen after acting.
+/// Screenshots, computer-use actions that return the screen after acting, and a notebook's cells that drew a picture.
 fn carries_image(action: &Value) -> bool {
     let tool = text(action, "toolId");
-    tool.contains("screenshot") || tool.starts_with("computer_")
+    tool.contains("screenshot")
+        || tool.starts_with("computer_")
+        || (matches!(tool, "research_notebook" | "research_read")
+            && action["result"]["image"]
+                .as_str()
+                .is_some_and(|image| image.starts_with("data:image/")))
 }
 
 /// The images in steps' results, the latest two.
@@ -659,12 +664,17 @@ impl Kernel {
                 &self.enabled_plugin_folders(),
             )
             .await;
-            skills_prompt(
-                &listed
-                    .into_iter()
-                    .map(|skill| (skill.name, skill.description))
-                    .collect::<Vec<_>>(),
-            )
+            let mut listed: Vec<(String, String)> = listed
+                .into_iter()
+                .map(|skill| (skill.name, skill.description))
+                .collect();
+            // Each is listed as "- name: description".
+            let names: usize = listed.iter().map(|(name, _)| js::length(name) + 4).sum();
+            share_out(
+                listed.iter_mut().map(|(_, description)| description),
+                SKILL_LIST_LIMIT.saturating_sub(names),
+            );
+            skills_prompt(&listed)
         } else {
             String::new()
         };

@@ -12,7 +12,11 @@ pub async fn worker_entry(mode: &str, directory: Option<&str>) -> Result<(), Cor
         let folder =
             Path::new(directory.ok_or_else(|| CoreError::new(400, "Missing job directory."))?);
         // Out of the SSH session first: when that connection closes, the system ends what is still in its session.
-        let result = match workbench_tools::leave_session() {
+        let result = match if in_allocation() {
+            Ok(())
+        } else {
+            workbench_tools::leave_session()
+        } {
             Ok(()) => execute_worker(folder).await,
             Err(error) => Err(CoreError::new(
                 500,
@@ -154,7 +158,7 @@ async fn worker_rpc(request: &Value) -> Result<Value, CoreError> {
     let root = tokio::fs::canonicalize(text(request, "workdir")).await?;
     if text(request, "action") == "check" {
         return Ok(
-            json!({ "protocol": 1, "platform": std::env::consts::OS, "workdir": root, "version": crate::research::workers::VERSION }),
+            json!({ "protocol": 1,"slurmWorker":true, "platform": std::env::consts::OS, "workdir": root, "version": crate::research::workers::VERSION }),
         );
     }
     let id = text(request, "id");
@@ -265,6 +269,7 @@ async fn worker_rpc(request: &Value) -> Result<Value, CoreError> {
             // from console"). The worker leaves the session itself, which also takes it out of reach of hangups.
             let mut child = Command::new(std::env::current_exe()?);
             launch_env(&mut child);
+            child.env_remove("WORKBENCH_ALLOCATION_STEP");
             child
                 .arg("--research-worker-execute")
                 .arg(&folder)
@@ -367,12 +372,110 @@ async fn outputs_answer(folder: &Path, state: &Value, cursors: &Value) -> Result
     )
 }
 
+/// Fixed arguments only. A malformed allocation must never degrade into a login-node run.
+pub(in crate::research) fn allocation(
+    value: &Value,
+    seconds: u64,
+) -> Result<Vec<String>, CoreError> {
+    let invalid = || CoreError::new(400, "Invalid Slurm allocation.");
+    let cpus = value["cpus"]
+        .as_u64()
+        .filter(|n| (1..=256).contains(n))
+        .ok_or_else(invalid)?;
+    let gpus = value["gpus"]
+        .as_u64()
+        .filter(|n| *n <= 16)
+        .ok_or_else(invalid)?;
+    let memory = value["memoryGiB"]
+        .as_u64()
+        .filter(|n| (1..=4096).contains(n))
+        .ok_or_else(invalid)?;
+    let partition = value["partition"].as_str().ok_or_else(invalid)?;
+    if partition.len() > 64
+        || !partition
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"_-.".contains(&c))
+        || !(1..=604800).contains(&seconds)
+    {
+        return Err(invalid());
+    }
+    let mut args = vec![
+        String::from("--nodes=1"),
+        String::from("--ntasks=1"),
+        format!("--cpus-per-task={cpus}"),
+        format!("--mem={memory}G"),
+        format!("--time={}", seconds.div_ceil(60) + 1),
+    ];
+    if gpus > 0 {
+        args.push(format!("--gpus={gpus}"))
+    }
+    if !partition.is_empty() {
+        args.push(format!("--partition={partition}"))
+    }
+    Ok(args)
+}
+
+/// The compute node must see the same absolute worker and project paths. Only it executes the snapshot.
+async fn schedule(folder: &Path, spec: &Value) -> Result<(), CoreError> {
+    let seconds = spec["timeoutSeconds"].as_u64().unwrap_or_default();
+    let args = allocation(&spec["slurm"], seconds)?;
+    let state = folder.join("state.json");
+    let mut command = Command::new("srun");
+    launch_env(&mut command);
+    command
+        .args(args)
+        .arg("--export=WORKBENCH_ALLOCATION_STEP=1,PATH,HOME,LANG")
+        .arg(std::env::current_exe()?)
+        .arg("--research-worker-execute")
+        .arg(folder)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    let mut child = command.spawn()?;
+    let queued = tokio::time::Instant::now();
+    loop {
+        if child.try_wait()?.is_some() {
+            let result: Value = serde_json::from_slice(&tokio::fs::read(&state).await?)
+                .map_err(|_| CoreError::new(422, "Invalid allocation state"))?;
+            if finished(text(&result, "status")) {
+                return Ok(());
+            }
+            return Err(CoreError::new(
+                502,
+                "Slurm stopped before the worker completed.",
+            ));
+        }
+        if !tokio::fs::try_exists(folder.join("allocation.claim")).await? {
+            let cancelled = tokio::fs::try_exists(folder.join("cancel.request")).await?;
+            if cancelled || queued.elapsed() >= Duration::from_secs(seconds) {
+                let _ = child.kill().await;
+                // A node that wins the race observes the cancellation marker itself.
+                write_whole(&folder.join("cancel.request"), b"cancel\n").await?;
+                write_whole(&state,&pretty(&json!({"schemaVersion":1,"status":if cancelled{"stopped"}else{"timed_out"},"endedAt":iso_time(now_millis())}))?).await?;
+                return Ok(());
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+}
+
+/// Only the explicit srun step handles the compute-side claim.
+fn in_allocation() -> bool {
+    std::env::var("WORKBENCH_ALLOCATION_STEP").as_deref() == Ok("1")
+        && std::env::var_os("SLURM_JOB_ID").is_some()
+}
+
 /// The detached worker executes one command and owns its cancellation deadline and complete process group.
 async fn execute_worker(folder: &Path) -> Result<(), CoreError> {
     let claim = tokio::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
-        .open(folder.join("execute.claim"))
+        .open(folder.join(if in_allocation() {
+            "allocation.claim"
+        } else {
+            "execute.claim"
+        }))
         .await;
     match claim {
         Ok(_) => {}
@@ -382,6 +485,21 @@ async fn execute_worker(folder: &Path) -> Result<(), CoreError> {
     let start: Value = serde_json::from_slice(&tokio::fs::read(folder.join("start.json")).await?)
         .map_err(|_| CoreError::new(422, "Invalid remote launch record."))?;
     let spec = &start["spec"];
+    if !spec["slurm"].is_null() {
+        if !in_allocation() {
+            return schedule(folder, spec).await;
+        }
+        if tokio::fs::try_exists(folder.join("cancel.request")).await? {
+            write_whole(
+                &folder.join("state.json"),
+                &pretty(
+                    &json!({"schemaVersion":1,"status":"stopped","endedAt":iso_time(now_millis())}),
+                )?,
+            )
+            .await?;
+            return Ok(());
+        }
+    }
     let workdir = PathBuf::from(text(&start, "workdir"));
     // The snapshot is built and checked before anything runs; a difference ends the job without running it.
     let snapshot_folder = folder.join("snapshot");
@@ -474,6 +592,15 @@ async fn execute_worker(folder: &Path) -> Result<(), CoreError> {
         let data = crate::research::isolation::data_folders(
             &crate::research::isolation::home().join(".workbench-app"),
         );
+        observed["python"] = crate::research::packages::observed(
+            &spec["expected"],
+            &placement,
+            &data,
+            &working,
+            text(spec, "command"),
+            None,
+        )
+        .await;
         crate::research::isolation::command(
             &spec["expected"],
             &placement,
@@ -532,6 +659,9 @@ async fn execute_worker(folder: &Path) -> Result<(), CoreError> {
     let begin = tokio::time::Instant::now();
     let limit = Duration::from_secs(spec["timeoutSeconds"].as_u64().unwrap_or(3600));
     let mut state = json!({ "schemaVersion": 1, "status": "running", "startedAt": iso_time(now_millis()), "source": source, "system": crate::research::resources::system(), "snapshotted": !observed.is_null(), "seedsPassed": seeds, "sandbox": sandbox });
+    if in_allocation() {
+        state["slurmJobId"] = json!(std::env::var("SLURM_JOB_ID").ok());
+    }
     let (status, code) = loop {
         state["heartbeatMs"] = json!(now_millis());
         write_whole(&folder.join("state.json"), &pretty(&state)?).await?;

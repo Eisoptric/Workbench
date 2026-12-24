@@ -3,7 +3,7 @@
 //! them for people.
 
 /// Every skill, by name, in the order a study meets them.
-const SKILLS: [(&str, &str); 68] = [
+const SKILLS: [(&str, &str); 70] = [
     (
         "research-autopilot",
         include_str!("skills/research-autopilot.md"),
@@ -71,6 +71,8 @@ const SKILLS: [(&str, &str); 68] = [
         include_str!("skills/pause-and-resume.md"),
     ),
     ("remote-runs", include_str!("skills/remote-runs.md")),
+    ("gputw-machines", include_str!("skills/gputw-machines.md")),
+    ("colab-notebooks", include_str!("skills/colab-notebooks.md")),
     ("notebooks", include_str!("skills/notebooks.md")),
     (
         "training-smoke-test",

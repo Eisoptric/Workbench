@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 #[cfg(test)]
 use worker::advance_cursors;
+pub(super) use worker::allocation;
 use worker::safe_child;
 pub use worker::worker_entry;
 
@@ -24,6 +25,7 @@ use workbench_domain::time::{iso_time, now_millis};
 use workbench_tools::shell::Invocation;
 use workbench_tools::{EndOnDrop, in_own_group, launch_env, no_window, run_captured};
 
+use super::runs::Asked;
 use super::{pretty, write_whole};
 use crate::records::text;
 use crate::{CoreError, Kernel, locked};
@@ -146,16 +148,10 @@ pub(super) fn quoted(value: &str) -> String {
 
 /// Only a host alias or user@host is accepted here; extra SSH options belong in the user's SSH configuration.
 pub(super) fn check_target(target: &Value) -> Result<(), CoreError> {
-    let host = text(target, "host");
-    if host.is_empty()
-        || !host.as_bytes()[0].is_ascii_alphanumeric()
-        || !host
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"@._-".contains(&byte))
-    {
+    if !destination_ok(text(target, "host")) {
         return Err(CoreError::new(
             400,
-            "Use an SSH host alias or user@host, without options or shell syntax.",
+            "Use an SSH host alias, user@host or ssh://user@host:port, without options or shell syntax.",
         ));
     }
     // The host is Linux or macOS whatever this computer is: on Windows `Path::is_absolute` asks for a drive letter, and
@@ -170,6 +166,31 @@ pub(super) fn check_target(target: &Value) -> Result<(), CoreError> {
         ));
     }
     Ok(())
+}
+
+/// Whether a host is one destination ssh takes as it is: an alias or user@host, or the same as an `ssh://` address with
+/// a port, which a gateway such as GPUtw's (`ssh://pod-<id>@ssh.gputw.ai:2222`) needs. Nothing that could be an option.
+pub(super) fn destination_ok(host: &str) -> bool {
+    let (name, port) = match host.strip_prefix("ssh://") {
+        Some(rest) => match rest.rsplit_once(':') {
+            Some((name, port)) => (name, Some(port)),
+            None => (rest, None),
+        },
+        None => (host, None),
+    };
+    let port_ok = port.is_none_or(|port| {
+        port.len() <= 5
+            && port.bytes().all(|byte| byte.is_ascii_digit())
+            && port
+                .parse::<u32>()
+                .is_ok_and(|number| (1..=65535).contains(&number))
+    });
+    port_ok
+        && !name.is_empty()
+        && name.as_bytes()[0].is_ascii_alphanumeric()
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"@._-".contains(&byte))
 }
 
 /// An SSH command with no terminal, agent forwarding, stored keys or disabled host verification, and a connection
@@ -260,6 +281,16 @@ fn worker_message(bytes: &[u8]) -> Result<Value, CoreError> {
     Ok(value)
 }
 
+/// The project's saved remote target, if it has one.
+pub(super) async fn read_target(records: &Path) -> Result<Option<Value>, CoreError> {
+    Ok(
+        match tokio::fs::read(safe_child(records, "remote.json").await?).await {
+            Ok(bytes) => serde_json::from_slice::<Value>(&bytes).ok(),
+            Err(_) => None,
+        },
+    )
+}
+
 impl Kernel {
     /// Reads or sets the project's explicit remote execution target; credentials remain with SSH.
     pub async fn research_remote(
@@ -274,13 +305,18 @@ impl Kernel {
         };
         if let Some(target) = target {
             check_target(target)?;
-            let value = json!({ "host": target["host"], "workdir": target["workdir"], "program": target["program"] });
+            let mut value = json!({ "host": target["host"], "workdir": target["workdir"], "program": target["program"] });
+            // A machine the app rented stays marked as the app's while its host is the same, whoever saves the folder or
+            // the worker; a host the person names is theirs.
+            let earlier = read_target(&records).await?;
+            if let Some(earlier) = earlier.filter(|earlier| earlier["host"] == target["host"])
+                && earlier.get("provisioned").is_some_and(Value::is_object)
+            {
+                value["provisioned"] = earlier["provisioned"].clone();
+            }
             write_whole(&records.join("remote.json"), &pretty(&value)?).await?;
         }
-        let target = match tokio::fs::read(safe_child(&records, "remote.json").await?).await {
-            Ok(bytes) => serde_json::from_slice::<Value>(&bytes).ok(),
-            Err(_) => None,
-        };
+        let target = read_target(&records).await?;
         Ok(json!({ "target": target, "note": NOTE }))
     }
 
@@ -311,6 +347,18 @@ impl Kernel {
         project: &str,
         request: &Value,
     ) -> Result<Value, CoreError> {
+        self.remote_start_as(project, request, None, Asked::default())
+            .await
+    }
+
+    /// The same, for whoever asks for it: the assistant from a chat, or the queue.
+    pub(super) async fn remote_start_as(
+        self: &Arc<Self>,
+        project: &str,
+        request: &Value,
+        thread: Option<&str>,
+        asked: Asked,
+    ) -> Result<Value, CoreError> {
         let client = text(request, "clientId");
         if client.is_empty() {
             return Err(CoreError::new(400, "A remote start needs clientId."));
@@ -336,6 +384,17 @@ impl Kernel {
         }
         let settings = self.research_remote(project, None).await?;
         check_target(&settings["target"])?;
+        if !request["slurm"].is_null() {
+            allocation(&request["slurm"], timeout)?;
+            let check = rpc(
+                &settings["target"],
+                &json!({"action":"check","workdir":settings["target"]["workdir"]}),
+            )
+            .await?;
+            if check["slurmWorker"] != true {
+                return Err(CoreError::new(409, "Install a Slurm-capable worker first."));
+            }
+        }
         let records = self.records_for_writing(project).await?;
         let lock = self.records_lock(&records);
         let _writing = lock.lock().await;
@@ -363,14 +422,21 @@ impl Kernel {
         )
         .await?;
         let now = iso_time(now_millis());
-        let run = json!({ "schemaVersion": 1, "revision": 1, "id": id, "createdAt": now, "updatedAt": now, "status": "starting", "clientId": client,
+        let mut run = json!({ "schemaVersion": 1, "revision": 1, "id": id, "createdAt": now, "updatedAt": now, "status": "starting", "clientId": client,
             "experimentId": version["experimentId"], "versionId": version["id"], "kind": version.get("kind").cloned().unwrap_or(json!("evaluation")),
             "remote": settings["target"], "timeoutSeconds": timeout, "resumeFrom": request.get("resumeFrom"), "remoteConnection": "connecting", "warnings": [NOTE] });
+        if !request["slurm"].is_null() {
+            run["slurm"] = request["slurm"].clone()
+        }
+        if let Some(thread) = thread {
+            run["threadId"] = json!(thread);
+        }
+        asked.record(&mut run);
         let folder = Self::collection_folder(&records, "runs").await?.join(&id);
         tokio::fs::create_dir_all(&folder).await?;
         write_whole(&folder.join("run.json"), &pretty(&run)?).await?;
         self.follow_remote(project.to_owned(), id);
-        self.research_changed();
+        self.collection_changed("runs");
         Ok(run)
     }
 
@@ -391,7 +457,7 @@ impl Kernel {
         )
         .await?;
         self.wake_follower(id);
-        self.research_changed();
+        self.collection_changed("runs");
         Ok(run)
     }
 
@@ -422,11 +488,17 @@ impl Kernel {
                 match outcome {
                     Ok(true) => {
                         let _ = kernel.set_launch(&project, &id, None).await;
+                        if let Ok(run) = kernel.research_run(&project, &id).await {
+                            kernel.run_news(&project, &run).await;
+                        }
                         break;
                     }
                     Ok(false) => {}
                     Err(error) if final_remote_error(error.status) => {
                         let _ = kernel.remote_ended(&project, &id, &error).await;
+                        if let Ok(run) = kernel.research_run(&project, &id).await {
+                            kernel.run_news(&project, &run).await;
+                        }
                         break;
                     }
                     Err(_) => {
@@ -452,6 +524,22 @@ impl Kernel {
         let ledger = tokio::fs::read(self.store.root().join(LEDGER)).await.ok()?;
         let ledger: Value = serde_json::from_slice(&ledger).ok()?;
         ledger.get(format!("{project}/{id}")).cloned()
+    }
+
+    /// The runs launched from this computer that have not ended, each with its project.
+    pub(super) async fn remote_going(&self) -> Vec<(String, String)> {
+        let _reading = self.research.remote_ledger.lock().await;
+        let Ok(ledger) = tokio::fs::read(self.store.root().join(LEDGER)).await else {
+            return Vec::new();
+        };
+        let ledger: Value = serde_json::from_slice(&ledger).unwrap_or(Value::Null);
+        ledger
+            .as_object()
+            .into_iter()
+            .flat_map(|entries| entries.keys())
+            .filter_map(|key| key.split_once('/'))
+            .map(|(project, run)| (project.to_owned(), run.to_owned()))
+            .collect()
     }
 
     /// Records a remote launch, or forgets it once its run has ended.
@@ -512,7 +600,7 @@ impl Kernel {
             &pretty(&run)?,
         )
         .await?;
-        self.research_changed();
+        self.collection_changed("runs");
         Ok(())
     }
 
@@ -531,7 +619,7 @@ impl Kernel {
             &pretty(&run)?,
         )
         .await?;
-        self.research_changed();
+        self.collection_changed("runs");
         Ok(())
     }
 
@@ -589,8 +677,8 @@ impl Kernel {
         if !exchange.launched {
             let (run, version) = (&exchange.run, &exchange.version);
             // What the host must hold, so that it checks its own files against the version before it runs anything.
-            let expected = json!({ "number": version["number"], "git": version["git"], "changedFiles": version["changedFiles"], "inputs": version["inputs"], "cwd": version["cwd"], "seeds": version["seeds"], "sandbox": version.get("sandbox").cloned().unwrap_or(Value::Null), "envNames": version.get("envNames").cloned().unwrap_or_else(|| json!([])) });
-            exchange.request["start"] = json!({ "command": version["command"], "kind": run["kind"], "timeoutSeconds": run["timeoutSeconds"], "resumeFrom": run["resumeFrom"], "versionId": version["id"], "expected": expected });
+            let expected = json!({ "rebuiltFrom":version["rebuiltFrom"],"number": version["number"], "git": version["git"], "changedFiles": version["changedFiles"], "inputs": version["inputs"], "cwd": version["cwd"], "seeds": version["seeds"], "sandbox": version.get("sandbox").cloned().unwrap_or(Value::Null), "envNames": version.get("envNames").cloned().unwrap_or_else(|| json!([])) });
+            exchange.request["start"] = json!({ "slurm":run["slurm"],"command": version["command"], "kind": run["kind"], "timeoutSeconds": run["timeoutSeconds"], "resumeFrom": run["resumeFrom"], "versionId": version["id"], "expected": expected });
         }
         let response = rpc(&exchange.target, &exchange.request).await?;
         if !exchange.launched {
@@ -749,6 +837,9 @@ impl Kernel {
         let state = &response["state"];
         let remote_status = text(state, "status");
         current["remoteStatus"] = json!(remote_status);
+        if let Some(job) = state["slurmJobId"].as_str() {
+            current["slurmJobId"] = json!(job);
+        }
         current["remoteConnection"] = json!(if response["unresponsive"] == true {
             "unresponsive"
         } else {
@@ -810,6 +901,16 @@ impl Kernel {
                 .cloned()
                 .unwrap_or(json!([]));
             super::evidence::remote_finished(folder, version, state, &current).await;
+            // Checked as a run here is, now that its outputs are here and are what the host sealed. What was already said
+            // of it stays: that the source is the host's own.
+            let said = current["warnings"].as_array().cloned();
+            self.check_ended(project, id, version, folder, &current.clone())
+                .await
+                .record(&mut current);
+            if let (Some(mut said), Some(found)) = (said, current["warnings"].as_array()) {
+                said.extend(found.iter().cloned());
+                current["warnings"] = json!(said);
+            }
         } else if current.get("cancelRequested") != Some(&json!(true)) {
             current["status"] = json!(if remote_status == "starting" {
                 "starting"
@@ -818,7 +919,7 @@ impl Kernel {
             });
         }
         write_whole(&folder.join("run.json"), &pretty(&current)?).await?;
-        self.research_changed();
+        self.collection_changed("runs");
         Ok((complete, response["more"] == true))
     }
 }

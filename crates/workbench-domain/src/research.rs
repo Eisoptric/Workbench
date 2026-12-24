@@ -1,8 +1,19 @@
 //! Research records' rules, with no I/O: which kinds exist, what each must hold, and what makes two versions the same.
 //! `docs/research-contract.md` is the contract.
 use serde_json::{Map, Value, json};
+pub mod claims;
 pub mod comparison;
+pub mod python;
+pub mod queue;
 use sha2::{Digest, Sha256};
+
+/// A score as the number it is counted as: right is 1 and wrong is 0, a scorer's word is none. Every mean, comparison and
+/// check reads scores through this, so that a true or false score is not counted in one and missing from another.
+pub fn score_number(score: &Value) -> Option<f64> {
+    score
+        .as_f64()
+        .or_else(|| score.as_bool().map(|right| f64::from(u8::from(right))))
+}
 
 /// The version of the record format this runtime writes.
 pub const SCHEMA_VERSION: u64 = 1;
@@ -26,6 +37,7 @@ const RUNTIME_FIELDS: [&str; 7] = [
 pub fn id_prefix(collection: &str) -> Option<&'static str> {
     match collection {
         "questions" => Some("question"),
+        "studio" => Some("studio"),
         "hypotheses" => Some("hypothesis"),
         "experiments" => Some("experiment"),
         "findings" => Some("finding"),
@@ -171,6 +183,18 @@ fn check(collection: &str, fields: &Map<String, Value>) -> Result<(), String> {
     };
     match collection {
         "questions" => needs("title"),
+        "studio" => {
+            needs("title")?;
+            one_of("kind", &["paper", "figure", "report", "plan", "review"])?;
+            needs("content")?;
+            if fields["content"]
+                .as_str()
+                .is_some_and(|s| s.len() > 1024 * 1024)
+            {
+                return Err("Studio entries are limited to 1 MiB.".into());
+            }
+            Ok(())
+        }
         "experiments" => {
             needs("title")?;
             if fields.contains_key("kind") {
