@@ -253,6 +253,8 @@ export type Run = {
   automatic?: boolean;
   /** Started because tasks this chat started reported back: their chats' ids. */
   fromTasks?: string[];
+  /** The experiment runs and queues whose end started this turn. */
+  fromRuns?: string[];
   /** The project's check command after this turn's changes. */
   /** Before this turn, earlier turns were folded into the chat's summary to fit the model's context. */
   compacted?: { turns: number; at: string };
@@ -329,7 +331,7 @@ import type { SandboxSettings } from "./generated/SandboxSettings";
 export type { SandboxMode, SandboxSettings };
 /** Whether this computer can sandbox commands, with what, why not, and whether a setup run from the app would help (Windows). */
 /** What is still working in the runtime and would stop if it quit. */
-export type Activity = { chats: number; runs: number; commands: number };
+export type Activity = { chats: number; runs: number; commands: number; waiting?: number };
 
 export type SandboxStatus = { available: boolean; mechanism: string | null; reason: string | null; setup: boolean };
 export type RunMode = "agent" | "ask" | "plan";

@@ -301,7 +301,7 @@ export function General(props: {
           <SettingsRow>
             <RowText>
               <RowLabel>{t("Notifications")}</RowLabel>
-              <RowDescription>{t("A system notification when an agent finishes, fails or needs your approval while you are not looking at its chat. Click it to open the chat.")}</RowDescription>
+              <RowDescription>{t("A system notification when an agent finishes, fails or needs your approval, or when an experiment run or the queue ends, while you are in another app. Click it to open what it is about.")}</RowDescription>
             </RowText>
             <Switch checked={notify} aria-label={t("Notifications")} onCheckedChange={(next) => { setNotify(next); localStorage.setItem("workbench-notify", next ? "on" : "off"); }} />
           </SettingsRow>

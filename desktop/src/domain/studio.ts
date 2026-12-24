@@ -9,7 +9,8 @@ export interface Entry extends ResearchRecord {
   content: string;
 }
 
-export type Citation = { title: string; doi: string; authors: string; year: string; venue: string };
+/** A paper as a bibliographic service or a file describes it. The abstract, the link and the counts are there when known. */
+export type Citation = { title: string; doi: string; authors: string; year: string; venue: string; abstract?: string; url?: string; arxivId?: string; citedBy?: number };
 export type Paper = Citation & {
   dataset?: string;
   method?: string;
@@ -66,7 +67,8 @@ export function paperOf(entry: Entry): Paper | null {
     )
       return null;
     if (
-      ["dataset", "method", "metric", "result", "limits", "cites"].some((key) => item[key] !== undefined && typeof item[key] !== "string")
+      ["dataset", "method", "metric", "result", "limits", "cites", "abstract", "url", "arxivId"].some((key) => item[key] !== undefined && typeof item[key] !== "string") ||
+      (item.citedBy !== undefined && typeof item.citedBy !== "number")
     )
       return null;
     if (!Number.isSafeInteger(item.page) || item.page < 1 || !/^[a-zA-Z][\w-]*$/.test(item.key)) return null;
@@ -288,23 +290,6 @@ export function readCsl(content: string): Citation[] {
         ? r.author.map((a: Record<string, string>) => a?.literal || [a?.given, a?.family].filter(Boolean).join(" ")).join(" and ")
         : "",
     }));
-}
-
-/** Atom is parsed as XML only; no embedded markup is rendered or fetched. */
-export function arxivEntries(xml: string): Citation[] {
-  if (/<!DOCTYPE/i.test(xml)) throw new Error("Unexpected XML declaration");
-  const feed = new DOMParser().parseFromString(xml, "application/xml");
-  if (feed.querySelector("parsererror")) throw new Error("Invalid Atom response");
-  return [...feed.getElementsByTagNameNS("*", "entry")].slice(0, 40).map((entry) => {
-    const value = (tag: string) => entry.getElementsByTagNameNS("*", tag)[0]?.textContent?.trim() ?? "";
-    return {
-      title: value("title").replace(/\s+/g, " "),
-      authors: [...entry.getElementsByTagNameNS("*", "name")].map((v) => v.textContent).join(" and "),
-      year: value("published").slice(0, 4),
-      doi: doiOf(value("doi")),
-      venue: "arXiv " + value("id").split("/abs/").at(-1),
-    };
-  });
 }
 
 /** Deduplicate by identifier, falling back to title and year only when necessary. */

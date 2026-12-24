@@ -3,7 +3,6 @@ import { desktop } from "../../application/desktop.js";
 import { askAssistant } from "../../application/assistant-requests.js";
 import { t } from "../../domain/i18n.js";
 import {
-  arxivEntries,
   readCsl,
   newPapers,
   citationGroups,
@@ -170,8 +169,7 @@ export function Library(props: StudioProps) {
               void act(async () => {
                 const doi = doiOf(query);
                 const exact = provider === "crossref" && /^10\.\d+\//.test(doi);
-                const found = await service.literature(id, exact ? doi : query, exact, provider);
-                const items = found.atom ? arxivEntries(found.atom) : found.items;
+                const { items } = await service.literature(id, exact ? doi : query, exact, provider);
                 setResults(items);
                 return items.length ? "" : t("Nothing matches.");
               })
@@ -248,7 +246,7 @@ export function Library(props: StudioProps) {
                   <PaperRow
                     key={j}
                     title={item.title}
-                    note={[authorsText(item.authors), item.year, item.doi].filter(Boolean).join(" · ")}
+                    note={[authorsText(item.authors), item.year, item.doi || item.arxivId, item.citedBy ? t("cited by {count}", { count: item.citedBy }) : ""].filter(Boolean).join(" · ")}
                     onOpen={() => add(item)}
                   />
                 ));
@@ -334,7 +332,18 @@ export function Library(props: StudioProps) {
               <p className="flex flex-wrap gap-x-3 text-xs text-muted-foreground">
                 {draft.year || draft.venue ? <span>{[draft.year, draft.venue].filter(Boolean).join(" · ")}</span> : null}
                 {draft.doi ? <code>{draft.doi}</code> : null}
+                {draft.url ? (
+                  <a href={draft.url} target="_blank" rel="noreferrer" className="text-primary hover:underline">
+                    {draft.url.replace(/^https:\/\//, "")}
+                  </a>
+                ) : null}
               </p>
+              {draft.abstract ? (
+                <details className="mt-3" open={!pdf}>
+                  <summary>{t("Abstract")}</summary>
+                  <p className="mt-1.5 max-w-[68ch] text-sm leading-relaxed">{draft.abstract}</p>
+                </details>
+              ) : null}
               {options.length > (chosen ? 1 : 0) ? (
                 <Choice
                   className="mt-4 max-w-72"

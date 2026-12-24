@@ -36,6 +36,11 @@ export class NotebookService {
     return this.act(project, "restart", { path });
   }
 
+  /** Says that the notebook is no longer open. The runtime ends the kernel the person used in it, once the assistant's cells there are done. */
+  close(project: string, path: string): Promise<{ stopped: boolean }> {
+    return this.act(project, "stop", { path, closed: true });
+  }
+
   /** Stops the notebook's kernel; one it does not have is fine. */
   stop(project: string, path: string): Promise<{ stopped: boolean }> {
     return this.act(project, "stop", { path });

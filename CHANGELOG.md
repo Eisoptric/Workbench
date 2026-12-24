@@ -2,6 +2,103 @@
 
 The major changes in each Eisoptric Workbench release, for deciding whether to upgrade and what changes when you do. Every release is on [GitHub Releases](https://github.com/eisoptric/Workbench/releases) with its downloads, checksums and build provenance; versions below 1.0.0 are previews. Security fixes are also published as [GitHub security advisories](https://github.com/eisoptric/Workbench/security/advisories).
 
+## Unreleased
+
+### Security
+
+- The network log now also lists the pages the assistant opens with its web tool, the pages of the in-app browser's reader, and the downloads of Claude Code, Codex and uv, redirects included. These were missing since they moved into a shared library, though the README said every request was there.
+- Making a run's own copy of a version writes and removes nothing through a link, so a cloned repository cannot lead it out of that copy. A commit that has files under one of its own links is refused.
+- Freezing and starting an experiment no longer run a program that a repository's git settings name, such as `core.fsmonitor` or a filter of a repository inside the project.
+
+### Changed
+
+- **An older version runs again as it was frozen, whatever the project has become since.** Its files come from git and from the copies saved with it, so a queue goes on while you edit. The run says when the project had moved on. Only what a version keeps by its hash alone, such as data outside git and local weights, still has to be there unchanged, and the message names what is not. Experiments has a Run again button beside each version.
+- **A calmer, more modern look on every screen.** Warm grays in both themes, the Eisoptric pigments and a faint gradient behind the work area, with far fewer lines and boxes. One bar above the page holds the project and its research question. The sidebar marks only the page you are on. Pages share one width and one left edge, groups no longer sit in frames inside frames, and each screen has one filled button, for what the screen is for. Checkboxes, sliders, progress bars and the arrows of what opens in place are now the app's own, in both themes.
+- A state looks the same everywhere: a dot and a word, blue while something is going on, green when it is done, amber when it wants you, red when it went wrong, and violet for what the assistant wrote and nobody has signed off. Text keeps at least 4.5:1 contrast on every surface, and neighboring chart colors stay apart for color-blind readers.
+- Experiments starts with the runs and one experiment's record. What the next version will freeze, and comparing, importing, exporting and running elsewhere, are closed lines under it that say what they hold. Export and delete are in the ⋯ menu beside the experiment's name.
+- Mean scores are drawn from a zero line, so a negative score points the other way. Training curves have round numbers on their axes and show the step and value under the pointer. Figures name every model in full, also with eight or more of them, and have round values on their axis.
+- Times are short in lists, whole when you point at them, and written in the interface's language. Runs are named by their experiment and version instead of by their ID.
+- Display density moved from the title bar to Settings › General, and is still in Commands (⌘K), which now groups its commands.
+- Navigate six work areas with a project-specific question selector. Home shows recent results, pending decisions and issues. Inspect evidence without losing your place.
+- Filter, sort and select runs, compare score summaries, export a selection or open a paired comparison. Search and column choices stay on this device.
+- Read papers alongside local PDFs and notes. Select text to stage a quote or an assistant request. Review draft differences and handoff checks, collapse the sidebar and expand charts or tables.
+
+### Fixed
+
+- **Scores that are true or false are compared sample by sample.** They were left out as "not a number", so comparing by a scorer such as `correct` excluded every sample, while its mean was shown.
+- **The assistant reads what a notebook's cells give**: their output, errors with the traceback, and the newest picture when its model can see. It used to learn only that the kernel was busy or idle. Outputs are saved in the notebook's file as Jupyter does, as a change of that turn that you can take back. With the notebook open you see them come in while you go on typing, and your own unsaved edits are saved together with them; of two outputs of a cell the newer stay. In a task the notebook is the task's own copy.
+- **A notebook's kernel goes on while you look at another tab or screen.** It ended, with all it held in memory, as soon as you did. It ends when you close the notebook's tab, once the assistant's cells there are done, and what a cell gave meanwhile is there when you come back.
+- **A notebook that is read again from disk is no longer marked as not saved**, which kept later changes to it from showing. Opened while a cell runs, it shows that cell's output from the start, not its tail after last week's.
+- **Models on an API key or a local server get skills and starter programs whole.** Anything over 8,000 characters lost its middle: about 30 of the 70 skills were missing from the list, and 7 of the 9 programs did not run as copied. A skill whose description is written on the lines below `description:` is read too.
+- **A project with another repository inside it can be frozen**, such as a cloned benchmark or a submodule. It was refused with "Is a directory". The version names the repository with its commit and the files you changed in it, and a run is refused, by the file's name, when they are others by then. The evidence lists it as not fixed by the version.
+- **A script of the project can be started by its name**, such as `./run.sh`. It ended with "Permission denied", as the run's copy had lost the mark that it can be run.
+- A look in the Finder, or git's own notes in a cloned model, no longer count as changed data or weights.
+- A link that leads out of the project by a relative path, such as `data -> ../shared`, leads a run to the same place.
+- A run no longer stays on Starting for good when the chat that started it is stopped at that moment, and Stop works while a run is starting. A run whose end could not be saved, on a full disk say, no longer stays on Running until the app restarts. Removing a project stops its runs.
+- The assistant's turn ends with an error when something goes wrong inside the app, instead of standing there as working until you press Stop.
+- Results whose score column holds true and false can be imported. Only numbers were accepted.
+- **Runs over SSH and Slurm get the same checks as runs here** when they end: the planned estimate is recomputed from the sealed samples, and a different number of samples than last time gives a warning.
+- **On Linux, programs in the sandbox find the GPU.** The sandbox hid NVIDIA and AMD devices, so CUDA was missing in runs, notebooks, the environment check and the assistant's commands. The evidence lists the devices a run could use, and a choice of GPU such as `CUDA_VISIBLE_DEVICES` reaches the assistant's commands and, for AMD, runs too. The training and steering programs also use the GPU of Apple silicon.
+- **Figures and outputs can be saved from the app.** Export PNG, Export PDF and Download did nothing in the app's window. The file now goes to your Downloads folder, never over another one, and the app says so.
+- The switch for notifications in Settings › General turns them off. It did nothing before. Sub-agents no longer send notifications of their own, except when one waits for your decision.
+- A task you wrote to again reports its newest answer, not its first, and a chat that is busy with a later message is not started a second time by a report.
+- The evidence inspector counts both list and grouped input declarations, so frozen files no longer appear as undeclared.
+- Home no longer asks you to write down a question you already wrote. When the chosen question has no experiments, Experiments says so and offers to show them all, instead of saying none exist. In Deliverables, the evidence scope lists every question by its title and starts on the one you chose. In a narrow window, where the sidebar shows only icons, the area's name and its pages are in a row above the page.
+- Tasks lists a changed file by its whole name. The first one lost its first letter, for example EADME.md.
+- Messages about something that worked are no longer shown as errors. In a small window, the evidence inspector takes the assistant's place instead of covering the page, and the window no longer scrolls away as you move through a long list of samples.
+- Code selected in the editor stays readable in the dark theme, its find and go-to-line panels are in the interface's language, and Clear terminal no longer covers the output. Text selected in a paper keeps its line breaks.
+- Samples checks what differs against every run shown, not only the first. In Replay, the list follows the step that is playing.
+
+### Added
+
+- **A queue of runs that goes on without you looking.** Experiments, Compute lines up a version with several seeds. The app works through them whatever the window shows, side by side with a GPU each if you like, goes on past a failed one if you let it, and takes up again after a restart. A job's time limit leaves out the time the computer sleeps. Seeds are now versions of the same experiment instead of an experiment each. Before, the queue stopped as soon as you left the page. The assistant can queue runs too.
+- **You are told when an experiment run or a queue ends**, with a notification that opens it. The chat that started them hears as well and goes on with what you asked, without holding a turn open for hours.
+- **Check the figures in an answer or a report against your records.** Under an answer, and over a report in Deliverables, "Check the figures" says which numbers a run really has, which belong to a run the text does not name, and which are nowhere, with the nearest one there is. A number that is only among the settings or in a log, where a made-up one would be found too, is not counted as there. Averages over seeds are found, and what was not looked through is said. It also names cited runs that failed or changed. No model takes part. The assistant makes the same check before it hands in results.
+- **Get a second opinion on an answer.** A new chat that can only read takes the answer apart against the records: what they support, what they contradict and what is missing.
+- **The assistant finds papers and checks references by itself**, at arXiv, OpenAlex, Semantic Scholar and Crossref, with abstracts and links. It checks that each reference exists before writing it down, by DOI, arXiv identifier or title. The library shows abstracts and links too, looks for every word on arXiv instead of any, and finds preprints and data sets by their DOI.
+- **A run records its Python and all its packages** when the command shows which Python that is, with the commit of a package installed from git. After `conda run`, `conda activate` or `module load` it cannot tell, and says how to name it. When a run's packages are not those of the experiment's last one, it says which changed, and a comparison of two runs names what differs: a library can move a score by itself. This works for runs over SSH too.
+- The assistant can rent a GPU machine on GPUtw for a run, connect it as the project's remote host, set it up and stop it afterwards. Add your GPUtw API key in Environment; it stays in the app and is sent only to GPUtw. Every rental waits for your approval in the chat, in every mode including Agent, and every machine stops itself after at most a day. Environment lists the machines it rented, with their hourly price, and can stop them. Remote hosts can now be written as `ssh://user@host:port`.
+- For Google Colab, the assistant prepares a notebook you open and run there, and imports its results back marked as imported. Colab offers no way for the app to start a runtime or sign in to one.
+- Search OpenAlex, arXiv or Semantic Scholar on request, bring in Zotero CSL JSON and compare paper evidence. Branch a question, log decisions and check published table cells against a frozen run.
+- Turn Python notebooks into reviewable experiments. Schedule bounded seed sweeps locally, over SSH or through a Slurm worker. Share procedures as inert templates.
+- Review a manuscript with up to six independent chats, attach comments to saved versions, record supplementary runs and export point-by-point replies.
+
+### Fixed
+
+- Figures for the declared paired metric now use the same asymmetric percentile bounds as the sealed score check. Missing checks leave the planned interval unavailable. Saved figures retain the method and sample hash for review and insertion into LaTeX tables.
+
+- Freeze paired bootstrap specifications, independently check local sealed scores, and sign off corrected estimates with a reviewer and reason. Study progress separates evidence and human review.
+- Preview archived source hashes, rebuild self-contained studies in a new folder and run them separately. Reports can follow one question. Samples can retain counterexamples with quality and direction.
+- Review grouped literature attachments, original Markdown manuscripts, small-effect values and compact tool histories. Model changes refresh the open assistant and authorized hypothesis changes carry revision details.
+
+- Workbench can use an existing Codex CLI login when the runtime operator explicitly selects its executable. The app leaves login management to that CLI.
+- Studio runs an editable research plan in a new Auto chat, with optional Crossref searches and two independent read-only reviews. Save reports, follow their evidence and export project bundles.
+- Compare papers, check quoted passages, version figures and compile LaTeX beside its PDF. Replay project records and chat actions, run single-option ablations and follow SSH jobs from the same project.
+
+### Security
+
+- Updated DOMPurify to 3.5.1 for HTML sanitization and serde_json to 1.0.157 for JSON parsing.
+
+### Fixed
+
+- With Crossref enabled, Studio checks citations in newly archived Markdown reports linked in the final answer, even if the assistant only gives a short summary in chat.
+- Studio tells the assistant how to keep shared sample inputs separate from the intervention so valid comparisons survive pairing.
+- On a new project, the research assistant can check the system Python version for standard-library experiments without changing the interpreter. Selecting an interpreter still needs approval.
+- Crossref searches and DOI checks wait and retry after temporary rate limits or gateway errors.
+- Studio keeps reviewer instructions separate from the final report task, including on resume. It recognizes DOI links in Markdown and omits page numbers for references without a local paper.
+- Resizing a window keeps the editor and sample review readable. The assistant opens over the workspace in small windows and keeps unsent text when closed.
+- Home keeps text typed while a question or hypothesis is being saved. The command palette keeps keyboard selections visible and waits for text composition to finish.
+- Workspace keeps edits made during a save or a background reload. Switching files or chats no longer lets a late reply replace the new view.
+- Live experiments keep the sample pages and selection you were reading. Training charts pick up the final metrics even when the run finishes during a refresh.
+
+### Changed
+
+- Tasks groups the conversation, changed files and activity in one view. Search tasks by title or branch, and search loaded samples by ID.
+- Experiments puts the experiment picker and tools above the results. Remote setup in Environment expands on demand.
+- The desktop app now uses Eisoptric’s Vellum and Nocturne palettes and locally bundled typefaces. Home puts the workspace and sample review first and shows progress through the first study.
+- Chat shares one live stream per active turn. Workspace and Experiments reload only the affected lists when the runtime identifies what changed.
+- Long training charts keep peaks and dips while limiting the number of points drawn. Drafts are written in batches while typing.
+
 ## 0.7.1 (2026-11-23)
 
 ### Changed

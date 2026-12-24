@@ -9,6 +9,7 @@ import { classes } from "../ui/base/classes.js";
 import { Textarea } from "../ui/base/Textarea.js";
 import { SendMark, StopMark } from "../ui/Icons.js";
 import { FormattedOutput } from "../FormattedOutput.js";
+import { ClaimsCheck } from "../ClaimsCheck.js";
 import { RunChangesCard } from "../RunChanges.js";
 import { RunSteps, turnState, WaitingSteps } from "../RunSteps.js";
 import { shownPlace, startGuide } from "../shell/Guide.js";
@@ -21,17 +22,19 @@ export const CONVERSATION = "mx-auto w-full max-w-[760px] min-w-0";
  */
 export const TURNS = "flex min-h-full w-full flex-col gap-6 supports-[width:1cqw]:w-[100cqw]";
 
-/** One message and what came of it: its steps and approvals, its changes, and the answer. */
-export function Turn(props: { run: Run; onComment?: (text: string) => void }) {
+/** One message and what came of it: its steps and approvals, its changes, and the answer. In a project its figures can be checked. */
+export function Turn(props: { run: Run; projectId?: string; onComment?: (text: string) => void; onSecondOpinion?: (answer: string) => void }) {
   const { run } = props;
   const details = [shownSources(run.input), run.mode === "ask" ? t("Reads only") : ""].filter(Boolean).join(" · ");
   const guide = guideIn(run.output ?? "");
   return (
     <article className={classes(CONVERSATION, "flex flex-none flex-col gap-3 text-sm")}>
-      {run.fromTasks?.length ? (
-        // Not the person's message: tasks this chat started reported back, and the assistant was told.
+      {run.fromTasks?.length || run.fromRuns?.length ? (
+        // Not the person's message: what this chat started reported back, and the assistant was told.
         <div className="min-w-0 rounded-lg bg-card px-3 py-2 text-xs whitespace-pre-wrap [overflow-wrap:anywhere]" role="note">
-          <div className="mb-0.5 font-medium text-muted-foreground">{run.fromTasks.length === 1 ? t("A task reported back") : t("{count} tasks reported back", { count: run.fromTasks.length })}</div>
+          <div className="mb-0.5 font-medium text-muted-foreground">
+            {run.fromTasks?.length ? (run.fromTasks.length === 1 ? t("A task reported back") : t("{count} tasks reported back", { count: run.fromTasks.length })) : t("What this chat started has ended")}
+          </div>
           <p>{shownInput(run.input)}</p>
         </div>
       ) : (
@@ -49,6 +52,11 @@ export function Turn(props: { run: Run; onComment?: (text: string) => void }) {
             <Button variant="outline" size="small" className="mt-3 h-auto min-h-7 max-w-full whitespace-normal" title={guide.places.map((place) => shownPlace(place).title).join(", ")} onClick={() => startGuide(guide.places)}>
               {guide.places.length === 1 ? t("Show me: {place}", { place: shownPlace(guide.places[0]).title }) : t("Walk me through it ({count} steps)", { count: guide.places.length })}
             </Button>
+          ) : null}
+          {props.projectId && run.status === "completed" ? (
+            <div className="mt-2 empty:hidden">
+              <ClaimsCheck projectId={props.projectId} text={guide.text} onSecondOpinion={props.onSecondOpinion ? () => props.onSecondOpinion?.(guide.text) : undefined} />
+            </div>
           ) : null}
         </div>
       ) : isBusy(run) || run.status === "waiting_approval" ? null : run.status === "failed" ? (

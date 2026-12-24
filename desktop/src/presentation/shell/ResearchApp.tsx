@@ -246,8 +246,29 @@ export function ResearchApp() {
   // Closing the window (outside macOS, where that quits) asks first while something still works, since quitting stops it.
   useEffect(() => window.workbenchDesktop?.onCloseRequested?.(() => void confirmQuit()), []);
 
-  // A notification about a task opens Tasks.
-  useEffect(() => window.workbenchDesktop?.onOpenThread?.(() => go("Tasks")), [go]);
+  // A file the interface saves goes to the Downloads folder, which nothing in the window shows.
+  useEffect(
+    () =>
+      window.workbenchDesktop?.onDownloaded?.(({ name, saved }) => {
+        if (saved) notify(t("Saved in Downloads: {name}", { name }), "good");
+        else notify(t("Could not save {name}", { name }));
+      }),
+    [notify],
+  );
+
+  // A notification about a task opens Tasks, and one about a run or a queue its project's experiments.
+  useEffect(
+    () =>
+      window.workbenchDesktop?.onOpenThread?.((opened) => {
+        if (opened.threadId || !opened.projectId) return go("Tasks");
+        const { projectId: project, experimentId } = opened;
+        void chooseProject(project).then(() => {
+          if (experimentId) desktop.research.open(project, { kind: "experiment", experimentId });
+          go("Experiments");
+        });
+      }),
+    [go],
+  );
 
   async function addProject() {
     try {

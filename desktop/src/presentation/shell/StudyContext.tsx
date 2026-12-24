@@ -18,7 +18,7 @@ const names = ["questions", "hypotheses", "runs", "versions", "experiments", "fi
 export interface Inspection {
   runId: string;
   field?: string;
-  value?: number;
+  value?: number | boolean;
   sampleId?: string;
 }
 type SharedLists = ReturnType<typeof useResearchLists<(typeof names)[number]>>;
@@ -195,7 +195,7 @@ function Inspector({ run, project, target }: { run: ExperimentRun; project: stri
       {target.field && (
         <p className="mt-2 text-xs text-muted-foreground">
           {[target.sampleId, target.field].filter(Boolean).join(" · ")}
-          <strong className="proof-number text-foreground">{target.value}</strong>
+          <strong className="proof-number text-foreground">{typeof target.value === "boolean" ? String(target.value) : target.value}</strong>
         </p>
       )}
       <p className="mt-1 text-xs text-muted-foreground" title={analysisStatus(run, scope.findings, true)}>

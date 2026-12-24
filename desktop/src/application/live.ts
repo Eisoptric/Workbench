@@ -1,5 +1,6 @@
 import type { RuntimeClient } from "../infrastructure/runtime-client.js";
 import type { AgentBrowserFrame, AgentBrowserState, PointerPlace, Run } from "../domain/model.js";
+import type { Notice } from "../domain/workbench.js";
 
 /** What the runtime's /events stream says after a change: the runs that changed, and whether anything else did. */
 export type LiveChange = { runs: { id: string; threadId?: string; agentId: string; status: string; parentRunId?: string }[]; other: boolean };
@@ -12,6 +13,7 @@ export class LiveService {
   private readonly listeners = new Set<(change: LiveChange) => void>();
   private readonly statusListeners = new Set<(connected: boolean) => void>();
   private readonly researchListeners = new Set<(collections?: string[]) => void>();
+  private readonly noticeListeners = new Set<(notice: Notice) => void>();
   private controller: AbortController | null = null;
   connected = false;
 
@@ -49,6 +51,8 @@ export class LiveService {
             } else if (event === "research") {
               const collections = (data as { collections?: string[] })?.collections;
               for (const listener of this.researchListeners) listener(collections);
+            } else if (event === "notice") {
+              for (const listener of this.noticeListeners) listener(data as Notice);
             }
           }, controller.signal);
         } catch {
@@ -81,6 +85,15 @@ export class LiveService {
     this.start();
     return () => {
       this.researchListeners.delete(receive);
+    };
+  }
+
+  /** Calls `listener` when the runtime gives notice of something that ended or needs the person; returns the unsubscribe. */
+  onNotice(listener: (notice: Notice) => void): () => void {
+    this.noticeListeners.add(listener);
+    this.start();
+    return () => {
+      this.noticeListeners.delete(listener);
     };
   }
 

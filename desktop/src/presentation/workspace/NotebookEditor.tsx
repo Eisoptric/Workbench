@@ -4,24 +4,28 @@ import { t } from "../../domain/i18n.js";
 import {
   variableCell,
   addCell,
-  applyKernelEvent,
-  clearAllOutputs,
+  clearedNotebook,
   deleteCell,
   editCell,
+  hearKernelEvent,
   kernelStateLabel,
   moveCell,
+  newestOutputs,
   nextKernelStatus,
   notebookLanguage,
   outputView,
   parseNotebook,
+  readAt,
   runnableCells,
   runStatusNote,
   serializeNotebook,
+  shownCell,
   type KernelEvent,
   type KernelStatus,
+  type NewestOutputs,
   type Notebook,
   type NotebookCell,
-  type PendingClears,
+  type OpenNotebook,
 } from "../../domain/notebook.js";
 import type { Screen } from "../shell/navigation.js";
 import { Button } from "../ui/base/Button.js";
@@ -58,14 +62,34 @@ const STATE_MARKS: Record<KernelStatus["state"], string> = {
   failed: "health-warning",
 };
 
-/** The document being edited: `generation` moves on when it is read again from the file. */
-interface Document {
-  generation: number;
-  notebook: Notebook;
-  clears: PendingClears;
+/**
+ * How far the kernel's events were taken in when a notebook's tab was left, by project and path. The kernel goes on without
+ * it, and what it gave meanwhile is taken in from there when the person comes back.
+ */
+const leftAt = new Map<string, { kernel: string; next: number }>();
+
+/** A notebook's tab was closed: the runtime ends the kernel the person used in it, once the assistant's cells there are done. */
+export function closeNotebook(projectId: string, path: string): void {
+  leftAt.delete(`${projectId}/${path}`);
+  void service.close(projectId, path).catch(() => {});
 }
 
-/** A notebook's cells, edited in place and run in a kernel the runtime holds for as long as this is open. A file that is not a notebook opens as text. */
+/** The document being edited: `generation` moves on when it is read again from the file. */
+interface Document extends OpenNotebook {
+  generation: number;
+  /** When the text of each cell was read, which its editor goes by. */
+  read: Record<string, number>;
+}
+
+/** What was read from a file as the document to edit, going on from the one before when there was one. */
+function opened(result: ReturnType<typeof parseNotebook>, generation: number, before: Document | null = null, running: string | null = null): Document | null {
+  if (!("notebook" in result)) return null;
+  // The file has what the assistant's runs gave, but for one that is still going.
+  const assisted = before?.assisted.filter((cell) => cell.key === running) ?? [];
+  return { generation, notebook: result.notebook, read: readAt(before, result.notebook, generation), assisted, cleared: [], clears: before?.clears ?? new Set() };
+}
+
+/** A notebook's cells, edited in place and run in a kernel the runtime holds for as long as its tab is open. A file that is not a notebook opens as text. */
 export function NotebookEditor(props: {
   projectId: string;
   path: string;
@@ -76,10 +100,12 @@ export function NotebookEditor(props: {
   onSelection: (selection: { text: string; line: number } | null) => void;
   notify: (message: string) => void;
   go: (screen: Screen) => void;
+  /** Kept at whose outputs of each cell are the newest, for a save that meets a newer file. */
+  newest: { current: NewestOutputs };
 }) {
-  const { projectId, path, generation, initialContent, onChange, notify } = props;
+  const { projectId, path, generation, initialContent, onChange, notify, newest } = props;
   const [reading, setReading] = useState(() => ({ generation, result: parseNotebook(initialContent) }));
-  const [document, setDocument] = useState<Document | null>(() => ("notebook" in reading.result ? { generation, notebook: reading.result.notebook, clears: new Set() } : null));
+  const [document, setDocument] = useState<Document | null>(() => opened(reading.result, generation));
   const [status, setStatus] = useState<KernelStatus>(NO_KERNEL);
   const [problem, setProblem] = useState<string | null>(null);
   const [cellNotes, setCellNotes] = useState<Record<string, string>>({});
@@ -87,51 +113,59 @@ export function NotebookEditor(props: {
   const following = useRef<{ kernel: string; stop: AbortController } | null>(null);
   const waiting = useRef<KernelEvent[]>([]);
   const timer = useRef<number | undefined>(undefined);
-  /** The kernel's newest state, which events arrive in the light of. */
-  const latestState = useRef<KernelStatus["state"]>("none");
+  /** The kernel's newest state, which events arrive in the light of, and the number its next event will have. */
+  const latest = useRef<KernelStatus>(NO_KERNEL);
+  const next = useRef(0);
+  /** What the editor holds now, for an event to be compared with. */
+  const shown = useRef(document);
+  shown.current = document;
+  newest.current = document ? newestOutputs(document) : new Map();
+  /** The assistant's runs of code that is not the cell's they go by. */
+  const looks = useRef(new Set<number>());
 
   // The file changed under the editor, and the person took the new one. The kernel carries on.
   useEffect(() => {
     if (reading.generation === generation) return;
     const result = parseNotebook(initialContent);
     setReading({ generation, result });
-    const notebook = "notebook" in result ? result.notebook : null;
-    saved.current = notebook;
-    setDocument(notebook ? { generation, notebook, clears: new Set() } : null);
+    saved.current = "notebook" in result ? result.notebook : null;
+    setDocument((current) => opened(result, generation, current, latest.current.running ?? null));
     setCellNotes({});
   }, [generation, initialContent, reading.generation]);
 
   // What changed goes to the workspace, which saves it. What was only read has not changed.
   const notebook = document?.notebook ?? null;
+  const current = document?.generation === generation;
   useEffect(() => {
-    if (!notebook || notebook === saved.current) return;
+    // What the file replaced is not a change, though it is still here until the new one has been read.
+    if (!notebook || !current || notebook === saved.current) return;
     saved.current = notebook;
     onChange(serializeNotebook(notebook));
-  }, [notebook, onChange]);
+  }, [notebook, current, onChange]);
 
   // Shows the events gathered so far, together.
   const flush = useCallback(() => {
     timer.current = undefined;
     const events = waiting.current;
     waiting.current = [];
-    setDocument((current) => {
-      if (!current) return current;
-      let next = { notebook: current.notebook, clears: current.clears };
-      for (const event of events) next = applyKernelEvent(next.notebook, next.clears, event);
-      return { ...current, ...next };
-    });
+    setDocument((current) => (current ? { ...current, ...events.reduce<OpenNotebook>(hearKernelEvent, current) } : current));
   }, []);
 
   // One event from the kernel: its state at once, what it means for the cells soon after.
   const hear = useCallback(
     (event: KernelEvent) => {
       setStatus((current) => nextKernelStatus(current, event));
-      if (event.type === "state") latestState.current = event.state;
+      if (event.type !== "gap") next.current = event.seq + 1;
+      if (event.type === "state") latest.current = event;
       if (event.type === "gap") notify(t("Some of this notebook's output was missed while the connection was down."));
-      if (event.type === "started") setCellNotes(({ [event.cell]: _, ...rest }) => rest);
-      if (event.type === "finished") {
+      if (event.type === "started") {
+        const own = shown.current?.notebook.cells.some((cell) => cell.key === event.cell && cell.source === event.code);
+        if (event.by === "assistant" && !own && event.run !== undefined) looks.current.add(event.run);
+        else setCellNotes(({ [event.cell]: _, ...rest }) => rest);
+      }
+      if (event.type === "finished" && !(event.run !== undefined && looks.current.delete(event.run))) {
         // A kernel that cannot run says why above the cells, which is the reason for each of them.
-        const note = latestState.current === "missing" || latestState.current === "failed" ? null : runStatusNote(event.status);
+        const note = latest.current.state === "missing" || latest.current.state === "failed" ? null : runStatusNote(event.status);
         if (note) setCellNotes((current) => ({ ...current, [event.cell]: note }));
       }
       waiting.current.push(event);
@@ -149,6 +183,7 @@ export function NotebookEditor(props: {
       const stop = new AbortController();
       const kernel = view.kernel;
       following.current = { kernel, stop };
+      next.current = from;
       void service.follow(projectId, path, kernel, from, hear, stop.signal).finally(() => {
         if (following.current?.kernel === kernel) following.current = null;
       });
@@ -156,21 +191,44 @@ export function NotebookEditor(props: {
     [hear, path, projectId],
   );
 
-  // A kernel this notebook already has, after the window reloaded. Closing the notebook stops it.
+  // The assistant may start a kernel for this notebook while it is open.
   useEffect(() => {
+    let live = true;
+    const stopListening = desktop.live.onResearchChange(() => {
+      if (following.current) return;
+      void service
+        .status(projectId, path)
+        .then((view) => {
+          if (live && view.kernel) adopt(view, view.runningFrom ?? view.seq);
+        })
+        .catch(() => {});
+    }, "kernels");
+    return () => {
+      live = false;
+      stopListening();
+    };
+  }, [adopt, path, projectId]);
+
+  // A kernel this notebook already has, when its tab was left for a while or the window reloaded.
+  useEffect(() => {
+    const place = `${projectId}/${path}`;
     let live = true;
     void service
       .status(projectId, path)
       .then((view) => {
-        if (live && view.kernel) adopt(view, view.seq);
+        if (!live || !view.kernel) return;
+        const left = leftAt.get(place);
+        // Or else from where the running cell began, so that what it has given so far is not taken for the end of an earlier run.
+        adopt(view, left?.kernel === view.kernel ? left.next : (view.runningFrom ?? view.seq));
       })
       .catch(() => {});
     return () => {
       live = false;
+      // Events that wait to be shown together are not in the notebook yet.
+      if (following.current) leftAt.set(place, { kernel: following.current.kernel, next: next.current - waiting.current.length });
       following.current?.stop.abort();
       following.current = null;
       window.clearTimeout(timer.current);
-      void service.stop(projectId, path).catch(() => {});
     };
     // Only when the notebook opens: the workspace gives each notebook its own editor.
   }, []);
@@ -191,6 +249,7 @@ export function NotebookEditor(props: {
   };
 
   const change = (update: (current: Notebook) => Notebook) => setDocument((current) => (current ? { ...current, notebook: update(current.notebook) } : current));
+  const clear = () => setDocument((current) => (current ? clearedNotebook(current) : current));
 
   if (!document || !notebook) {
     return (
@@ -245,7 +304,7 @@ export function NotebookEditor(props: {
               onClick={() =>
                 void ask(async () => {
                   if (held) await service.stop(projectId, path);
-                  change(clearAllOutputs);
+                  clear();
                   return service.run(projectId, path, runnableCells(notebook));
                 })
               }
@@ -268,7 +327,7 @@ export function NotebookEditor(props: {
               {t("Stop")}
             </MenuItem>
             <div className="my-1 h-px bg-foreground/10" />
-            <MenuItem onClick={() => change(clearAllOutputs)}>{t("Clear outputs")}</MenuItem>
+            <MenuItem onClick={clear}>{t("Clear outputs")}</MenuItem>
             <MenuItem
               disabled={!canRun}
               onClick={() =>
@@ -302,10 +361,10 @@ export function NotebookEditor(props: {
         {notebook.cells.map((cell, index) => (
           <Cell
             key={cell.key}
-            cell={cell}
+            cell={shownCell(cell, document.assisted)}
             position={index + 1}
             total={notebook.cells.length}
-            documentKey={`${document.generation}:${cell.key}`}
+            documentKey={`${document.read[cell.key] ?? document.generation}:${cell.key}`}
             state={status.running === cell.key ? "running" : status.queued.includes(cell.key) ? "queued" : null}
             note={cellNotes[cell.key] ?? null}
             canRun={canRun}

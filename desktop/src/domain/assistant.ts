@@ -36,6 +36,11 @@ export const REVIEW_REQUESTS: { label: string; prompt: string }[] = [
   { label: t("Is the scorer right?"), prompt: "Say whether the scorer's result on this sample is justified by the output, and what it may have missed." },
 ];
 
+/** What a new chat is asked when a second opinion on another chat's answer is wanted. The answer goes along as data. */
+export const SECOND_OPINION =
+  "Check the attached answer, from another chat, against this project's records. Look up its figures with research_read what=claims, and read the runs and samples it rests on yourself. " +
+  "Say what the records support, what they contradict, what would make its conclusion wrong and what is missing, with the run IDs you read. Change nothing. Write in the language of the answer.";
+
 /** A context block for selected code. */
 export function selectionContext(file: string, line: number, text: string): string {
   return hiddenContext(`${file} from line ${line}`, `The user selected this in ${file}, starting at line ${line}:\n\n${text}`);

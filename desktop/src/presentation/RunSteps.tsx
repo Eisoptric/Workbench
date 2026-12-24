@@ -160,11 +160,19 @@ function ThoughtRow(props: { thought: RunThought }) {
   );
 }
 
+/** Whether a step's picture is one a notebook's cells drew, not the screen. */
+const isDrawing = (action: RunAction) => action.toolId === "research_notebook" || action.toolId === "research_read";
+
+/** The picture a step's result carries: a screenshot, or what a notebook's cells drew. */
 function getScreenshotImage(action: RunAction): string | null {
+  const result: unknown = action.result;
+  if (isDrawing(action)) {
+    const image = result && typeof result === "object" ? (result as { image?: unknown }).image : null;
+    return typeof image === "string" && image.startsWith("data:image/") ? image : null;
+  }
   if (action.toolId !== "computer_screenshot" && !action.toolId.includes("screenshot")) {
     return null;
   }
-  const result: unknown = action.result;
   if (!result) return null;
   if (typeof result === "string") return result.startsWith("data:image/") ? result : null;
   const res = result as Record<string, unknown>;
@@ -188,13 +196,13 @@ function sanitizeResultForDisplay(val: unknown): unknown {
   if (!val || typeof val !== "object") return val;
   const clone = { ...(val as Record<string, unknown>) };
   if (typeof clone.image === "string" && clone.image.startsWith("data:image/")) {
-    clone.image = "[screenshot image shown above]";
+    clone.image = "[picture shown above]";
   }
   if (typeof clone.screenshot === "string" && clone.screenshot.startsWith("data:image/")) {
-    clone.screenshot = "[screenshot image shown above]";
+    clone.screenshot = "[picture shown above]";
   }
   if (typeof clone.base64 === "string") {
-    clone.base64 = "[screenshot image shown above]";
+    clone.base64 = "[picture shown above]";
   }
   return clone;
 }
@@ -364,22 +372,22 @@ function ActionRow(props: { runId: string; action: RunAction; restorable?: boole
 
       {props.children}
 
-      {/* Screenshot displayed right below Called computer_screenshot */}
+      {/* What the step saw, right below it */}
       {recording ? <RecordingPlayer runId={props.runId} name={recording.name} frames={recording.frames} seconds={recording.seconds} /> : null}
       {screenshotImg ? (
         <div
           className="group/shot relative my-1 h-[85px] w-[140px] cursor-zoom-in overflow-hidden rounded-md"
           role="button"
           tabIndex={0}
-          aria-label={t("View full screenshot")}
+          aria-label={t("View the full picture")}
           onKeyDown={activateOnKey}
           onClick={() => setModalOpen(true)}
-          title={t("Click to view full screenshot")}
+          title={t("Click to view the full picture")}
         >
           <img
             src={screenshotImg}
-            alt={t("Computer Screenshot")}
-            className="block size-full bg-black object-cover"
+            alt={isDrawing(action) ? t("Picture from the notebook") : t("Computer Screenshot")}
+            className={classes("block size-full", isDrawing(action) ? "bg-white object-contain" : "bg-black object-cover")}
             loading="lazy"
           />
           <span className="pointer-events-none absolute right-1 bottom-1 rounded-sm bg-black/75 px-1.5 text-2xs font-medium text-white group-hover/shot:bg-black">{t("Zoom")}</span>
@@ -388,9 +396,9 @@ function ActionRow(props: { runId: string; action: RunAction; restorable?: boole
 
       <Dialog open={modalOpen && Boolean(screenshotImg)} onOpenChange={(next) => { if (!next) setModalOpen(false); }}>
         <DialogContent className="w-auto max-w-[90vw] gap-0 overflow-hidden bg-black! p-0 sm:max-w-[90vw]">
-          <DialogTitle className="sr-only">{t("Screenshot")}</DialogTitle>
-          {screenshotImg ? <img className="block max-h-[90vh] max-w-[90vw] object-contain" src={screenshotImg} alt={t("Screenshot full view")} /> : null}
-          <Button variant="ghost" size="icon" className="absolute top-2.5 right-2.5 rounded-full bg-black/60 text-white enabled:hover:bg-black/80" aria-label={t("Close screenshot")} onClick={() => setModalOpen(false)}>
+          <DialogTitle className="sr-only">{isDrawing(action) ? t("Picture from the notebook") : t("Computer Screenshot")}</DialogTitle>
+          {screenshotImg ? <img className={classes("block max-h-[90vh] max-w-[90vw] object-contain", isDrawing(action) && "bg-white")} src={screenshotImg} alt={t("The full picture")} /> : null}
+          <Button variant="ghost" size="icon" className="absolute top-2.5 right-2.5 rounded-full bg-black/60 text-white enabled:hover:bg-black/80" aria-label={t("Close the picture")} onClick={() => setModalOpen(false)}>
             <CloseMark />
           </Button>
         </DialogContent>

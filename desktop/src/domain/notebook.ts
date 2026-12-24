@@ -167,15 +167,21 @@ export function parseNotebook(text: string): NotebookReading {
   const place = findCells(text);
   if (!place || place.items.length !== parsed.cells.length) return { problem: t("Its list of cells could not be found.") };
 
+  const ids = new Set((parsed.cells as unknown[]).map((raw) => (isObject(raw) ? raw.id : undefined)));
   const seen = new Set<string>();
   let nextKey = 0;
+  // A number never makes a key that is another cell's id.
+  const numbered = () => {
+    do nextKey += 1; while (ids.has(`cell-${nextKey}`));
+    return `cell-${nextKey}`;
+  };
   const originalCells: string[] = [];
   const cells = (parsed.cells as unknown[]).map((raw, index) => {
     const [from, to] = place.items[index] as [number, number];
     const cellText = text.slice(from, to);
     originalCells.push(cellText);
     const id = isObject(raw) && typeof raw.id === "string" ? raw.id : "";
-    const key = id && !seen.has(id) ? id : `cell-${(nextKey += 1)}`;
+    const key = id && !seen.has(id) ? id : numbered();
     seen.add(key);
     return readCell(raw, cellText, key);
   });
@@ -244,7 +250,8 @@ export function editCell(notebook: Notebook, key: string, source: string): Noteb
 
 /** A new empty cell after `after`, or first without one. A notebook whose format has cell ids gives it one. */
 export function addCell(notebook: Notebook, kind: "code" | "markdown", after: string | null, makeId: () => string = () => globalThis.crypto.randomUUID()): { notebook: Notebook; key: string } {
-  const number = notebook.nextKey + 1;
+  let number = notebook.nextKey + 1;
+  while (notebook.cells.some((cell) => cell.key === `cell-${number}`)) number += 1;
   const hasIds = notebook.nbformatMinor >= 5;
   const id = hasIds ? makeId() : null;
   const key = id ?? `cell-${number}`;
@@ -301,13 +308,22 @@ function withOutput(outputs: unknown[], output: unknown): unknown[] {
 /** How a run of a cell ended. */
 export type CellRunStatus = "ok" | "error" | "aborted" | "skipped" | "dead";
 
+/** Which run of a cell an event is about: its number, and who asked for it when it was not the person. */
+interface OfRun {
+  seq: number;
+  cell: string;
+  run?: number;
+  by?: "assistant";
+}
+
 /** What the runtime says about a notebook's kernel. `docs/research-contract.md` has the same list. */
 export type KernelEvent =
   | ({ type: "state"; seq: number } & KernelStatus)
-  | { type: "started"; seq: number; cell: string }
-  | { type: "output"; seq: number; cell: string; output: unknown }
-  | { type: "clear"; seq: number; cell: string; wait: boolean }
-  | { type: "finished"; seq: number; cell: string; status: CellRunStatus; count: number | null }
+  /** `code` is what the assistant ran, which may not be what the cell has. */
+  | ({ type: "started"; code?: string } & OfRun)
+  | ({ type: "output"; output: unknown } & OfRun)
+  | ({ type: "clear"; wait: boolean } & OfRun)
+  | ({ type: "finished"; status: CellRunStatus; count: number | null } & OfRun)
   | { type: "ended"; seq: number }
   | { type: "gap" };
 
@@ -319,6 +335,8 @@ export interface KernelStatus {
   message?: string | null;
   missing: string[];
   running?: string | null;
+  /** The number of the event the running cell began with. */
+  runningFrom?: number | null;
   queued: string[];
   seq: number;
 }
@@ -350,6 +368,118 @@ export function applyKernelEvent(notebook: Notebook, clears: PendingClears, even
     default:
       return { notebook, clears };
   }
+}
+
+/** An open notebook with what its kernel gives: the person's runs change it, and the assistant's are shown beside it. */
+export interface OpenNotebook {
+  notebook: Notebook;
+  /** The cells the assistant has run, with what that gave. The runtime saves it in the file, so it is no edit of the person's. */
+  assisted: NotebookCell[];
+  /** The cells whose outputs from the assistant's runs the person has cleared since. */
+  cleared: string[];
+  clears: PendingClears;
+}
+
+/** Whose outputs of a cell are the newest, by the cell's key, where that is known. */
+export type NewestOutputs = ReadonlyMap<string, "mine" | "theirs">;
+
+/** What an open notebook knows of that, for a save that meets a newer file: the assistant ran a cell last, or the person cleared it. */
+export function newestOutputs(open: OpenNotebook): NewestOutputs {
+  return new Map([...open.cleared.map((key) => [key, "mine"] as const), ...open.assisted.map((cell) => [cell.key, "theirs"] as const)]);
+}
+
+/** The notebook without any output: its own, and what the assistant's runs show over them. */
+export function clearedNotebook<Open extends OpenNotebook>(open: Open): Open {
+  return { ...open, notebook: clearAllOutputs(open.notebook), assisted: [], cleared: [...new Set([...open.cleared, ...open.assisted.map((cell) => cell.key)])] };
+}
+
+/**
+ * When the text of each cell was read, by its key, once `notebook` has been read as `generation`: a cell that has the text it
+ * had before was read when it was then, so its editor goes on with its cursor and what can be undone.
+ */
+export function readAt(before: { notebook: Notebook; read: Record<string, number> } | null, notebook: Notebook, generation: number): Record<string, number> {
+  const known = new Map(before?.notebook.cells.map((cell) => [cell.key, cell]));
+  return Object.fromEntries(
+    notebook.cells.map(({ key, kind, source }) => {
+      const same = known.get(key);
+      return [key, same && same.kind === kind && same.source === source ? (before?.read[key] ?? generation) : generation];
+    }),
+  );
+}
+
+/** A kernel's event taken in by an open notebook. The assistant may run other code under a cell's name, which is not that cell's. */
+export function hearKernelEvent(open: OpenNotebook, event: KernelEvent): OpenNotebook {
+  if (!("cell" in event)) return open;
+  const begins = event.type === "started";
+  const others = begins ? open.assisted.filter((cell) => cell.key !== event.cell) : open.assisted;
+  const cleared = begins ? open.cleared.filter((key) => key !== event.cell) : open.cleared;
+  if (event.by !== "assistant") return { ...applyKernelEvent(open.notebook, open.clears, event), assisted: others, cleared };
+  const ran = begins ? open.notebook.cells.filter((cell) => cell.key === event.cell && cell.source === event.code) : [];
+  const next = applyKernelEvent({ ...open.notebook, cells: [...others, ...ran] }, open.clears, event);
+  return { notebook: open.notebook, assisted: next.notebook.cells, cleared, clears: next.clears };
+}
+
+/** A cell as it is shown: with what the assistant's run of the very code it has gave, when there was one. */
+export function shownCell(cell: NotebookCell, assisted: NotebookCell[]): NotebookCell {
+  const run = assisted.find((item) => item.key === cell.key && item.source === cell.source);
+  return run ? { ...cell, outputs: run.outputs, executionCount: run.executionCount } : cell;
+}
+
+/** Whether the cells two notebooks share stand in the same order. */
+function sameOrder(left: Notebook, right: Notebook): boolean {
+  const shared = (from: Notebook, other: Notebook) => from.cells.map((cell) => cell.key).filter((key) => other.cells.some((cell) => cell.key === key));
+  return shared(left, right).join("\n") === shared(right, left).join("\n");
+}
+
+/** A cell that both sides changed without two new sources: the file's, whose type and metadata are what someone gave it, with the person's source and the newer outputs. */
+function together(own: NotebookCell, other: NotebookCell, newest: "mine" | "theirs"): NotebookCell {
+  const source = isObject(own.raw) ? own.raw.source : own.source;
+  const cell = { ...withFields(other, { source }), source: own.source };
+  return other.kind !== "code" || newest === "theirs" ? cell : setOutputs(cell, own.outputs, own.executionCount);
+}
+
+/**
+ * One file from the person's unsaved notebook and a newer one on disk, which both grew from `base`: cell by cell, what one
+ * side left alone is taken from the other. Where both changed a cell, a new source goes before new outputs, and of two
+ * outputs those that `newest` says are the newer, or else the person's. A cell that one side deleted stays deleted when the
+ * other did no more than run it. Null when both gave a cell a new source, or the file has one for a cell the person deleted,
+ * which the person has to choose between, and when the cells have no ids to know them by and some came or went.
+ */
+export function mergeNotebooks(base: string, mine: string, theirs: string, newest: NewestOutputs = new Map()): string | null {
+  const readings = [base, mine, theirs].map(parseNotebook);
+  const [before, here, there] = readings.map((reading) => ("notebook" in reading ? reading.notebook : null));
+  if (!before || !here || !there) return null;
+  const all = [before, here, there];
+  const named = all.every((notebook) => notebook.cells.every((cell) => isObject(cell.raw) && cell.raw.id === cell.key));
+  const keys = all.map((notebook) => notebook.cells.map((cell) => cell.key));
+  if (!named && !keys.every((list) => list.join("\n") === keys[0]?.join("\n"))) return null;
+
+  const merged = new Map<string, NotebookCell>();
+  for (const key of new Set(keys.flat())) {
+    const [was, own, other] = all.map((notebook) => notebook.cells.find((cell) => cell.key === key));
+    let kept: NotebookCell | undefined;
+    if (other?.text === was?.text) kept = own;
+    // Outputs that the person cleared are a change of theirs, though the cell is as it was before the assistant ran it.
+    else if (own?.text === was?.text && !(own && newest.get(key) === "mine")) kept = other;
+    else if (own && other) {
+      if (other.source === was?.source || other.source === own.source) kept = together(own, other, newest.get(key) ?? "mine");
+      else if (own.source === was?.source) kept = other;
+      else return null;
+    } else if (own) kept = own.source === was?.source ? undefined : own;
+    else if (other && other.source !== was?.source) return null;
+    if (kept) merged.set(key, kept);
+  }
+
+  // The order of the side that moved something, with the other side's new cells after the ones they followed there.
+  const [first, second] = sameOrder(before, here) ? [there, here] : [here, there];
+  const order = first.cells.map((cell) => cell.key).filter((key) => merged.has(key));
+  second.cells.forEach((cell, index) => {
+    if (!merged.has(cell.key) || order.includes(cell.key)) return;
+    const previous = second.cells.slice(0, index).map((item) => item.key).filter((item) => order.includes(item)).at(-1);
+    order.splice(previous === undefined ? 0 : order.indexOf(previous) + 1, 0, cell.key);
+  });
+  const frame = here.head === before.head && here.tail === before.tail ? there : here;
+  return serializeNotebook({ ...frame, cells: order.map((key) => merged.get(key) as NotebookCell) });
 }
 
 /** The status the runtime's newest word gives, or what was known. */
@@ -393,6 +523,12 @@ export function notebookLanguage(notebook: Notebook): string {
   const fromSpec = isObject(spec) && typeof spec.language === "string" ? spec.language : "";
   const fromInfo = isObject(info) && typeof info.name === "string" ? info.name : "";
   return (fromSpec || fromInfo || "python").toLowerCase();
+}
+
+/** The names of a notebook's cells, or none when the text is no notebook. */
+export function notebookCellKeys(text: string): string[] {
+  const read = parseNotebook(text);
+  return "notebook" in read ? read.notebook.cells.map((cell) => cell.key) : [];
 }
 
 /** The code cells that have something to run, in order, as the runtime takes them. */

@@ -1,7 +1,7 @@
 // What a figure writes beside its data: round values on the axis, and the models by their names.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { chartOf, distinctNames, figureTicks, fitNames, meanDot, sharedName, textWidth } from "../src/domain/figure.ts";
+import { chartOf, distinctNames, estimate, figureTicks, fitNames, meanDot, sharedName, textWidth } from "../src/domain/figure.ts";
 import { axisTicks } from "../src/domain/training-series.ts";
 
 const texts = (low, high) => figureTicks(low, high).map((tick) => tick.text);
@@ -108,4 +108,10 @@ test("a figure draws its means as one size of dot, and an interval is left out o
   }
   // One too short to be seen does not make the others' dots smaller.
   assert.deepEqual(meanDot([1, 60]), meanDot([60]));
+});
+
+test("a figure draws right and wrong as one and zero, and leaves out a scorer's word", () => {
+  const line = (sampleId, score) => ({ sampleId, modelId: "m", scores: { correct: score } });
+  const [group] = estimate([line("a", true), line("b", false), line("c", true), line("d", true), line("e", "maybe")], "correct");
+  assert.deepEqual([group.n, group.mean, group.values], [4, 0.75, [1, 0, 1, 1]]);
 });

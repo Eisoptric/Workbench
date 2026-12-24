@@ -348,7 +348,7 @@ function TaskDetail(props: {
           <div className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto" ref={activity} role="log" aria-label={t("What this task did")}>
             <div className={classes(TURNS, "px-4 pt-4 pb-6")}>
               {(log ? conversation.runs : conversation.runs.slice(-1)).map((run) => (
-                <Turn key={run.id} run={run} onComment={(text) => void conversation.send(text, "agent")} />
+                <Turn key={run.id} run={run} projectId={projectId} onComment={(text) => void conversation.send(text, "agent")} />
               ))}
             </div>
           </div>

@@ -17,7 +17,7 @@ function fixture() {
   let chats = 0;
   const app = {
     assistant: { agent: async () => ({ agent: { id: "a" } }), newChat: async () => ({ id: "t" + ++chats }), chats: async () => [{ id: "t1" }] },
-    catalog: { setChatMode: async () => {}, messages: async () => [] },
+    catalog: { setChatMode: async () => {}, setReportsWait: async () => {}, messages: async () => [] },
     research: {
       runs: records,
       artifacts: records,

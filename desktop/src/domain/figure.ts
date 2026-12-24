@@ -1,4 +1,4 @@
-import type { SampleLine } from "./research.js";
+import { scoreNumber, type SampleLine } from "./research.ts";
 import { axisTicks } from "./training-series.ts";
 
 export interface Chart {
@@ -25,8 +25,8 @@ export interface Chart {
 export function estimate(samples: SampleLine[], metric: string) {
   const groups = new Map<string, Map<string, number[]>>();
   for (const sample of samples) {
-    const score = sample.scores?.[metric];
-    if (sample.error || typeof score !== "number" || !Number.isFinite(score)) continue;
+    const score = scoreNumber(sample.scores?.[metric]);
+    if (sample.error || score === null) continue;
     const name = sample.modelId ?? "—";
     if (!groups.has(name)) groups.set(name, new Map());
     const group = groups.get(name)!;

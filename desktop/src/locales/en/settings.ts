@@ -98,8 +98,8 @@ export default {
     "Writes memory notes from your chats. Chat content is sent to this model. On Automatic, memory notes use the agent's model.",
   "Every few turns, the app notes durable facts from the chat (how you like to work, a project's conventions) and gives them to agents in later chats. Read and edit the notes under Memory.":
     "Every few turns, the app notes lasting facts from the chat (how you like to work, a project's conventions) and shares them with agents in later chats. View and edit the notes under Memory.",
-  "A system notification when an agent finishes, fails or needs your approval while you are not looking at its chat. Click it to open the chat.":
-    "Get a system notification when an agent finishes, fails, or needs your approval while you're not viewing its chat. Click it to open the chat.",
+  "A system notification when an agent finishes, fails or needs your approval, or when an experiment run or the queue ends, while you are in another app. Click it to open what it is about.":
+    "Get a system notification when an agent finishes, fails, or needs your approval, or when an experiment run or the queue ends, while you're in another app. Click it to open what it's about.",
   "Where a shell command run by an agent may write. ": "Where a shell command run by an agent can write. ",
   "Whether sandboxed commands may use the network (package installs, git push, curl). Off blocks every connection except local sockets; the agent can still ask to run a command outside the sandbox.":
     "Whether sandboxed commands can use the network (package installs, git push, curl). When off, every connection except local sockets is blocked; the agent can still ask to run a command outside the sandbox.",

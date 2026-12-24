@@ -2,7 +2,7 @@ import { useState, type ReactNode } from "react";
 import { desktop } from "../../application/desktop.js";
 import { when, whenFull } from "../../application/when.js";
 import { t } from "../../domain/i18n.js";
-import type { FrozenVersion, RemoteTarget, RentedMachine, WorkerPairing } from "../../domain/research.js";
+import { runnableVersion, type FrozenVersion, type RemoteTarget, type RentedMachine, type WorkerPairing } from "../../domain/research.js";
 import { Button } from "../ui/base/Button.js";
 import { classes } from "../ui/base/classes.js";
 import { Choice, Field } from "../ui/base/Field.js";
@@ -254,7 +254,7 @@ export function RemoteRun(props: { projectId: string; versions: FrozenVersion[];
   const [checkpoint, setCheckpoint] = useState("");
   const [busy, setBusy] = useState(false);
   const versions = props.versions.filter((version) => !version.imported && !version.archived);
-  const version = versions.find((version) => version.id === selected) ?? versions.at(-1);
+  const version = versions.find((version) => version.id === selected) ?? runnableVersion(versions);
   const seconds = Number(minutes) * 60;
 
   async function start() {

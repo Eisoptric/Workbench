@@ -61,6 +61,8 @@ export interface RunSandbox {
   writable?: { records: string; output: string; temporary: string; caches: string[]; sharedTemporary: string[] };
   hidden?: string[];
   readable?: string[];
+  /** The GPU devices opened to the program, on Linux; elsewhere the sandbox leaves devices as they are. */
+  devices?: string[];
   environment: "inherited" | { passed: string[]; declared: string[]; missing: string[]; withheld: number };
   note?: string;
 }
@@ -120,6 +122,8 @@ export interface ResearchBundleExport { path: string; markdownPath: string; html
 export interface FrozenVersion extends ResearchRecord {
   rebuiltFrom?:string;
   declaredInputs?: ExperimentDraft["inputs"]; seeds?:ExperimentDraft["seeds"]; cwd?:string; parentVersionId?:string;
+  /** The version this one was made from to run it with a seed of its own. */
+  seedOf?: string;
   questionId?:string; hypothesisId?:string;
   inputs?: { role: string; path: string; sha256: string }[];
   sandbox?: SandboxSettings;
@@ -166,6 +170,12 @@ export interface ExperimentRun extends ResearchRecord {
   sealIntact?: boolean;
   /** Refused before it started, because a file differed from the version. */
   refused?: boolean;
+  /** The project was no longer what the version froze when the run started; the run used the version all the same. */
+  projectChanged?: boolean;
+  /** "assistant" when the assistant started it, the batch of the queue it belongs to, and the GPU it was given. */
+  by?: SetBy;
+  batch?: string;
+  device?: string;
   /** The most samples any one model got. */
   samplesPerModel?: number;
   /** What the runtime noticed at the end: a sample count unlike the last comparable run's, for one. */
@@ -178,6 +188,75 @@ export interface ExperimentRun extends ResearchRecord {
   resumes?: string;
   carried?: { run: string; samples: number; metrics: number; sha256: string; checkpoint: string | null; step: number | null };
 }
+
+/** The Python a run used and its packages, as it said itself just before the run. With `reason`, nothing more is known. */
+export interface RunPython {
+  /** How it was named, and how it was found: in the command, by a script it starts, by uv, or only as the project's. */
+  asked: string;
+  by: "command" | "script" | "uv" | "project";
+  reason?: string;
+  version?: string;
+  packages?: Record<string, string>;
+  /** Where a package came from when its version does not tell: a commit, or a folder being edited. */
+  from?: Record<string, { commit?: string; editable?: boolean }>;
+  sha256?: string;
+}
+
+/** How a job of the queue stands. `skipped` never ran: one before it did not complete, or the queue was stopped. */
+export type JobStatus = "waiting" | "running" | "completed" | "failed" | "stopped" | "skipped";
+
+/** One version in a batch of the queue, with its runs: the last one counts. */
+export interface QueueJob { id: string; versionId: string; label: string; status: JobStatus; runs: string[]; slot?: number; reason?: string }
+
+/** Runs queued together. The runtime keeps the queue and works through it, one batch at a time on each machine. */
+export interface QueueBatch {
+  id: string;
+  projectId: string;
+  title: string;
+  createdAt: string;
+  by?: SetBy;
+  threadId?: string;
+  place: { kind: "local" | "ssh" | "slurm"; target?: RemoteTarget; allocation?: Record<string, unknown> };
+  minutes: number;
+  parallel: number;
+  devices: string[];
+  retry: boolean;
+  keepGoing: boolean;
+  paused: boolean;
+  /** Stopped: what still runs of it is being ended. */
+  stopped?: boolean;
+  endedAt?: string;
+  jobs: QueueJob[];
+  standing: "going" | "paused" | "completed" | "incomplete";
+  said: string;
+}
+
+/** What differs between the Pythons two runs used, the packages that matter most first. */
+export interface EnvironmentChanges {
+  same: boolean;
+  python: { before: string; after: string } | null;
+  packages: { name: string; before: string | null; after: string | null }[];
+  count: number;
+  said: string;
+}
+
+/** The packages shown first, as they most often move a score. */
+const TELLING_PACKAGES = ["torch", "transformers", "tokenizers", "vllm", "numpy", "accelerate", "datasets", "trl", "peft", "jax", "transformer-lens", "sae-lens", "nnsight", "scikit-learn"];
+
+/** A run's packages as shown: the telling ones it has, or else the first few, and how many there are besides. */
+export function packagesShown(python: RunPython, most = 6): { shown: string[]; rest: number } {
+  const packages = python.packages ?? {};
+  const names = Object.keys(packages);
+  const first = [...TELLING_PACKAGES.filter((name) => name in packages), ...names.filter((name) => !TELLING_PACKAGES.includes(name))].slice(0, most);
+  const from = (name: string) => {
+    const source = python.from?.[name];
+    return source?.commit ? ` @ ${source.commit.slice(0, 10)}` : "";
+  };
+  return { shown: first.map((name) => `${name} ${packages[name]}${from(name)}`), rest: names.length - first.length };
+}
+
+/** Something a run could read that its version did not fix. Another repository says its commit and whether it had edits. */
+export interface Uncontrolled { path: string; kind: string; commit?: string | null; changed?: boolean }
 
 /** One file a run's snapshot held: how it got there, and its hash. */
 export interface EvidenceInput { path: string; role: string; sha256: string; size: number; how: "from the commit" | "saved copy" | "copied" | "linked" }
@@ -216,9 +295,11 @@ export interface RunEvidence {
     startedAt?: string;
     endedAt?: string;
     exitCode?: number | null;
-    snapshot?: { isolation: string; manifestSha256: string; files: { path: string; sha256: string; size: number }[]; inputs: EvidenceInput[]; uncontrolled: { path: string; kind: string }[] };
+    snapshot?: { isolation: string; manifestSha256: string; files: { path: string; sha256: string; size: number }[]; inputs: EvidenceInput[]; uncontrolled: Uncontrolled[]; leftOut?: string[] };
     afterRun?: { checked: boolean; changed?: string[]; written?: string[]; kept?: boolean; reason?: string };
     sandbox?: RunSandbox | null;
+    /** Null when the command starts no Python the app can tell; missing for a run from before it was recorded. */
+    python?: RunPython | null;
     /** What a resumed run took over from the run before it. */
     resume?: { run: string; samples: number; metrics: number; sha256: string; checkpoint: string | null; step: number | null } | null;
   };
@@ -314,6 +395,8 @@ export interface PairedComparison {
   slices: (PairedSummary & { name: string })[];
   items: { sampleId: string; trial: number; slice: string; delta: number | null; change: string; reason: string | null; left: SampleLine | null; right: SampleLine | null }[];
   next: number | null; total: number; note: string;
+  /** What differs between the Pythons the two runs used, or null when either is not known. */
+  environment?: EnvironmentChanges | null;
   saved?: ResearchRecord & { title: string; members: unknown[] };
 }
 
@@ -586,6 +669,12 @@ export const FINDING_LABELS: Record<FindingKind, string> = { observation: t("Obs
 /** A score for showing: enough digits to tell runs apart. */
 export function scoreText(value: number | null | undefined): string {
   return value === null || value === undefined ? t("No score") : Number(Math.abs(value)<0.1?value.toPrecision(4):value.toFixed(3)).toString();
+}
+
+/** A score as the number it is counted as: right is 1 and wrong is 0, as in the runtime's means; a scorer's word is none. */
+export function scoreNumber(score: unknown): number | null {
+  if (typeof score === "boolean") return Number(score);
+  return typeof score === "number" && Number.isFinite(score) ? score : null;
 }
 
 /** A score in a column of them: always as many decimals, so that the points line up; a small one keeps its digits. */
@@ -1139,9 +1228,15 @@ export function changeRereadsList(only: "all" | "disputed" | "errors"): boolean 
 /** Where a screen was asked to open: a sample in a run, or a file. */
 export type OpenTarget = { kind: "sample"; runId: string; sampleId?: string; only?: "disputed" | "errors" | "all" } | { kind: "file"; path: string } | { kind: "experiment"; experimentId: string };
 
-/** The version a run on this computer starts from: the newest one frozen here that nothing has archived. */
-export function runnableVersion<T extends Pick<FrozenVersion, "archived" | "imported">>(versions: readonly T[]): T | undefined {
-  return versions.filter((item) => !item.archived && !item.imported).at(-1);
+/** Whether a version can run on this computer: it was frozen here, not described by an import, and nothing archived it. */
+export function isRunnable(version: Pick<FrozenVersion, "archived" | "imported">): boolean {
+  return !version.archived && !version.imported;
+}
+
+/** The version a run on this computer starts from: the newest one that can run. One made for a seed of another version is not what the experiment holds now. */
+export function runnableVersion<T extends Pick<FrozenVersion, "archived" | "imported" | "seedOf">>(versions: readonly T[]): T | undefined {
+  const own = versions.filter(isRunnable);
+  return own.filter((version) => !version.seedOf).at(-1) ?? own.at(-1);
 }
 
 /** The run an experiment bar speaks of: the one it holds when that run belongs to its experiment, or to none chosen yet. */

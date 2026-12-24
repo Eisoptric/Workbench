@@ -1,125 +1,88 @@
-import { isRunActive, type ExperimentRun, type FrozenVersion } from "../domain/research.ts";
-import type { ResearchService } from "./research.js";
+import type { FrozenVersion, RemoteTarget } from "../domain/research.ts";
 import { t } from "../domain/i18n.ts";
 
+/** What each Slurm job is given. */
 export type Allocation = { partition: string; cpus: number; gpus: number; memoryGiB: number };
+
+/** What the person filled in for a batch of runs. */
 export type QueuePlan = {
   version: FrozenVersion;
   mode: "local" | "ssh" | "slurm";
   minutes: number;
   seeds: string;
+  /** How many go at once. */
+  parallel: number;
+  /** The GPUs of this computer they take turns on, separated by commas; none leaves the choice to the program. */
+  devices: string;
   allocation: Allocation;
   rate: number;
   retry: boolean;
+  keepGoing: boolean;
 };
 
-/** Preview also validates the request. Blank seeds run the exact version once. */
-export function queuePreview(plan: QueuePlan) {
-  const { version, minutes, allocation: a, rate } = plan;
-  if (
-    !version.command ||
-    version.imported ||
-    version.archived ||
-    !Number.isSafeInteger(minutes) ||
-    minutes < 1 ||
-    minutes > 10080 ||
-    !Number.isFinite(rate) ||
-    rate < 0
-  )
-    throw Error(t("Invalid job budget"));
-  if (
-    plan.mode === "slurm" &&
-    (!/^[\w.-]{0,64}$/.test(a.partition) ||
-      ![a.cpus, a.gpus, a.memoryGiB].every(Number.isSafeInteger) ||
-      a.cpus < 1 ||
-      a.cpus > 256 ||
-      a.gpus < 0 ||
-      a.gpus > 16 ||
-      a.memoryGiB < 1 ||
-      a.memoryGiB > 4096)
-  )
-    throw Error(t("Invalid Slurm allocation"));
-  const values = plan.seeds.trim() ? plan.seeds.split(",").map((s) => s.trim()) : [];
-  if (
-    values.length > 32 ||
-    values.some((v) => !/^\d{1,10}$/.test(v) || Number(v) > 4294967295) ||
-    new Set(values.map(Number)).size !== values.length
-  )
-    throw Error(t("Use up to 32 distinct integer seeds"));
-  const hours = (((values.length || 1) * minutes) / 60) * (plan.retry ? 2 : 1);
-  return { seeds: values.map(Number), hours, cost: hours * rate, gpuHours: plan.mode === "slurm" ? hours * a.gpus : 0 };
+/** A batch as the runtime is asked for it. `target` is the host the person looked at, which has to be the one still set. */
+export interface QueueRequest {
+  version: string;
+  place: QueuePlan["mode"];
+  seeds?: number[];
+  minutes: number;
+  parallel: number;
+  devices?: string[];
+  retry: boolean;
+  keepGoing: boolean;
+  target?: RemoteTarget;
+  slurm?: Allocation;
 }
 
-/** Freeze every seed before the first launch. Never retry ambiguous failures or contact a changed host. */
-export async function runQueue(
-  service: ResearchService,
-  project: string,
-  plan: QueuePlan,
-  live: () => boolean,
-  progress: (run: ExperimentRun) => void,
-  wait = () => new Promise<void>((resolve) => setTimeout(resolve, 1500)),
-) {
-  const { seeds } = queuePreview(plan),
-    v = plan.version;
-  const versions: FrozenVersion[] = [];
-  const remote = plan.mode !== "local";
-  const host = remote ? (await service.remoteTarget(project)).target : null;
-  if (remote && !host) throw Error(t("No remote host configured"));
-  for (const seed of seeds) {
-    if (!live()) return;
-    const draft = await service.createExperiment(project, {
-      title: v.id + " · seed " + seed,
-      kind: v.kind,
-      command: v.command,
-      cwd: v.cwd,
-      inputs: v.declaredInputs,
-      questionId: v.questionId,
-      hypothesisId: v.hypothesisId,
-      evaluation: v.evaluation ?? undefined,
-      seeds: [seed, ...(v.seeds ?? []).slice(1)],
-      models: v.models?.map(({ modelId, role }) => ({ modelId, role })),
-      sandbox: { isolated: true, network: false },
-      parentVersionId: v.id,
-    });
-    const frozen = await service.freeze(project, draft.id);
-    if (
-      frozen.command !== v.command ||
-      frozen.archived ||
-      frozen.seeds?.[0] !== seed ||
-      JSON.stringify(frozen.inputs) !== JSON.stringify(v.inputs)
-    )
-      throw Error(t("Inputs changed. Review the new version."));
-    versions.push(frozen);
-  }
-  if (!seeds.length) versions.push(v);
-  for (const version of versions) {
-    for (let attempt = 0; attempt <= (plan.retry ? 1 : 0); attempt++) {
-      if (!live()) return;
-      if (remote && JSON.stringify((await service.remoteTarget(project)).target) !== JSON.stringify(host))
-        throw Error(t("Remote target changed"));
-      if (!live()) return;
-      const clientId = crypto.randomUUID();
-      let run = remote
-        ? await service.startRemote(project, {
-            versionId: version.id,
-            clientId,
-            timeoutSeconds: plan.minutes * 60,
-            slurm: plan.mode === "slurm" ? plan.allocation : undefined,
-          })
-        : await service.startRun(project, version.id, clientId);
-      const deadline = Date.now() + plan.minutes * 60000;
-      while (isRunActive(run.status)) {
-        progress(run);
-        if (!live() || Date.now() >= deadline) {
-          await service.stopRun(project, run.id);
-          throw Error(t("Stop requested") + " · " + run.id);
-        }
-        await wait();
-        run = await service.run(project, run.id);
-      }
-      progress(run);
-      if (run.status === "completed" && run.sealIntact !== false && !run.inputsChanged?.length) break;
-      if (run.status !== "failed" || !plan.retry || attempt || run.samples) throw Error(t("Check execution and seal") + " · " + run.id);
-    }
-  }
+/** The most seeds of one batch, and the most jobs that go at once. */
+const MOST_SEEDS = 64;
+const MOST_AT_ONCE = 16;
+
+/** A list typed with commas between its items. */
+const listed = (text: string) => text.split(",").map((item) => item.trim()).filter(Boolean);
+
+/** What a plan comes to, or an error saying what is wrong with it. Blank seeds run the exact version once. */
+export function queuePreview(plan: QueuePlan) {
+  const { version, minutes, allocation: a, rate, parallel } = plan;
+  if (!version.command || version.imported || version.archived || !Number.isSafeInteger(minutes) || minutes < 1 || minutes > 10080 || !Number.isFinite(rate) || rate < 0) throw Error(t("Invalid job budget"));
+  if (
+    plan.mode === "slurm" &&
+    (!/^[\w.-]{0,64}$/.test(a.partition) || ![a.cpus, a.gpus, a.memoryGiB].every(Number.isSafeInteger) || a.cpus < 1 || a.cpus > 256 || a.gpus < 0 || a.gpus > 16 || a.memoryGiB < 1 || a.memoryGiB > 4096)
+  )
+    throw Error(t("Invalid Slurm allocation"));
+  const seeds = listed(plan.seeds);
+  if (seeds.length > MOST_SEEDS || seeds.some((seed) => !/^\d{1,10}$/.test(seed) || Number(seed) > 4294967295) || new Set(seeds.map(Number)).size !== seeds.length)
+    throw Error(t("Use up to {count} distinct whole numbers as seeds", { count: MOST_SEEDS }));
+  // The field is there only for several jobs at once, and what it held before is not what the person sees now.
+  const devices = plan.mode === "local" && parallel > 1 ? listed(plan.devices) : [];
+  if (!Number.isSafeInteger(parallel) || parallel < 1 || parallel > MOST_AT_ONCE) throw Error(t("From 1 to {count} jobs can go at once", { count: MOST_AT_ONCE }));
+  if (devices.length && devices.length < parallel) throw Error(t("Name a GPU for each job that goes at once"));
+  const jobs = seeds.length || 1;
+  const hours = ((jobs * minutes) / 60) * (plan.retry ? 2 : 1);
+  return {
+    seeds: seeds.map(Number),
+    devices,
+    /** Machine time in all, at most, and how long it can take from start to end. */
+    hours,
+    longest: ((Math.ceil(jobs / parallel) * minutes) / 60) * (plan.retry ? 2 : 1),
+    cost: hours * rate,
+    gpuHours: plan.mode === "slurm" ? hours * a.gpus : 0,
+  };
+}
+
+/** The request for a plan the person has looked through. */
+export function queueRequest(plan: QueuePlan, target: RemoteTarget | null): QueueRequest {
+  const { seeds, devices } = queuePreview(plan);
+  return {
+    version: plan.version.id,
+    place: plan.mode,
+    ...(seeds.length ? { seeds } : {}),
+    minutes: plan.minutes,
+    parallel: plan.parallel,
+    ...(devices.length ? { devices } : {}),
+    retry: plan.retry,
+    keepGoing: plan.keepGoing,
+    ...(plan.mode !== "local" && target ? { target } : {}),
+    ...(plan.mode === "slurm" ? { slurm: plan.allocation } : {}),
+  };
 }

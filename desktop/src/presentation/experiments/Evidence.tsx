@@ -2,7 +2,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { desktop } from "../../application/desktop.js";
 import { whenFull, whenTime } from "../../application/when.js";
 import { t } from "../../domain/i18n.js";
-import { bytesText, durationText, type RunEvidence, type RunSandbox } from "../../domain/research.js";
+import { bytesText, durationText, packagesShown, type RunEvidence, type RunPython, type RunSandbox, type Uncontrolled } from "../../domain/research.js";
 import { inputCounts } from "../../domain/study-scope.js";
 import { Badge } from "../ui/base/Badge.js";
 import { classes } from "../ui/base/classes.js";
@@ -42,6 +42,13 @@ function verdict(axis: "execution" | "inputs" | "outputs", value: string): { tex
   if (value === "incomplete") return { text: t("Outputs incomplete"), tone: "wait" };
   if (value === "pending") return { text: t("Outputs pending"), tone: "neutral" };
   return { text: t("No outputs"), tone: "wait" };
+}
+
+/** How something a run read, and its version did not fix, is named: another repository with its commit. */
+function uncontrolledText(item: Uncontrolled): string {
+  if (item.kind === "missing repository") return t("{path}, which was not there", { path: item.path });
+  const at = item.commit ? `${item.path} @ ${item.commit.slice(0, 10)}` : item.path;
+  return item.changed ? t("{path}, with edits of its own", { path: at }) : at;
 }
 
 /** How a file got into the snapshot, in words. */
@@ -127,6 +134,26 @@ function configText(config: Record<string, unknown> | null | undefined): string 
   const inner = config.resolved && typeof config.resolved === "object" ? (config.resolved as Record<string, unknown>) : config;
   const names = Object.keys(inner).filter((name) => name !== "kind");
   return names.length ? t("{count} settings reported: {names}", { count: names.length, names: names.join(", ") }) : t("reported, with no settings in it");
+}
+
+/** The Python a run used and what it has, as it said itself before the run started. */
+function PythonFacts(props: { python: RunPython }) {
+  const { python } = props;
+  if (!python.version) return <Fact warn>{t("Packages not recorded for {python}: {reason}", { python: python.asked, reason: python.reason ?? "" })}</Fact>;
+  const { shown, rest } = packagesShown(python);
+  const edited = Object.entries(python.from ?? {}).filter(([, source]) => source.editable).map(([name]) => name);
+  return (
+    <>
+      <Fact>
+        {t("Python {version}", { version: python.version })} · {t("{count} packages", { count: Object.keys(python.packages ?? {}).length })}
+        {python.sha256 ? <> · <code title={python.sha256}>{python.sha256.slice(0, 12)}</code></> : null}
+        {python.by === "uv" ? <> · {t("the project's .venv, which uv uses")}</> : null}
+      </Fact>
+      {python.by === "project" ? <Fact warn>{t("The command names no Python, so this is the project's. The program may have used another.")}</Fact> : null}
+      {shown.length ? <Fact>{shown.join(", ")}{rest > 0 ? ` ${t("and {count} more", { count: rest })}` : ""}</Fact> : null}
+      {edited.length ? <Fact warn>{t("Installed from a folder that can be edited, which no version pins: {packages}", { packages: edited.join(", ") })}</Fact> : null}
+    </>
+  );
 }
 
 /** How many files a version names in each role, in a line. */
@@ -215,11 +242,13 @@ export function Evidence(props: { projectId: string; runId: string }) {
           ) : null}
           {observed?.source?.gitCommit ? <Fact>{t("The host's tree was at commit {commit}", { commit: observed.source.gitCommit.slice(0, 12) })}</Fact> : null}
           {went ? <Fact>{went}</Fact> : null}
+          {observed?.python ? <PythonFacts python={observed.python} /> : null}
           {snapshot ? (
             <>
               <Fact>{t("{count} files in the run's snapshot", { count: snapshot.files.length })} · <code title={snapshot.manifestSha256}>{snapshot.manifestSha256.slice(0, 12)}</code></Fact>
               <Fact warn={confined.warn}>{confined.text}</Fact>
               {writable ? <Fact>{writable}</Fact> : null}
+              {observed?.sandbox?.devices?.length ? <Fact>{t("GPU devices it could use: {devices}", { devices: observed.sandbox.devices.map((device) => device.replace("/dev/", "")).join(", ") })}</Fact> : null}
               {observed?.sandbox?.note ? <Fact>{observed.sandbox.note}</Fact> : null}
               {environment ? (
                 <Fact>
@@ -233,8 +262,9 @@ export function Evidence(props: { projectId: string; runId: string }) {
                   <code>{input.path}</code> · {howText(input.how)} · <code title={input.sha256}>{input.sha256.slice(0, 12)}</code>
                 </Fact>
               ))}
+              {snapshot.leftOut?.length ? <Fact>{t("Left out, as they came after the version was frozen: {paths}", { paths: snapshot.leftOut.join(", ") })}</Fact> : null}
               {snapshot.uncontrolled.length ? (
-                <Fact warn>{t("Uncontrolled, reached by link: {paths}", { paths: snapshot.uncontrolled.map((item) => item.path).join(", ") })}</Fact>
+                <Fact warn>{t("Uncontrolled, reached by link: {paths}", { paths: snapshot.uncontrolled.map(uncontrolledText).join(", ") })}</Fact>
               ) : null}
             </>
           ) : null}

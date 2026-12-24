@@ -1,6 +1,6 @@
 import { t } from "./i18n.ts";
 import { type Entry, type Paper, texText, doiOf, reportDois } from "./studio.ts";
-import type { ExperimentRun, FrozenVersion } from "./research.ts";
+import { scoreNumber, type ExperimentRun, type FrozenVersion } from "./research.ts";
 import { chartOf } from "./figure.ts";
 
 /** Small, portable records in the existing Studio collection. Never restore execution authority. */
@@ -97,13 +97,13 @@ export function replicationTable(
         throw Error(t("Invalid table or tolerance"));
       seen.add(key);
       const matches = byId.get(sample);
-      const actual = matches?.length === 1 && !matches[0].error ? matches[0].scores?.[score] : null;
-      const difference = typeof actual === "number" && Number.isFinite(actual) ? actual - Number(expected) : null;
+      const actual = matches?.length === 1 && !matches[0].error ? scoreNumber(matches[0].scores?.[score]) : null;
+      const difference = actual === null ? null : actual - Number(expected);
       return {
         sample,
         score,
         expected: Number(expected),
-        actual: difference === null ? null : actual,
+        actual,
         difference,
         match: difference !== null && Math.abs(difference) <= tolerance + Number.EPSILON * Math.abs(Number(expected)),
       };

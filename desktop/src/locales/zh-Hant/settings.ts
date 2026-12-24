@@ -217,8 +217,8 @@ export default {
   "Every few turns, the app notes durable facts from the chat (how you like to work, a project's conventions) and gives them to agents in later chats. Read and edit the notes under Memory.":
     "每隔幾個回合，本 App 會從對話中記下長期適用的事實（例如你的工作習慣、專案慣例），並在之後的對話中提供給代理。可在「記憶」中檢視與編輯這些筆記。",
   Notifications: "通知",
-  "A system notification when an agent finishes, fails or needs your approval while you are not looking at its chat. Click it to open the chat.":
-    "當代理完成、失敗或需要你核准，而你沒有在看該對話時，傳送系統通知。點選通知即可開啟對話。",
+  "A system notification when an agent finishes, fails or needs your approval, or when an experiment run or the queue ends, while you are in another app. Click it to open what it is about.":
+    "你在使用其他 App 時，若代理完成、失敗或需要你核准，或是實驗執行或佇列結束，就會傳送系統通知。點選通知即可開啟對應的內容。",
   "Plan approval": "計畫核准",
   'Agents write a plan and wait for your go-ahead before changing files or running commands. Reply "go" to proceed, or say what to change.':
     "代理會先擬定計畫，等你同意後才變更檔案或執行指令。回覆「go」即可繼續，或說明要修改的地方。",

@@ -10,6 +10,7 @@ import {
   EVALUATION_FIELD_NAMES,
   FINDING_LABELS,
   isRunActive,
+  isRunnable,
   runnableVersion,
   metricsRun,
   runHasResults,
@@ -186,13 +187,12 @@ export function Experiments(props: ScreenProps) {
     }
   }
 
-  /** Runs the newest frozen version here, as it was frozen: nothing is frozen again. */
-  async function runNewest() {
-    const version = runnable;
-    if (!version) return;
+  /** Runs a version here as it was frozen: nothing is frozen again, and what changed in the project since plays no part. */
+  async function runVersion(version: FrozenVersion) {
     setStarting(true);
     try {
-      await service.startRun(projectId, version.id, crypto.randomUUID());
+      const started = await service.startRun(projectId, version.id, crypto.randomUUID());
+      if (started.projectChanged) props.notify(t("The project has changed since version {number} was frozen. This run uses version {number} as it was.", { number: version.number }), "good");
       await refresh("runs");
     } catch (error) {
       props.notify(messageOf(error));
@@ -252,7 +252,7 @@ export function Experiments(props: ScreenProps) {
   const concluded = findings.some((item) => item.kind === "conclusion");
   /** What there is of the experiment, in one line under its name. */
   const standing = [
-    versions.length ? t("v{number} frozen", { number: versions.at(-1)?.number ?? "" }) : t("Not frozen yet"),
+    versions.length ? t("v{number} frozen", { number: (runnable ?? versions.at(-1))?.number ?? "" }) : t("Not frozen yet"),
     runs.length === 1 ? t("1 run") : t("{count} runs", { count: runs.length }),
     sources ? t("{count} samples", { count: sources.scored }) : null,
     findings.length ? (findings.length === 1 ? t("1 finding") : t("{count} findings", { count: findings.length })) : null,
@@ -312,7 +312,7 @@ export function Experiments(props: ScreenProps) {
                     <RunControls compact size="default" projectId={projectId} run={active} changed={() => void refresh("runs")} notify={props.notify} />
                   </>
                 ) : runnable ? (
-                  <Button disabled={starting} title={t("Runs version {number} as it was frozen.", { number: runnable.number })} onClick={() => void runNewest()}>
+                  <Button disabled={starting} title={t("Runs version {number} as it was frozen.", { number: runnable.number })} onClick={() => void runVersion(runnable)}>
                     {starting ? t("Starting…") : t("Run v{number}", { number: runnable.number })}
                   </Button>
                 ) : null}
@@ -563,6 +563,7 @@ export function Experiments(props: ScreenProps) {
                                 </div>
                               ) : null}
                               <RunControls projectId={projectId} run={run} changed={() => void refresh("runs")} notify={props.notify} />
+                              {run.projectChanged ? <div className={MUTED}>{t("Ran as frozen; the project had changed since.")}</div> : null}
                               {run.warnings?.map((warning) => (
                                 <div key={warning} className={WARNING}>{warning}</div>
                               ))}
@@ -609,6 +610,7 @@ export function Experiments(props: ScreenProps) {
                       <th scope="col">{t("Version")}</th>
                       <th scope="col">{t("Runs")}</th>
                       <th scope="col">{t("Created")}</th>
+                      <th scope="col"><span className="sr-only">{t("Run again")}</span></th>
                     </tr>
                   </thead>
                   <tbody>
@@ -624,6 +626,13 @@ export function Experiments(props: ScreenProps) {
                         <td>v{version.number}</td>
                         <td>{runs.filter((run) => run.versionId === version.id).length}</td>
                         <td title={whenFull(version.createdAt)}>{when(version.createdAt)}</td>
+                        <td className="text-right">
+                          {isRunnable(version) ? (
+                            <Button variant="ghost" size="small" disabled={starting} title={t("Runs version {number} as it was frozen.", { number: version.number })} onClick={() => void runVersion(version)}>
+                              {t("Run again")}
+                            </Button>
+                          ) : null}
+                        </td>
                       </tr>
                     ))}
                   </tbody>

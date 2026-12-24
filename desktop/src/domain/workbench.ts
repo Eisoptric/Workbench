@@ -315,15 +315,58 @@ export const HELP_REQUESTS = helpRequests();
  * What to ask before quitting while something still works, since quitting stops it; null when nothing does and the app
  * can quit at once.
  */
-export function quitQuestion(activity: { chats: number; runs: number; commands: number }, t: Words = english): string | null {
+export function quitQuestion(activity: { chats: number; runs: number; commands: number; waiting?: number }, t: Words = english): string | null {
   const lines = [
     activity.chats > 0 ? t("Chats still answering: {count}", { count: activity.chats }) : null,
     activity.runs > 0 ? t("Experiment runs on this computer: {count}", { count: activity.runs }) : null,
     activity.commands > 0 ? t("Background commands: {count}", { count: activity.commands }) : null,
   ].filter((line): line is string => line !== null);
   if (lines.length === 0) return null;
-  const resume = activity.runs > 0 ? `\n\n${t("A run that stops this way can be resumed later.")}` : "";
+  const waiting = activity.waiting ?? 0;
+  const resume = waiting > 0
+    ? `\n\n${t("The queue goes on when the app opens again, with the job that was running first. Runs waiting in it: {count}", { count: waiting })}`
+    : activity.runs > 0 ? `\n\n${t("A run that stops this way can be resumed later.")}` : "";
   return `${t("Quit the app? These stop when it quits:")}\n${lines.map((line) => `• ${line}`).join("\n")}${resume}`;
+}
+
+/** What the runtime says ended or needs the person while nobody may have been looking. */
+export interface Notice {
+  id: string;
+  at: string;
+  kind: "run_ended" | "queue_ended" | "turn_ended" | "turn_waiting";
+  status: string;
+  /** What it is about: the chat's title, the experiment and version, or the queue's name. */
+  title: string;
+  projectId?: string | null;
+  threadId?: string;
+  agentId?: string;
+  runId?: string;
+  experimentId?: string;
+  batchId?: string;
+  samples?: number;
+}
+
+/** A batch's name as the interface shows it. The runtime names one by its experiment and version, and how many seeds it has. */
+export function batchName(title: string, t: Words = english): string {
+  const [, version, seeds] = /^(.* v\d+), (\d+) seeds$/.exec(title) ?? [];
+  if (version) return seeds === "1" ? t("{version}, 1 seed", { version }) : t("{version}, {count} seeds", { version, count: seeds });
+  const several = /^(\d+) versions$/.exec(title);
+  return several ? t("{count} versions", { count: several[1] }) : title;
+}
+
+/** A job's name the same way: its seed, or the version it runs. */
+export function jobName(label: string, t: Words = english): string {
+  const seed = /^seed (\d+)$/.exec(label);
+  return seed ? t("Seed {seed}", { seed: seed[1] }) : label;
+}
+
+/** A notice as a system notification says it: what happened, and to what. */
+export function noticeText(notice: Notice, t: Words = english): { title: string; body: string } {
+  const body = notice.kind === "queue_ended" ? batchName(notice.title, t) : notice.title;
+  if (notice.kind === "turn_waiting") return { title: t("A task needs your decision"), body };
+  if (notice.kind === "turn_ended") return { title: notice.status === "failed" ? t("A task failed") : t("A task finished"), body };
+  if (notice.kind === "queue_ended") return { title: notice.status === "completed" ? t("The queue is done") : t("The queue ended before all of it completed"), body };
+  return { title: notice.status === "completed" ? t("An experiment run completed") : t("An experiment run did not complete"), body };
 }
 
 /** The window's title, and what assistive technology reads as the page's name, given the screen's name as shown. */

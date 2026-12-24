@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { onAskAssistant } from "../../application/assistant-requests.js";
 import { desktop } from "../../application/desktop.js";
 import { when, whenFull } from "../../application/when.js";
-import { chatName, errorContext, MANUAL_REQUESTS, REVIEW_REQUESTS, sampleContext, selectionContext, titleFromMessage, unnamed } from "../../domain/assistant.js";
+import { chatName, errorContext, MANUAL_REQUESTS, REVIEW_REQUESTS, sampleContext, SECOND_OPINION, selectionContext, titleFromMessage, unnamed } from "../../domain/assistant.js";
 import { assistantRole, assistantRunMode, CHAT_MODES, chatModeOf } from "../../domain/chat-mode.js";
 import { browserHost, type Agent, type ChatMode, type ContextItem, type Conversation, type Model } from "../../domain/model.js";
 import { helpRequests, workbenchState, type Screen } from "../../domain/workbench.js";
@@ -257,6 +257,23 @@ export function AssistantPanel(props: ScreenProps & { screen: Screen; focus: Wor
     }
   }
 
+  /** Has a new chat, which can only read, check an answer against the records, and shows it. */
+  async function secondOpinion(answer: string) {
+    if (sending || !agent) return;
+    setSending(true);
+    try {
+      const title = t("Second opinion: {title}", { title: current ? chatName(current) : project.name });
+      const chat = await desktop.catalog.setChatMode((await desktop.assistant.newChat(agent, project.id, title)).id, "manual");
+      setChats((list) => [chat, ...list]);
+      open(chat);
+      await conversation.send(SECOND_OPINION + hiddenContext("the answer to check", answer), assistantRunMode("manual"), chat.id);
+    } catch (error) {
+      notify(messageOf(error));
+    } finally {
+      setSending(false);
+    }
+  }
+
   async function chooseMode(next: ChatMode) {
     // A chat not made yet takes its mode when it is.
     if (!threadId) {
@@ -412,7 +429,7 @@ export function AssistantPanel(props: ScreenProps & { screen: Screen; focus: Wor
       <div className={classes("min-h-0 flex-1 overflow-x-hidden overflow-y-auto", listing && "hidden")} ref={log} role="log" aria-label={t("Conversation with the research assistant")}>
         <div className={classes(TURNS, "px-4 pt-4 pb-6")}>
           {conversation.runs.map((run) => (
-            <Turn key={run.id} run={run} onComment={(comment) => void ask(comment)} />
+            <Turn key={run.id} run={run} projectId={project.id} onComment={(comment) => void ask(comment)} onSecondOpinion={(answer) => void secondOpinion(answer)} />
           ))}
           {ready && !begun ? (
             // A chat that is opened has no turns either until they are read: what is said to an empty one waits for that.

@@ -133,6 +133,7 @@ export function ComparisonPanel(props: { projectId: string; initialOpen?: boolea
         <div aria-live="polite" className="mt-4 flex flex-col gap-3">
           <Notice tone={result.comparison.result === "comparable" ? "good" : "wait"}>
             <div>{comparisonText(result.comparison)}</div>
+            {result.environment && !result.environment.same ? <div>{t("They ran with different packages, which can move a score by itself: {changes}.", { changes: result.environment.said })}</div> : null}
             {result.comparison.result !== "comparable" ? <div>{t("Differences below are descriptive; no inference interval is shown.")}</div> : null}
           </Notice>
           <div>
@@ -140,6 +141,7 @@ export function ComparisonPanel(props: { projectId: string; initialOpen?: boolea
               {t("Prompt-weighted mean delta:")} <strong>{result.summary.meanDelta?.toPrecision(4) ?? "—"}</strong>
               {result.summary.interval95 ? t("; conservative 95% interval [{interval}]", { interval: result.summary.interval95.map((value) => value.toPrecision(4)).join(", ") }) : t("; interval unavailable")}
             </p>
+            {result.environment?.same ? <p className="text-xs text-muted-foreground">{t("Both ran with the same Python and packages.")}</p> : null}
             <p className="text-xs text-muted-foreground">{t("{paired} valid pairs across {samples} sample IDs; {improved} improved, {regressed} regressed, {unchanged} unchanged. Missing left: {missingLeft}; missing right: {missingRight}; excluded: {excluded}.", { paired: result.summary.paired, samples: result.summary.independentSamples, improved: result.summary.improved, regressed: result.summary.regressed, unchanged: result.summary.unchanged, missingLeft: result.summary.missingLeft, missingRight: result.summary.missingRight, excluded: result.summary.excluded })}</p>
             <details className="mt-1 text-xs text-muted-foreground">
               <summary>{t("Method and assumptions")}</summary>

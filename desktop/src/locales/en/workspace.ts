@@ -61,7 +61,6 @@ export default {
   "Put the files back to how they were just before this step": "Restore files to how they were before this step",
   "Save a rule so calls like this one run without asking": "Save a rule so similar calls run without asking",
   "Computer Screenshot": "Computer screenshot",
-  "Screenshot full view": "Full screenshot",
 
   // A run's changes
   "Could not load the changes": "Couldn't load changes",

@@ -16,7 +16,7 @@ import { SamplePages } from "../../application/sample-pages.js";
 import { coalesce, delayedWrite, pollWithStatus } from "../../application/refresh.js";
 import { afterWrite, canReload, restoreBuffer, newFileContent, renamedFileSession } from "../../domain/workspace-files.js";
 import { t } from "../../domain/i18n.js";
-import { isNotebookPath, NOTEBOOK_SIZE_LIMIT } from "../../domain/notebook.js";
+import { isNotebookPath, mergeNotebooks, NOTEBOOK_SIZE_LIMIT, notebookCellKeys, type NewestOutputs } from "../../domain/notebook.js";
 import { LookInside } from "../samples/LookInside.js";
 import type { ScreenProps } from "../shell/ScreenSwitch.js";
 import { Button } from "../ui/base/Button.js";
@@ -29,7 +29,7 @@ import { ChevronMark, CloseMark, OpenMark, PencilMark, PlayMark, PlusMark } from
 import { messageOf } from "../ui/Parts.js";
 import { useResearchLists } from "../ui/useRecords.js";
 import { Split } from "../ui/Split.js";
-import { NotebookEditor } from "./NotebookEditor.js";
+import { closeNotebook, NotebookEditor } from "./NotebookEditor.js";
 import { Resources } from "./Resources.js";
 import { DocumentView } from "./DocumentView.js";
 import { SourceEditor } from "./SourceEditor.js";
@@ -95,6 +95,10 @@ export interface WorkspaceFocus {
   sample: SampleItem | null;
 }
 
+/** Whether a notebook is larger than the app opens. */
+const tooLarge = (text: string) => new TextEncoder().encode(text).length > NOTEBOOK_SIZE_LIMIT;
+const TOO_LARGE = t("This notebook is over 8 MB with its outputs, so it would not open again. Clear its outputs, then save.");
+
 function isConflict(error: unknown): boolean {
   return /changed since/i.test(messageOf(error));
 }
@@ -157,6 +161,10 @@ export function Workspace(props: ScreenProps & { onFocus: (focus: WorkspaceFocus
   // An installed package's file is not kept between sessions: it opens again from its definition.
   const [tabs, setTabs] = useState<string[]>(() => (session.current.tabs ?? (session.current.file ? [session.current.file] : [])).filter((path) => !isLibraryPath(path)));
   const unsaved = useRef(new Map<string, { content: string; revision: string | null }>());
+  /** Each open notebook as it was last read or saved, which its unsaved text began from. */
+  const bases = useRef(new Map<string, { content: string; revision: string }>());
+  /** Whose outputs of each cell are the newest in the notebook that is open. */
+  const newest = useRef<NewestOutputs>(new Map());
   const editing = useRef<{ open: OpenFile | null; dirty: boolean }>({ open: null, dirty: false });
   editing.current = { open, dirty };
   // The centre shows a file, or the assistant's browser live as a tab of its own, which comes up when the assistant opens a
@@ -335,8 +343,16 @@ export function Workspace(props: ScreenProps & { onFocus: (focus: WorkspaceFocus
         const draft = session.current.draft;
         const kept = discard ? undefined : unsaved.current.get(path) ?? (draft?.file === path ? draft : undefined);
         unsaved.current.delete(path);
-        const buffer = restoreBuffer(view, kept);
+        let buffer = restoreBuffer(view, kept);
+        // The assistant may have run or changed a notebook while its tab was left, which asks nothing of the person as long as
+        // both fit together. It did so after them, so its outputs are the newer ones.
+        const from = bases.current.get(path);
+        if (buffer.conflict && isNotebookPath(path) && from?.revision === buffer.revision) {
+          const merged = mergeNotebooks(from.content, buffer.initial, view.content, new Map(notebookCellKeys(view.content).map((key) => [key, "theirs"])));
+          if (merged !== null) buffer = { initial: merged, dirty: merged !== view.content, revision: view.revision, conflict: false };
+        }
         switchTab({ path, initial: buffer.initial, revision: buffer.revision, generation }, buffer.dirty);
+        if (isNotebookPath(path) && !buffer.conflict) bases.current.set(path, { content: view.content, revision: view.revision });
         setConflict(buffer.conflict);
         setTree((current) => revealed(current, path));
         remember({ file: path, ...(!buffer.dirty && draft?.file === path ? { draft: undefined } : {}) });
@@ -380,6 +396,8 @@ export function Workspace(props: ScreenProps & { onFocus: (focus: WorkspaceFocus
       path = moved.path;
       const kept = unsaved.current.get(from);
       if (kept) { unsaved.current.delete(from); unsaved.current.set(path, kept); }
+      const base = bases.current.get(from);
+      if (base) { bases.current.delete(from); bases.current.set(path, { ...base, revision: moved.revision ?? base.revision }); }
       const current = editing.current;
       if (pendingTab.current === from) {
         pendingTab.current = null;
@@ -536,11 +554,45 @@ export function Workspace(props: ScreenProps & { onFocus: (focus: WorkspaceFocus
     };
   }, [dirty, open, openFile, projectId]);
 
+  /**
+   * Saves a notebook the assistant's runs or edits changed on disk meanwhile, as one file with both sides' changes, and shows
+   * it. "apart" when they do not fit together, and the person has to choose; "large" when the two would make a file too large
+   * to open.
+   */
+  const saveTogether = useCallback(
+    async (file: OpenFile, mine: string): Promise<"saved" | "apart" | "large"> => {
+      const base = bases.current.get(file.path);
+      if (!isNotebookPath(file.path) || !base || base.revision !== file.revision) return "apart";
+      const ranLast = newest.current;
+      const theirs = await service.readSource(projectId, file.path);
+      const merged = theirs.kind === "file" ? mergeNotebooks(base.content, mine, theirs.content, ranLast) : null;
+      if (merged === null || theirs.kind !== "file") return "apart";
+      if (tooLarge(merged)) return "large";
+      const saved = await service.writeSource(projectId, file.path, merged, theirs.revision);
+      if (!mounted.current || editing.current.open !== file || content.current !== mine) {
+        // What was typed while it was being saved is still unsaved, and meets the new file at the next save. It grew from
+        // what has just been saved, not from what the notebook was before.
+        if (bases.current.has(file.path)) bases.current.set(file.path, { content: mine, revision: base.revision });
+        return "saved";
+      }
+      const next = { ...file, initial: merged, revision: saved.revision, generation: file.generation + 1 };
+      bases.current.set(file.path, { content: merged, revision: saved.revision });
+      editing.current = { open: next, dirty: false };
+      content.current = merged;
+      setOpen(next);
+      setDirty(false);
+      setConflict(false);
+      if (session.current.draft?.file === file.path) remember({ draft: undefined });
+      return "saved";
+    },
+    [projectId, remember],
+  );
+
   const save = useCallback(
     async (force = false) => {
       if (!open || open.document || open.readOnly) return true;
-      if (isNotebookPath(open.path) && new TextEncoder().encode(content.current).length > NOTEBOOK_SIZE_LIMIT) {
-        notify(t("This notebook is over 8 MB with its outputs, so it would not open again. Clear its outputs, then save."));
+      if (isNotebookPath(open.path) && tooLarge(content.current)) {
+        notify(TOO_LARGE);
         return false;
       }
       if (writingFile.current || editing.current.open !== open) return false;
@@ -555,6 +607,7 @@ export function Workspace(props: ScreenProps & { onFocus: (focus: WorkspaceFocus
         }
         if (!mounted.current || editing.current.open !== open) return false;
         const saved = await service.writeSource(projectId, open.path, writing, revision);
+        if (isNotebookPath(open.path)) bases.current.set(open.path, { content: writing, revision: saved.revision });
         if (!mounted.current) return false;
         languageServices.current?.saved(open.path, writing);
         if (editing.current.open !== open) {
@@ -575,15 +628,25 @@ export function Workspace(props: ScreenProps & { onFocus: (focus: WorkspaceFocus
         if (result.dirty || session.current.draft?.file === open.path) remember({ draft: result.draft });
         return !result.dirty;
       } catch (error) {
-        if (isConflict(error) && editing.current.open === open) setConflict(true);
-        else notify(messageOf(error));
-        return false;
+        if (!isConflict(error)) {
+          notify(messageOf(error));
+          return false;
+        }
+        const together = await saveTogether(open, writing).catch(() => "apart" as const);
+        if (together === "large") notify(TOO_LARGE);
+        // Its tab may have been left meanwhile. What was not saved is kept, and asked about when the person comes back.
+        const here = editing.current.open?.path === open.path;
+        if (together === "apart") {
+          if (here) setConflict(true);
+          else notify(messageOf(error));
+        }
+        return together === "saved" && here && !editing.current.dirty;
       } finally {
         writingFile.current = false;
         setSaving(false);
       }
     },
-    [notify, open, projectId, remember],
+    [notify, open, projectId, remember, saveTogether],
   );
 
   const handleEdit = useCallback(
@@ -605,7 +668,9 @@ export function Workspace(props: ScreenProps & { onFocus: (focus: WorkspaceFocus
       opening.current++;
     }
     unsaved.current.delete(path);
+    bases.current.delete(path);
     languageServices.current?.forget(path);
+    if (isNotebookPath(path)) closeNotebook(projectId, path);
     const next = tabAfterClosing(tabs, path);
     setTabs((current) => current.filter((item) => item !== path));
     if (session.current.draft?.file === path) remember({ draft: undefined });
@@ -991,6 +1056,7 @@ export function Workspace(props: ScreenProps & { onFocus: (focus: WorkspaceFocus
               onSelection={setSelection}
               notify={notify}
               go={props.go}
+              newest={newest}
             />
           ) : open ? (
             <SourceEditor

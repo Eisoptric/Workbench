@@ -1,7 +1,7 @@
 // How a notebook is read, edited and written back, and how its outputs are shown. Running one is in contract/notebooks.test.mjs.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { addCell, applyKernelEvent, clearAllOutputs, deleteCell, editCell, isNotebookPath, kernelStateLabel, moveCell, nextKernelStatus, notebookLanguage, outputView, parseNotebook, plainText, runnableCells, serializeNotebook } from "../src/domain/notebook.ts";
+import { addCell, applyKernelEvent, clearAllOutputs, clearedNotebook, deleteCell, editCell, hearKernelEvent, isNotebookPath, kernelStateLabel, mergeNotebooks, moveCell, newestOutputs, nextKernelStatus, notebookLanguage, outputView, parseNotebook, plainText, readAt, runnableCells, serializeNotebook, shownCell } from "../src/domain/notebook.ts";
 
 const STORED = {
   cells: [
@@ -285,4 +285,121 @@ test("a notebook is known by its name", () => {
   assert.equal(isNotebookPath("a/b.ipynb"), true);
   assert.equal(isNotebookPath("B.IPYNB"), true);
   assert.equal(isNotebookPath("b.ipynb.txt"), false);
+});
+
+/** A notebook file of code cells, each `[id, source, output]`; an id of null leaves it out. */
+const fileOf = (cells, metadata = {}) => JSON.stringify({
+  cells: cells.map(([id, source, said]) => ({ cell_type: "code", execution_count: said ? 1 : null, ...(id ? { id } : {}), metadata: {}, outputs: said ? [{ output_type: "stream", name: "stdout", text: said }] : [], source })),
+  metadata,
+  nbformat: 4,
+  nbformat_minor: 5,
+}, null, 1) + "\n";
+const cellsOf = (text) => JSON.parse(text).cells.map((cell) => [cell.id ?? null, cell.source, cell.outputs?.[0]?.text]);
+
+test("what the assistant ran is shown over the cell that has the same code, and is no edit", () => {
+  const notebook = parseNotebook(fileOf([["a", "1"], ["b", "2", "old"]])).notebook;
+  const events = [
+    { type: "started", seq: 1, cell: "a", run: 1, by: "assistant", code: "1" },
+    { type: "output", seq: 2, cell: "a", run: 1, by: "assistant", output: { output_type: "stream", name: "stdout", text: "one" } },
+    { type: "finished", seq: 3, cell: "a", run: 1, by: "assistant", status: "ok", count: 4 },
+    { type: "started", seq: 4, cell: "b", run: 2, by: "assistant", code: "another look" },
+    { type: "output", seq: 5, cell: "b", run: 2, by: "assistant", output: { output_type: "stream", name: "stdout", text: "elsewhere" } },
+    { type: "finished", seq: 6, cell: "b", run: 2, by: "assistant", status: "ok", count: 5 },
+  ];
+  let open = events.reduce(hearKernelEvent, { notebook, assisted: [], cleared: [], clears: new Set() });
+  assert.equal(open.notebook, notebook, "nothing to save");
+  const [a, b] = open.notebook.cells.map((cell) => shownCell(cell, open.assisted));
+  assert.deepEqual([a.outputs[0].text, a.executionCount, b.outputs[0].text], ["one", 4, "old"]);
+  // Another source is not what ran.
+  const edited = editCell(open.notebook, "a", "1 + 1");
+  assert.deepEqual(shownCell(edited.cells[0], open.assisted).outputs, []);
+  // The person's own run is newer.
+  open = hearKernelEvent(open, { type: "started", seq: 7, cell: "a", run: 3 });
+  assert.deepEqual([open.assisted, open.notebook === notebook], [[], false]);
+});
+
+test("a notebook's keys leave out numbers that are other cells' ids", () => {
+  const { notebook } = parseNotebook(fileOf([[null, "a"], ["cell-2", "b"], [null, "c"]]));
+  assert.deepEqual(notebook.cells.map((cell) => cell.key), ["cell-1", "cell-2", "cell-3"]);
+  const older = parseNotebook(JSON.stringify({ cells: [{ cell_type: "code", id: "cell-1", source: "" }], metadata: {}, nbformat: 4, nbformat_minor: 4 })).notebook;
+  assert.equal(addCell(older, "code", null).key, "cell-2");
+});
+
+test("a person's edits and what the assistant saved meanwhile become one file", () => {
+  const base = fileOf([["a", "1"], ["b", "2"], ["c", "3"]]);
+  const editing = parseNotebook(base).notebook;
+  const mine = serializeNotebook(editCell(addCell(editing, "code", "a", () => "mine").notebook, "b", "2 + 2"));
+  // The assistant ran `a`, and added a cell at the end that it ran.
+  const theirs = fileOf([["a", "1", "one"], ["b", "2"], ["c", "3"], ["d", "4", "four"]]);
+  const merged = mergeNotebooks(base, mine, theirs);
+  assert.deepEqual(cellsOf(merged).map(([id, source, said]) => [id, String(source), said]), [["a", "1", "one"], ["mine", "", undefined], ["b", "2 + 2", undefined], ["c", "3", undefined], ["d", "4", "four"]]);
+  assert.equal(mergeNotebooks(base, base, theirs), theirs, "with nothing unsaved it is the file, to the byte");
+  assert.equal(mergeNotebooks(base, mine, base), mine);
+});
+
+test("in a cell both sides changed, a new source goes before outputs, and two new sources are for the person", () => {
+  const base = fileOf([["a", "1"], ["b", "2"]]);
+  assert.deepEqual(cellsOf(mergeNotebooks(base, fileOf([["a", "edited"], ["b", "2"]]), fileOf([["a", "1", "one"], ["b", "2"]])))[0], ["a", "edited", undefined]);
+  assert.deepEqual(cellsOf(mergeNotebooks(base, fileOf([["a", "1", "mine"], ["b", "2"]]), fileOf([["a", "theirs"], ["b", "2"]])))[0], ["a", "theirs", undefined]);
+  assert.deepEqual(cellsOf(mergeNotebooks(base, fileOf([["a", "1", "mine"], ["b", "2"]]), fileOf([["a", "1", "theirs"], ["b", "2"]])))[0], ["a", "1", "mine"]);
+  assert.equal(mergeNotebooks(base, fileOf([["a", "mine"], ["b", "2"]]), fileOf([["a", "theirs"], ["b", "2"]])), null);
+  // Deleted here, and only run there; deleted here, and rewritten there.
+  assert.deepEqual(cellsOf(mergeNotebooks(base, fileOf([["b", "2"]]), fileOf([["a", "1", "one"], ["b", "2"]]))), [["b", "2", undefined]]);
+  assert.equal(mergeNotebooks(base, fileOf([["b", "2"]]), fileOf([["a", "rewritten"], ["b", "2"]])), null);
+  // Deleted there, and edited here.
+  assert.deepEqual(cellsOf(mergeNotebooks(base, fileOf([["a", "edited"], ["b", "2"]]), fileOf([["b", "2"]]))), [["a", "edited", undefined], ["b", "2", undefined]]);
+  // Moved here, and run there; its metadata is the side's that changed it.
+  assert.deepEqual(cellsOf(mergeNotebooks(base, fileOf([["b", "2"], ["a", "1"]]), fileOf([["a", "1", "one"], ["b", "2"]]))), [["b", "2", undefined], ["a", "1", "one"]]);
+  assert.deepEqual(JSON.parse(mergeNotebooks(base, fileOf([["a", "x"], ["b", "2"]]), fileOf([["a", "1"], ["b", "2"]], { title: "T" }))).metadata, { title: "T" });
+});
+
+test("without ids, cells are known by their places only while none came or went", () => {
+  const base = fileOf([[null, "a"], [null, "b"]]);
+  assert.deepEqual(cellsOf(mergeNotebooks(base, fileOf([[null, "a"], [null, "edited"]]), fileOf([[null, "a", "said"], [null, "b"]]))), [[null, "a", "said"], [null, "edited", undefined]]);
+  assert.equal(mergeNotebooks(base, fileOf([[null, "new"], [null, "a"], [null, "b"]]), fileOf([[null, "a", "said"], [null, "b"]])), null);
+  assert.equal(mergeNotebooks(base, base, "not a notebook"), null);
+});
+
+test("a save keeps the outputs of the newer run, whoever asked for it, and what the person cleared stays cleared", () => {
+  const base = fileOf([["a", "lr = 0.1"], ["b", "train()"]]);
+  // The person ran both and did not save. Then the assistant changed one and ran both.
+  const mine = fileOf([["a", "lr = 0.1", "0.1"], ["b", "train()", "accuracy 0.71"]]);
+  const theirs = fileOf([["a", "lr = 0.01", "0.01"], ["b", "train()", "accuracy 0.93"]]);
+  const open = { notebook: read(mine), assisted: read(theirs).cells, cleared: [], clears: new Set() };
+  assert.deepEqual(cellsOf(mergeNotebooks(base, mine, theirs, newestOutputs(open))), [["a", "lr = 0.01", "0.01"], ["b", "train()", "accuracy 0.93"]]);
+  // The person ran the second again after that.
+  const later = hearKernelEvent(open, { type: "started", seq: 1, cell: "b", run: 9 });
+  assert.deepEqual(cellsOf(mergeNotebooks(base, mine, theirs, newestOutputs(later)))[1], ["b", "train()", "accuracy 0.71"]);
+  // Cleared: the cell is as it was before the assistant ran it, and the file's outputs go all the same.
+  const cleared = clearedNotebook({ ...open, notebook: read(base) });
+  assert.deepEqual([cleared.assisted, cleared.cleared], [[], ["a", "b"]]);
+  const ran = fileOf([["a", "lr = 0.1", "0.1"], ["b", "train()", "accuracy 0.93"]]);
+  assert.deepEqual(cellsOf(mergeNotebooks(base, base, ran, newestOutputs(cleared))), [["a", "lr = 0.1", undefined], ["b", "train()", undefined]]);
+});
+
+test("a cell the person only ran does not undo what became of it in the file", () => {
+  const base = fileOf([["a", "1"], ["b", "2"]]);
+  const mine = fileOf([["a", "1", "one"], ["b", "2", "two"]]);
+  // Deleted, and a notebook written anew under other names.
+  assert.deepEqual(cellsOf(mergeNotebooks(base, mine, fileOf([["a", "1"]]))), [["a", "1", "one"]]);
+  assert.deepEqual(cellsOf(mergeNotebooks(base, mine, fileOf([["x", "1"], ["y", "2"]]))), [["x", "1", undefined], ["y", "2", undefined]]);
+  // Turned into text, and given a tag.
+  const changed = JSON.parse(base);
+  changed.cells[0] = { cell_type: "markdown", id: "a", metadata: {}, source: "1" };
+  changed.cells[1].metadata = { tags: ["parameters"] };
+  const [text, tagged] = JSON.parse(mergeNotebooks(base, mine, JSON.stringify(changed))).cells;
+  assert.deepEqual([text.cell_type, text.outputs, tagged.metadata.tags], ["markdown", undefined, ["parameters"]]);
+  assert.equal(cellsOf(mergeNotebooks(base, mine, JSON.stringify(changed)))[1][2], "two");
+  // A cell that both deleted is no question.
+  assert.deepEqual(cellsOf(mergeNotebooks(base, fileOf([["b", "2", "two"]]), fileOf([["b", "2"]]))), [["b", "2", "two"]]);
+});
+
+test("a cell whose text is as it was goes on in its editor when the file is read again", () => {
+  const first = read(fileOf([["a", "1"], ["b", "2"]]));
+  const opened = { notebook: first, read: readAt(null, first, 1) };
+  assert.deepEqual(opened.read, { a: 1, b: 1 });
+  const again = read(fileOf([["a", "1", "one"], ["b", "rewritten"], ["c", "3"]]));
+  const next = { notebook: again, read: readAt(opened, again, 2) };
+  assert.deepEqual(next.read, { a: 1, b: 2, c: 2 });
+  assert.deepEqual(readAt(next, again, 3), { a: 1, b: 2, c: 2 });
 });

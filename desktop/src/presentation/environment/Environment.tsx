@@ -433,7 +433,7 @@ export function Environment(props: ScreenProps) {
       </div>
 
       <Heading data-tour="environment-locks">{t("What pins it")}</Heading>
-      <p className={MUTED}>{t("A lock file frozen with a version makes a change to it a new version, so two runs with different environments never read as the same.")}</p>
+      <p className={MUTED}>{t("A lock file frozen with a version is kept with it, so the same packages can be installed again later. Each run also records the packages it really had, and says when they are not those of the last one.")}</p>
       {record && record.lockFiles.length === 0 ? <p className={MUTED}>{t("No lock file at the project's root. A uv.lock, requirements.txt or pyproject.toml here would be listed with its hash, and can be made part of what a version freezes.")}</p> : null}
       <div className="border-t border-border empty:hidden">
         {record?.lockFiles.map((file) => (

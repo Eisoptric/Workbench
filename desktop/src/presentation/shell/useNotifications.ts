@@ -1,23 +1,25 @@
-import { useEffect, useRef } from "react";
+import { useEffect } from "react";
 import { desktop } from "../../application/desktop.js";
 import { t } from "../../domain/i18n.js";
+import { noticeText } from "../../domain/workbench.js";
 
-/** While the window is in the background, says when a task needs a decision or has ended; clicking opens Tasks. */
+/** Whether the person wants system notifications; Settings › General turns them off. */
+const wanted = () => localStorage.getItem("workbench-notify") !== "off";
+
+/** While the window is in the background, shows each notice the runtime gives as a system notification: clicking it opens what it is about. */
 export function useNotifications(): void {
-  const told = useRef(new Set<string>());
   useEffect(
     () =>
-      desktop.live.onChange((change) => {
+      desktop.live.onNotice((notice) => {
         const notify = window.workbenchDesktop?.notify;
-        if (!notify || window.workbenchDesktop?.isFocused?.()) return;
-        for (const run of change.runs) {
-          const key = `${run.id}:${run.status}`;
-          if (told.current.has(key)) continue;
-          const title = run.status === "waiting_approval" ? t("A task needs your decision") : run.status === "completed" ? t("A task finished") : run.status === "failed" ? t("A task failed") : null;
-          if (!title) continue;
-          told.current.add(key);
-          notify({ title, agentId: run.agentId, threadId: run.threadId });
-        }
+        if (!notify || !wanted() || window.workbenchDesktop?.isFocused?.()) return;
+        notify({
+          ...noticeText(notice, t),
+          agentId: notice.agentId,
+          threadId: notice.threadId,
+          projectId: notice.projectId ?? undefined,
+          experimentId: notice.experimentId,
+        });
       }),
     [],
   );

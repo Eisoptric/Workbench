@@ -4,7 +4,7 @@ import { figureResult } from "../src/domain/figure.ts";
 import { branchFields, encodeNote, noteOf, gaps, replicationTable, paperChecks } from "../src/domain/workflow.ts";
 import { newPapers, readCsl } from "../src/domain/studio.ts";
 import { notebookProgram } from "../src/domain/notebook.ts";
-import { queuePreview, runQueue } from "../src/application/queue.ts";
+import { queuePreview, queueRequest } from "../src/application/queue.ts";
 
 const spec = {
   method: "paired-mean-python-choices",
@@ -124,54 +124,26 @@ const job = {
   seeds: "1,2",
   allocation: { cpus: 1, gpus: 2, memoryGiB: 4, partition: "lab" },
   minutes: 30,
+  parallel: 1,
+  devices: "",
   retry: false,
+  keepGoing: false,
   rate: 3,
 };
 test("budget and resource guardrails reject duplicate seeds, invalid partition and unbounded jobs", () => {
   assert.equal(queuePreview(job).gpuHours, 2);
   assert.equal(queuePreview({ ...job, retry: true }).cost, 6);
-  for (const patch of [{ seeds: "1,01" }, { minutes: 0 }, { allocation: { ...job.allocation, partition: "gpu --extra" } }])
+  const wide = queuePreview({ ...job, mode: "local", seeds: "1,2,3", parallel: 2, devices: "0, 1" });
+  assert.deepEqual(queuePreview({ ...job, mode: "local", parallel: 1, devices: "0, 1" }).devices, [], "the field is not there for one job at a time");
+  assert.deepEqual([wide.hours, wide.longest, wide.devices], [1.5, 1, ["0", "1"]]);
+  for (const patch of [{ seeds: "1,01" }, { minutes: 0 }, { allocation: { ...job.allocation, partition: "gpu --extra" } }, { parallel: 0 }, { mode: "local", parallel: 2, devices: "0" }])
     assert.throws(() => queuePreview({ ...job, ...patch }));
 });
-test("seed queue freezes before dispatch and never retries ambiguous or partial results", async () => {
-  const calls = [];
-  const service = {
-    remoteTarget: async () => ({ target: { host: "test" } }),
-    createExperiment: async (_, d) => ({ id: d.seeds[0] }),
-    freeze: async (_, id) => {
-      calls.push("freeze" + id);
-      return { ...job.version, id, seeds: [id] };
-    },
-    startRemote: async (_, r) => {
-      calls.push("start" + r.versionId);
-      return { id: "r", status: "completed" };
-    },
-  };
-  await runQueue(
-    service,
-    "p",
-    job,
-    () => true,
-    () => {},
-  );
-  assert.deepEqual(calls, ["freeze1", "freeze2", "start1", "start2"]);
-  let n = 0;
-  await assert.rejects(
-    runQueue(
-      {
-        ...service,
-        startRemote: async () => {
-          n++;
-          return { id: "r", status: "failed", samples: 1 };
-        },
-      },
-      "p",
-      { ...job, retry: true },
-      () => true,
-      () => {},
-    ),
-  );
-  assert.equal(n, 1);
+test("a plan is asked of the runtime as it was looked through, with only what its place needs", () => {
+  const host = { host: "gpu-box", workdir: "/w", program: "p" };
+  assert.deepEqual(queueRequest(job, host), { version: "v", place: "slurm", seeds: [1, 2], minutes: 30, parallel: 1, retry: false, keepGoing: false, target: host, slurm: job.allocation });
+  assert.deepEqual(queueRequest({ ...job, mode: "local", seeds: "", parallel: 2, devices: "0,1" }, null), { version: "v", place: "local", minutes: 30, parallel: 2, devices: ["0", "1"], retry: false, keepGoing: false });
+  assert.equal(queueRequest({ ...job, devices: "0" }, host).devices, undefined, "a host's GPUs are not named here");
 });
 
 test("reproduction compares only the linked source and never treats two absent hashes as equal", async () => {

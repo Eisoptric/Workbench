@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { desktop } from "../../application/desktop.js";
-import { queuePreview, runQueue, type QueuePlan } from "../../application/queue.js";
+import { queuePreview, queueRequest, type QueuePlan } from "../../application/queue.js";
 import { when, whenFull } from "../../application/when.js";
 import { t } from "../../domain/i18n.js";
-import { runStatusLabel, type ExperimentRun, type RemoteTarget } from "../../domain/research.js";
+import { runnableVersion, runStatusLabel, type ExperimentRun, type JobStatus, type QueueBatch, type QueueJob, type RemoteTarget } from "../../domain/research.js";
 import { runHealth } from "../../domain/study-scope.js";
+import { batchName, jobName } from "../../domain/workbench.js";
 import { notesOf } from "../../domain/workflow.js";
 import { shortId, useAction, versionTitle, type StudioProps } from "./shared.js";
 import { record } from "./Cycle.js";
@@ -33,11 +34,16 @@ export function laidOut(text: string): string {
 /** A queue as it was recorded when it ended: what was asked for, and each run with how it ended. */
 interface PastQueue {
   mode: QueuePlan["mode"];
-  seeds: string;
+  title?: string;
+  seeds?: string;
   minutes: number;
-  rate: number;
-  allocation: { cpus: number; gpus: number; memoryGiB: number; partition: string };
-  estimate: { hours: number; gpuHours: number; cost: number };
+  rate?: number;
+  parallel?: number;
+  allocation?: { cpus: number; gpus: number; memoryGiB: number; partition: string } | null;
+  /** What an earlier version of the app worked out before it started. */
+  estimate?: { hours: number; gpuHours: number; cost: number };
+  /** Each job by name, with why it did not complete. Queues the window ran, before the runtime did, have none. */
+  jobs?: { version: string; label: string; status: JobStatus; runs: string[]; reason?: string | null }[];
   runs: [string, ExperimentRun["status"]][];
 }
 
@@ -58,6 +64,7 @@ function queueText(queue: PastQueue): string {
     queue.mode === "local" ? t("Local") : queue.mode === "ssh" ? "SSH" : "SSH · Slurm",
     queue.seeds ? t("Seeds") + " " + queue.seeds : "",
     queue.minutes ? t("up to {minutes} min a job", { minutes: queue.minutes }) : "",
+    queue.parallel && queue.parallel > 1 ? t("{count} at once", { count: queue.parallel }) : "",
     ...(queue.mode === "slurm" && allocation ? [allocation.partition, allocation.cpus + " CPU", allocation.gpus + " GPU", allocation.memoryGiB + " GiB"] : []),
     estimate ? estimate.hours.toFixed(2) + " h" : "",
     queue.rate && estimate ? "$" + estimate.cost.toFixed(2) : "",
@@ -66,18 +73,91 @@ function queueText(queue: PastQueue): string {
     .join(" · ");
 }
 
-/** One job of a queue and how it stands. */
-function Job({ run }: { run: Pick<ExperimentRun, "id" | "status"> & Partial<ExperimentRun> }) {
+/** One run of a queue from before the runtime kept them, and how it stands. */
+function PastRun({ run }: { run: Pick<ExperimentRun, "id" | "status"> & Partial<ExperimentRun> }) {
   return (
     <li title={run.id} className="flex items-baseline gap-4 border-b border-border py-2">
       <code className="min-w-0 flex-1 text-xs">{[shortId(run.id), run.slurmJobId].filter(Boolean).join(" · ")}</code>
       {run.samples === undefined ? null : <span className="tabular-nums">{t("{count} samples", { count: run.samples })}</span>}
-      <span className={"w-44 health-" + runHealth(run)}>{runStatusLabel(run.status)}</span>
+      <span className={"w-32 flex-none health-" + runHealth(run)}>{runStatusLabel(run.status)}</span>
     </li>
   );
 }
 
-/** A queue is local to the open Studio. Remote job ownership remains with the paired worker. */
+/** What a job's state is called. */
+const jobStatusLabel = (status: JobStatus) =>
+  ({ waiting: t("Waiting"), running: t("Running"), completed: t("Completed"), failed: t("Failed"), stopped: t("Stopped"), skipped: t("Not run") })[status];
+
+/** The color of a job's state, as of a run in that state. */
+const jobHealth = (status: JobStatus) => ({ waiting: "none", running: "active", completed: "done", failed: "warning", stopped: "wait", skipped: "none" })[status];
+
+/** One job of a queue: its name, its run and how it stands, and why when it did not complete. */
+function QueuedJob(props: { job: Pick<QueueJob, "label" | "status" | "runs"> & { reason?: string | null }; run?: ExperimentRun; device?: string }) {
+  const { job, run } = props;
+  const last = job.runs.at(-1);
+  return (
+    <li className="border-b border-border py-2">
+      <div className="flex items-baseline gap-4">
+        <span className="min-w-0 flex-1 text-sm">
+          {jobName(job.label, t)}
+          {last ? <code className="ml-2 text-xs text-muted-foreground" title={last}>{shortId(last)}</code> : null}
+          {props.device ? <span className="ml-2 text-xs text-muted-foreground">GPU {props.device}</span> : null}
+        </span>
+        {run?.samples === undefined ? null : <span className="tabular-nums">{t("{count} samples", { count: run.samples })}</span>}
+        <span className={"w-32 flex-none health-" + jobHealth(job.status)}>{jobStatusLabel(job.status)}</span>
+      </div>
+      {job.reason ? <div className="text-xs text-muted-foreground wrap-anywhere">{job.reason}</div> : null}
+    </li>
+  );
+}
+
+/** A batch that is going: its jobs, and what can be done about it. */
+function Batch(props: { project: string; batch: QueueBatch; runs: ExperimentRun[]; changed: () => void; notify: StudioProps["notify"] }) {
+  const { batch } = props;
+  const [busy, setBusy] = useState(false);
+  const change = (action: "pause" | "continue" | "stop" | "forget") => {
+    setBusy(true);
+    service
+      .changeQueue(props.project, batch.id, action)
+      .then(props.changed)
+      .catch((error: unknown) => props.notify(messageOf(error)))
+      .finally(() => setBusy(false));
+  };
+  return (
+    <section aria-label={batchName(batch.title, t)}>
+      <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+        <span className="font-medium">{batchName(batch.title, t)}</span>
+        <span className="flex-1 text-xs text-muted-foreground" title={whenFull(batch.createdAt)}>
+          {[batch.by ? t("by the assistant") : "", queueText({ mode: batch.place.kind, minutes: batch.minutes, parallel: batch.parallel, runs: [] }), batch.place.target?.host, when(batch.createdAt)].filter(Boolean).join(" · ")}
+        </span>
+        {batch.stopped ? (
+          <Button variant="outline" size="small" disabled={busy} title={t("Takes the batch off the list. A host that does not answer may still be working on it.")} onClick={() => change("forget")}>
+            {t("Forget")}
+          </Button>
+        ) : (
+          <>
+            <Button variant="outline" size="small" disabled={busy} title={batch.paused ? undefined : t("What is running goes on; nothing more is started.")} onClick={() => change(batch.paused ? "continue" : "pause")}>
+              {batch.paused ? t("Continue") : t("Pause")}
+            </Button>
+            <Button variant="danger" size="small" disabled={busy} onClick={() => change("stop")}>
+              {t("Stop")}
+            </Button>
+          </>
+        )}
+      </div>
+      {batch.stopped ? (
+        <p role="status" className="health-wait mt-1 text-xs whitespace-normal!">{t("Stopping what is still running.")}</p>
+      ) : null}
+      <ul className="m-0 mt-2 list-none border-t border-border p-0">
+        {batch.jobs.map((job) => (
+          <QueuedJob key={job.id} job={job} run={props.runs.find((run) => run.id === job.runs.at(-1))} device={job.slot === undefined ? undefined : batch.devices[job.slot]} />
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+/** Plans batches of runs, which the runtime then works through, and shows how they go. */
 export function Compute(props: StudioProps) {
   const { act, busy, notice } = useAction(props.notify);
   const templates = useAction(props.notify);
@@ -88,20 +168,16 @@ export function Compute(props: StudioProps) {
     [seeds, setSeeds] = useState(""),
     [minutes, time] = useState(30),
     [rate, price] = useState(0),
-    [retry, allow] = useState(false);
+    [parallel, side] = useState(1),
+    [devices, setDevices] = useState(""),
+    [retry, allow] = useState(false),
+    [keepGoing, goOn] = useState(false);
   const [allocation, set] = useState({ cpus: 2, gpus: 1, memoryGiB: 8, partition: "" });
-  const [runs, log] = useState<Record<string, ExperimentRun>>({});
+  const [batches, setBatches] = useState<QueueBatch[]>([]);
   const [approved, approve] = useState("");
-  const stopped = useRef(false);
-  useEffect(
-    () => () => {
-      stopped.current = true;
-    },
-    [],
-  );
   const versions = props.records.versions.filter((v) => !v.archived && !v.imported && v.command);
-  const version = versions.find((v) => v.id === id) ?? (!id ? versions.at(-1) : undefined);
-  const plan = version ? { version, mode, seeds, minutes, rate, retry, allocation } : null;
+  const version = versions.find((v) => v.id === id) ?? (!id ? runnableVersion(versions) : undefined);
+  const plan = version ? { version, mode, seeds, minutes, rate, parallel, devices, retry, keepGoing, allocation } : null;
   const notes = notesOf(props.records.entries);
   let estimate: ReturnType<typeof queuePreview> | undefined, error;
   try {
@@ -110,6 +186,19 @@ export function Compute(props: StudioProps) {
     error = messageOf(e);
   }
   const project = props.project.id;
+  const { notify } = props;
+  // The queue as the runtime has it, read again whenever it or a run changes.
+  const look = useCallback(() => {
+    service
+      .queue(project)
+      .then((queue) => setBatches(queue.items))
+      .catch((error: unknown) => notify(messageOf(error)));
+  }, [project, notify]);
+  useEffect(() => {
+    look();
+    return desktop.live.onResearchChange(look, "queue", "runs");
+  }, [look]);
+  const going = batches.filter((batch) => !batch.endedAt);
   const [host, target] = useState("");
   useEffect(() => {
     target("");
@@ -162,6 +251,9 @@ export function Compute(props: StudioProps) {
             <Field label={t("Minutes per job")}>
               <Input type="number" min="1" value={minutes} onChange={(e) => time(Number(e.target.value))} />
             </Field>
+            <Field label={t("Jobs at once")}>
+              <Input type="number" min="1" max="16" value={parallel} onChange={(e) => side(Number(e.target.value))} />
+            </Field>
             <Field label={t("Hourly rate per job")}>
               <Input type="number" min="0" value={rate} onChange={(e) => price(Number(e.target.value))} />
             </Field>
@@ -178,6 +270,14 @@ export function Compute(props: StudioProps) {
               ))}
             </div>
           )}
+          {mode === "local" && parallel > 1 ? (
+            <Field label={t("GPUs, one for each job at once · leave blank to let the program choose")}>
+              <Input placeholder="0, 1" value={devices} onChange={(e) => setDevices(e.target.value)} />
+            </Field>
+          ) : null}
+          <CheckboxField checked={keepGoing} onCheckedChange={goOn}>
+            {t("Go on with the other jobs when one fails")}
+          </CheckboxField>
           <CheckboxField checked={retry} onCheckedChange={allow}>
             {t("Retry one failed job only if it produced no samples")}
           </CheckboxField>
@@ -208,9 +308,12 @@ export function Compute(props: StudioProps) {
                     {error ??
                       [
                         estimate!.hours.toFixed(2) + " h",
+                        parallel > 1 ? t("done within {hours} h", { hours: estimate!.longest.toFixed(2) }) : "",
                         estimate!.gpuHours.toFixed(2) + " GPU h",
                         rate ? "$" + estimate!.cost.toFixed(2) : t("Price unknown"),
-                      ].join(" · ")}
+                      ]
+                        .filter(Boolean)
+                        .join(" · ")}
                   </dd>
                 </>
               ) : null}
@@ -218,95 +321,64 @@ export function Compute(props: StudioProps) {
             <CheckboxField checked={approved === signature} onCheckedChange={(on) => approve(on ? signature : "")}>
               {t("I reviewed the command, inputs, target and resource limits")}
             </CheckboxField>
-            {busy ? (
-              <Button
-                variant="danger"
-                onClick={() => {
-                  stopped.current = true;
-                }}
-              >
-                {t("Stop")}
-              </Button>
-            ) : (
-              <Button
-                disabled={!plan || !estimate || approved !== signature || (mode !== "local" && !host)}
-                onClick={() =>
-                  void act(async () => {
-                    if (!plan) return;
-                    if (mode !== "local" && JSON.stringify((await service.remoteTarget(project)).target) !== host)
-                      throw Error(t("Remote target changed"));
-                    stopped.current = false;
-                    log({});
-                    approve("");
-                    const actual = new Map<string, ExperimentRun>();
-                    try {
-                      await runQueue(
-                        service,
-                        project,
-                        plan,
-                        () => !stopped.current,
-                        (r) => {
-                          actual.set(r.id, r);
-                          log(Object.fromEntries(actual));
-                        },
-                      );
-                    } finally {
-                      await record(props, {
-                        type: "batch",
-                        subject: plan.version.id,
-                        version: plan.version.id,
-                        body: JSON.stringify({
-                          mode,
-                          seeds,
-                          rate,
-                          minutes,
-                          allocation,
-                          estimate,
-                          runs: [...actual.values()].map((r) => [r.id, r.status]),
-                        }),
-                      });
-                    }
-                  })
-                }
-              >
-                {t("Start reviewed queue")}
-              </Button>
-            )}
+            <Button
+              disabled={busy || !plan || !estimate || approved !== signature || (mode !== "local" && !host)}
+              onClick={() =>
+                void act(async () => {
+                  if (!plan) return;
+                  await service.queueRuns(project, queueRequest(plan, place));
+                  approve("");
+                  look();
+                })
+              }
+            >
+              {t("Add to the queue")}
+            </Button>
           </Card>
           <p className="text-xs text-muted-foreground">
-            {t("Keep Studio open. Seed sweeps require a program that reads WORKBENCH_RUN_SEED. Estimates exclude queue and setup time.")}
+            {t("The queue goes on whatever the window shows, one batch at a time on each machine. Quitting the app interrupts the job that is running here. It is taken up again when the app opens: a program that skips the samples it already has goes on from them, and any other starts over. Seeds need a program that reads WORKBENCH_RUN_SEED. Estimates leave out waiting and setup.")}
           </p>
           <p role="status" className="text-xs text-muted-foreground empty:hidden">
             {notice}
           </p>
-          {Object.values(runs).length ? (
-            <ul className="m-0 list-none border-t border-border p-0">
-              {Object.values(runs).map((r) => (
-                <Job key={r.id} run={r} />
-              ))}
-            </ul>
-          ) : null}
         </div>
+        {going.length ? (
+          <>
+            <h3 className="mt-7 mb-2 text-sm font-semibold">{t("In the queue")}</h3>
+            <div className="flex flex-col gap-6">
+              {going.map((batch) => (
+                <Batch key={batch.id} project={project} batch={batch} runs={props.records.runs} changed={look} notify={props.notify} />
+              ))}
+            </div>
+          </>
+        ) : null}
         {queues.length ? (
           <>
             <h3 className="mt-7 mb-2 text-sm font-semibold">{t("Earlier queues")}</h3>
             <div className="setup">
               {queues.map((n) => {
                 const queue = queueOf(n.body);
-                const done = queue?.runs.filter(([, status]) => status === "completed").length ?? 0;
+                const ended = queue?.jobs?.map((job) => job.status) ?? queue?.runs.map(([, status]) => status) ?? [];
+                const done = ended.filter((status) => status === "completed").length;
                 return (
                   <details key={n.id}>
                     <summary title={n.subject}>
                       {versionTitle(props.records, n.subject)}{" "}
-                      <small title={whenFull(n.at)}>{[queue?.runs.length ? t("{done} of {count} done", { done, count: queue.runs.length }) : "", when(n.at)].filter(Boolean).join(" · ")}</small>
+                      <small title={whenFull(n.at)}>{[ended.length ? t("{done} of {count} done", { done, count: ended.length }) : "", when(n.at)].filter(Boolean).join(" · ")}</small>
                     </summary>
                     {queue ? (
                       <>
                         <p className="text-xs text-muted-foreground">{queueText(queue)}</p>
-                        {queue.runs.length ? (
+                        {queue.jobs?.length ? (
+                          <ul className="m-0 mt-2 list-none border-t border-border p-0">
+                            {queue.jobs.map((job) => (
+                              <QueuedJob key={job.label + job.version} job={job} run={props.records.runs.find((run) => run.id === job.runs.at(-1))} />
+                            ))}
+                          </ul>
+                        ) : queue.runs.length ? (
                           <ul className="m-0 mt-2 list-none border-t border-border p-0">
                             {queue.runs.map(([id, status]) => (
-                              <Job key={id} run={props.records.runs.find((r) => r.id === id) ?? { id, status }} />
+                              <PastRun key={id} run={props.records.runs.find((r) => r.id === id) ?? { id, status }} />
                             ))}
                           </ul>
                         ) : null}

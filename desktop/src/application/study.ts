@@ -329,9 +329,12 @@ export class Study {
         last.plan = plan;
         last.message = "";
         last.state = "running";
+        await this.app.catalog.setReportsWait(last.thread, true);
       } else {
         const thread = await this.app.assistant.newChat(agent, this.project, plan.question.slice(0, 80));
         await this.app.catalog.setChatMode(thread.id, "delegate");
+        // The study gives this chat its turns, within its limits: a run's end is told with the next one.
+        await this.app.catalog.setReportsWait(thread.id, true);
         await service.addEntry(this.project, "plan", plan.question, JSON.stringify(plan, null, 2));
         this.turns = [];
         this.history = {
@@ -387,6 +390,9 @@ export class Study {
                 "List the DOIs used in the report in your final response, even when linking a separate file. Distinguish metadata from passages actually read. Never invent an identifier.",
               ]
             : []),
+          ...(job.index === plan.steps.length - 1
+            ? ["Before you finish, check the report's figures with research_read what=claims. Correct each one that is not found, or say where it comes from."]
+            : []),
           "Stage: " + plan.steps[job.index],
           "End with a separate line [STAGE_DONE] only when this stage is complete. Otherwise explain the blocker and omit the marker.",
         ].join("\n");
@@ -426,6 +432,8 @@ export class Study {
       }
       job.state = "complete";
       job.message = "";
+      // The chat is an ordinary one again: a run of it that ends later is told at once.
+      await this.app.catalog.setReportsWait(job.thread, false).catch(() => {});
     } catch (error) {
       if (this.history?.state !== "running") throw error;
       this.history.state = "held";

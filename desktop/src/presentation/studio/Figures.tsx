@@ -5,7 +5,7 @@ import { desktop } from "../../application/desktop.js";
 import { when } from "../../application/when.js";
 import { chartOf, distinctNames, figureResult, figureTicks, fitNames, meanDot, printPdf, printPng, sharedName, textWidth, type Chart } from "../../domain/figure.js";
 import type { SampleLine } from "../../domain/research.js";
-import { runHasResults, sampleModel, scoreText } from "../../domain/research.js";
+import { runHasResults, sampleModel, scoreNumber, scoreText } from "../../domain/research.js";
 import { t } from "../../domain/i18n.js";
 import { Button } from "../ui/base/Button.js";
 import { CheckboxField } from "../ui/base/Checkbox.js";
@@ -114,7 +114,7 @@ export function Figures(props: StudioProps) {
   }, [project, run?.id]);
   const loading = Boolean(run && data?.id !== run.id);
   const rows = data && !loading ? data.items : NONE;
-  const metrics = useMemo(() => [...new Set(rows.flatMap((row) => Object.keys(row.scores ?? {}).filter((k) => typeof row.scores?.[k] === "number")))], [rows]);
+  const metrics = useMemo(() => [...new Set(rows.flatMap((row) => Object.keys(row.scores ?? {}).filter((k) => scoreNumber(row.scores?.[k]) !== null)))], [rows]);
   const version = props.records.versions.find((v) => v.id === run?.versionId);
   const primary = version?.evaluation?.analysis?.score ?? run?.analysisCheck?.spec?.score;
   const metric = chart.metric || (primary && metrics.includes(primary) ? primary : metrics[0]) || "";

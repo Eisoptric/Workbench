@@ -272,7 +272,7 @@ export function Replay(props: StudioProps) {
               {turn ? (
                 <details>
                   <summary>{t("Full turn")}</summary>
-                  <Turn key={turn.id} run={turn} />
+                  <Turn key={turn.id} run={turn} projectId={project} />
                 </details>
               ) : null}
               {turn ? clips.map((clip) => <RecordingPlayer key={turn.id + clip.name} runId={turn.id} {...clip} />) : null}

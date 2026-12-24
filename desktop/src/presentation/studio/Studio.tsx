@@ -24,6 +24,7 @@ import {
   type StudioProps,
 } from "./shared.js";
 import { Turn } from "../assistant/Turn.js";
+import { ClaimsCheck } from "../ClaimsCheck.js";
 import { Evidence } from "../experiments/Evidence.js";
 import { Artifacts } from "../experiments/Artifacts.js";
 import { ResearchBundle } from "../experiments/ResearchBundle.js";
@@ -449,7 +450,7 @@ function Autopilot(props: StudioProps) {
                 </summary>
                 {/* The chat's column centers itself; here an answer stands under its own line, like all of the page. */}
                 <div className="max-w-[780px] pl-5">
-                  <Turn run={turn} />
+                  <Turn run={turn} projectId={props.project.id} />
                 </div>
               </details>
             ))}
@@ -730,6 +731,7 @@ function Deliverables(props: StudioProps) {
               </Button>
             </div>
           </div>
+          <ClaimsCheck projectId={project.id} text={body} />
           {previous && delta ? (
             <details>
               <summary>

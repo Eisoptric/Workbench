@@ -3,7 +3,7 @@ import { t } from "../../domain/i18n.js";
 import { desktop } from "../../application/desktop.js";
 import { useStudy } from "../shell/StudyContext.js";
 import { runHealth } from "../../domain/study-scope.js";
-import { scoreCell, runStatusLabel, type SampleLine } from "../../domain/research.js";
+import { scoreCell, scoreNumber, runStatusLabel, type SampleLine } from "../../domain/research.js";
 import { Heading } from "./Row.js";
 import { askAssistant } from "../../application/assistant-requests.js";
 
@@ -34,7 +34,7 @@ export function Overview({ project }: { project: string }) {
     ...new Set(
       rows.flatMap((r) =>
         Object.entries(r.scores ?? {})
-          .filter(([, v]) => typeof v === "number")
+          .filter(([, v]) => scoreNumber(v) !== null)
           .map(([k]) => k),
       ),
     ),
@@ -107,14 +107,14 @@ export function Overview({ project }: { project: string }) {
                           const value = r.scores?.[field];
                           return (
                             <td key={field}>
-                              {!r.error && typeof value === "number" ? (
+                              {!r.error && (typeof value === "number" || typeof value === "boolean") ? (
                                 <button
                                   type="button"
                                   title={String(value)}
                                   aria-pressed={current?.runId === run.id && current.field === field && r.sampleId === current.sampleId}
                                   onClick={() => inspect({ runId: run.id, sampleId: r.sampleId, value, field })}
                                 >
-                                  {scoreCell(value)}
+                                  {typeof value === "boolean" ? String(value) : scoreCell(value)}
                                 </button>
                               ) : (
                                 "—"

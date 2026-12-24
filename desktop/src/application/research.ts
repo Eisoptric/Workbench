@@ -1,4 +1,6 @@
+import type { CheckedText } from "../domain/claims.js";
 import type { Citation, Entry } from "../domain/studio.js";
+import type { QueueRequest } from "./queue.js";
 import type {
   AcrossRow,
   WorkerPairing,
@@ -11,6 +13,7 @@ import type {
   InsideItem,
   InterventionRequest,
   OpenTarget,
+  QueueBatch,
   ExperimentDraft,
   ExperimentRun,
   Finding,
@@ -67,7 +70,8 @@ export class ResearchService {
     return this.send(`${this.route(project)}/studio/${encodeURIComponent(entry.id)}`, "PATCH", { title, content, expectedRevision: entry.revision });
   }
 
-  literature(project: string, query: string, exact = false,source="crossref"): Promise<{ items: Citation[];atom?:string }> {
+  /** Papers a service finds for these words, or the one with this DOI or arXiv identifier. */
+  literature(project: string, query: string, exact = false, source = "crossref"): Promise<{ items: Citation[] }> {
     return this.send(`${this.route(project)}/literature/search`, "POST", { query, exact,source });
   }
 
@@ -165,6 +169,11 @@ export class ResearchService {
   /** Compares the same inputs and optionally keeps every regression as a counterexample set. */
   pairedComparison(project: string, request: PairedComparisonRequest): Promise<PairedComparison> {
     return this.send(`${this.route(project)}/comparisons`, "POST", request);
+  }
+
+  /** Which of a text's figures the project's records hold. Nothing leaves this computer. */
+  claims(project: string, text: string): Promise<CheckedText> {
+    return this.send(`${this.route(project)}/claims`, "POST", { text });
   }
 
   /** Lists saved regression cohorts, including their original requests and full memberships. */
@@ -265,6 +274,21 @@ export class ResearchService {
 
   startRun(project: string, version: string, clientId: string): Promise<ExperimentRun> {
     return this.send(`${this.route(project)}/versions/${version}/runs`, "POST", { clientId });
+  }
+
+  /** The project's queue of runs, which the runtime keeps and works through whatever the window shows. */
+  queue(project: string): Promise<{ items: QueueBatch[] }> {
+    return this.runtime.request(`${this.route(project)}/queue`);
+  }
+
+  /** Queues a version, or a version with each of several seeds. */
+  queueRuns(project: string, request: QueueRequest): Promise<QueueBatch> {
+    return this.send(`${this.route(project)}/queue`, "POST", request);
+  }
+
+  /** Pauses a batch, lets it go on, or stops it with what it has running. */
+  changeQueue(project: string, batch: string, action: "pause" | "continue" | "stop" | "forget"): Promise<QueueBatch> {
+    return this.send(`${this.route(project)}/queue/${batch}/${action}`, "POST");
   }
 
   stopRun(project: string, run: string): Promise<ExperimentRun> {

@@ -128,6 +128,14 @@ export class CatalogService {
   }
 
   /** Sets how much a chat's agent may change. */
+  /** Lets reports of the runs and tasks a chat started wait for its next message, instead of starting a turn. */
+  setReportsWait(threadId: string, reportsWait: boolean): Promise<Conversation> {
+    return this.runtime.request<Conversation>(`/threads/${threadId}`, {
+      method: "PATCH",
+      body: JSON.stringify({ reportsWait }),
+    });
+  }
+
   setChatMode(threadId: string, chatMode: ChatMode): Promise<Conversation> {
     return this.runtime.request<Conversation>(`/threads/${threadId}`, {
       method: "PATCH",

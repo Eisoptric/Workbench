@@ -15,8 +15,9 @@ declare global {
     /** Exposed by preload.cjs in the desktop app; absent in a plain browser. */
     workbenchDesktop?: {
       pickFolders(options?: { title?: string; multiple?: boolean }): Promise<string[]>;
-      notify?(options: { title: string; body?: string; agentId?: string; threadId?: string; silent?: boolean }): void;
-      onOpenThread?(listener: (payload: { agentId?: string; threadId?: string }) => void): () => void;
+      notify?(options: { title: string; body?: string; agentId?: string; threadId?: string; projectId?: string; experimentId?: string; silent?: boolean }): void;
+      onOpenThread?(listener: (payload: { agentId?: string; threadId?: string; projectId?: string; experimentId?: string }) => void): () => void;
+      onDownloaded?(listener: (payload: { name: string; saved: boolean }) => void): () => void;
       isFocused?(): boolean;
       setWindowControls?(colors: { color: string; symbolColor: string }): void;
       runtimeStatus?(): Promise<RuntimeStatus>;
