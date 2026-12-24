@@ -8,7 +8,6 @@ use crate::mcp::McpError;
 use serde_json::{Value, json};
 use workbench_browser::Mode;
 use workbench_domain::js;
-use workbench_domain::new_id;
 use workbench_domain::policies::may_read_only;
 use workbench_domain::prompt::RunMode;
 use workbench_domain::skills::workspace::Workspace;
@@ -18,7 +17,7 @@ use workbench_store::AppState;
 use workbench_telemetry::{Kind, Span};
 use workbench_tools::code::{CodeOptions, ScopedJobs};
 use workbench_tools::file::FileCheckpoint;
-use workbench_tools::general::{CallFuture, GeneralSkills, ToolCaller};
+use workbench_tools::general::{GeneralSkills, parse_mcp_call};
 use workbench_tools::sandbox::{DEFAULT_SANDBOX, SandboxSettings};
 
 use crate::builtins::{
@@ -27,7 +26,10 @@ use crate::builtins::{
 use crate::checkpoints::{CommandSnapshot, StepCheckpoint};
 use crate::origin::Origin;
 use crate::records::{by_id, by_id_mut, strings, text};
-use crate::runs::{MAX_DELEGATION_DEPTH, MAX_PARALLEL_DELEGATIONS, ParentRun, StartOptions, step};
+use crate::runs::{
+    MAX_DELEGATION_DEPTH, MAX_PARALLEL_DELEGATIONS, ParentRun, StartOptions, ToolAuthorization,
+    step,
+};
 use crate::skill_files::{list_skills, load_skill};
 use crate::{CoreError, Kernel, TrackedJob, locked, log};
 
@@ -47,41 +49,6 @@ pub(crate) fn tool_category(state: &AppState, agent: &Value, tool: &str) -> Opti
         })
         .map(|item| text(item, "category").to_owned())
         .filter(|category| !category.is_empty())
-}
-
-/// Calls another server's tool for the `mcp` skill, as one more tool call of the same run.
-struct NestedCaller {
-    kernel: Arc<Kernel>,
-    agent_id: String,
-    run_id: String,
-}
-
-impl ToolCaller for NestedCaller {
-    fn call<'a>(&'a self, tool: &'a str, arguments: workbench_domain::Arguments) -> CallFuture<'a> {
-        Box::pin(async move {
-            let id = new_id("act").map_err(|error| error.to_string())?;
-            let action = self
-                .kernel
-                .execute_tool(
-                    &self.agent_id,
-                    tool,
-                    &Value::Object(arguments),
-                    &self.run_id,
-                    &id,
-                )
-                .await
-                .map_err(|error| error.message)?;
-            if text(&action, "status") != "completed" {
-                let reason = text(&action, "reason");
-                return Err(if reason.is_empty() {
-                    "MCP call failed".to_owned()
-                } else {
-                    reason.to_owned()
-                });
-            }
-            Ok(action.get("result").cloned().unwrap_or(Value::Null))
-        })
-    }
 }
 
 /// Records what a stopped command changed: stopping drops the call, and a command that was cut off can still have changed files.
@@ -444,6 +411,19 @@ impl Kernel {
         self.research_note_assisted(&run, tool, arguments, action_id)
             .await;
         match tool {
+            "mcp" => {
+                let values = arguments.as_object().cloned().unwrap_or_default();
+                let (target, nested) = match parse_mcp_call(&values) {
+                    Ok(call) => call,
+                    Err(message) => return Ok(failed(&message)),
+                };
+                let action = self
+                    .run_nested_tool(&agent, &run, &target, &Value::Object(nested), action_id)
+                    .await?;
+                Ok(self
+                    .after_mcp_wrapper(&agent, &run, arguments, action_id, action)
+                    .await)
+            }
             "skill" => {
                 let name = text(arguments, "name");
                 let workdir = self.workdir_of(&run)?;
@@ -531,7 +511,7 @@ impl Kernel {
             }),
             _ => Ok(
                 match self
-                    .run_general_skill(agent_id, tool, arguments, &run, action_id)
+                    .run_general_skill(tool, arguments, &run, action_id)
                     .await
                 {
                     Ok(result) => completed(result),
@@ -539,6 +519,88 @@ impl Kernel {
                 },
             ),
         }
+    }
+
+    /// Authorizes a wrapper-selected target and runs its hooks around the target call itself.
+    async fn run_nested_tool(
+        self: &Arc<Self>,
+        agent: &Value,
+        run: &Value,
+        tool: &str,
+        arguments: &Value,
+        action_id: &str,
+    ) -> Result<Value, CoreError> {
+        match self.authorize_tool(agent, run, tool, arguments).await {
+            ToolAuthorization::Deny(reason) => {
+                Ok(step(action_id, tool, arguments, "denied", Some(&reason)))
+            }
+            ToolAuthorization::Ask(reason) => Ok(step(
+                action_id,
+                tool,
+                arguments,
+                "waiting_approval",
+                Some(&reason),
+            )),
+            ToolAuthorization::Allow => {
+                let action = Box::pin(self.execute_tool(
+                    text(agent, "id"),
+                    tool,
+                    arguments,
+                    text(run, "id"),
+                    action_id,
+                ))
+                .await?;
+                let current = self.get_run(text(run, "id"))?;
+                Ok(self.after_tool(agent, &current, action).await)
+            }
+        }
+    }
+
+    /// Keeps post hooks on the wrapper while the saved action remains bound to its real target.
+    async fn after_mcp_wrapper(
+        &self,
+        agent: &Value,
+        run: &Value,
+        arguments: &Value,
+        action_id: &str,
+        mut action: Value,
+    ) -> Value {
+        if text(&action, "status") == "waiting_approval" {
+            return action;
+        }
+        let target_feedback = action
+            .get("result")
+            .and_then(|result| result.get("hookFeedback"))
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let mut wrapper = step(
+            action_id,
+            "mcp",
+            arguments,
+            text(&action, "status"),
+            action.get("reason").and_then(Value::as_str),
+        );
+        if let Some(result) = action.get("result") {
+            wrapper["result"] = result.clone();
+        }
+        let wrapper = self.after_tool(agent, run, wrapper).await;
+        if let Some(mut result) = wrapper.get("result").cloned() {
+            let wrapper_feedback = result
+                .get("hookFeedback")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            if let (Some(target), Some(wrapper)) = (target_feedback, wrapper_feedback)
+                && target != wrapper
+                && let Some(fields) = result.as_object_mut()
+            {
+                fields.insert(
+                    "hookFeedback".to_owned(),
+                    format!("{target}\n\n{wrapper}").into(),
+                );
+            }
+            action["result"] = result;
+        }
+        action
     }
 
     /// A tool of an MCP server. Its answers that steer the run are refusals, and any other failure is a failed step.
@@ -601,7 +663,6 @@ impl Kernel {
     /// `files`, `code` and the other skills that need nothing of the loop.
     async fn run_general_skill(
         self: &Arc<Self>,
-        agent_id: &str,
         tool: &str,
         arguments: &Value,
         run: &Value,
@@ -640,15 +701,10 @@ impl Kernel {
                 action_id: action_id.to_owned(),
             }) as Arc<dyn FileCheckpoint>
         });
-        let caller: Arc<dyn ToolCaller> = Arc::new(NestedCaller {
-            kernel: Arc::clone(self),
-            agent_id: agent_id.to_owned(),
-            run_id: run_id.to_owned(),
-        });
         let skills = GeneralSkills::new(
             self.store.root(),
             workdir.as_deref(),
-            Some(caller),
+            None,
             checkpoint,
             CodeOptions {
                 sandbox: Some(self.sandbox_of(run_id)),
