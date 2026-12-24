@@ -1,8 +1,9 @@
 //! Running hooks around an agent's tool calls and at the end of its turn. The user's hooks (Settings → Hooks) run as set. A
 //! project's (`.workbench/hooks.json`, and the hooks of its `.claude/settings.json`) come with the folder, so they run only once
-//! the user has allowed that exact set; any change asks again.
+//! the user has allowed that exact set, any change asking again, and only in the command sandbox: what is allowed is the
+//! command, while a script it names can change without a word.
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -12,7 +13,7 @@ use workbench_domain::hooks::{
     parse_answer,
 };
 use workbench_domain::js;
-use workbench_tools::sandbox::Platform;
+use workbench_tools::sandbox::{Platform, SandboxSettings};
 use workbench_tools::shell::{command_env, process_env, shell_invocation};
 use workbench_tools::{Captured, run_captured};
 
@@ -60,10 +61,34 @@ pub(crate) struct HookOutcome {
     pub reason: Option<String>,
 }
 
-/// Runs one hook with its JSON on stdin, in the chat's folder.
-async fn run_hook(hook: &Hook, input: &Value, cwd: &Path) -> Captured {
+/// The hooks that run for an event, and where.
+struct ActiveHooks {
+    /// Each with whether it came with the project's folder, and so runs in the sandbox alone.
+    hooks: Vec<(Hook, bool)>,
+    cwd: PathBuf,
+    sandbox: SandboxSettings,
+    data_root: PathBuf,
+}
+
+/// Runs one hook with its JSON on stdin, in the chat's folder. One that came with the project and has no sandbox to run in
+/// does not run, and the reason is given.
+async fn run_hook(
+    active: &ActiveHooks,
+    hook: &Hook,
+    from_project: bool,
+    input: &Value,
+) -> Result<Captured, String> {
+    let cwd = active.cwd.as_path();
     let env = process_env();
-    let shell = shell_invocation(&hook.command, "/bin/sh", Platform::current(), &env);
+    let mut shell = shell_invocation(&hook.command, "/bin/sh", Platform::current(), &env);
+    if from_project {
+        shell = crate::research::only_sandboxed_invocation(
+            active.sandbox,
+            &active.data_root,
+            shell,
+            cwd,
+        )?;
+    }
     let timeout = hook
         .timeout_ms
         .unwrap_or(DEFAULT_TIMEOUT_MS)
@@ -86,7 +111,20 @@ async fn run_hook(hook: &Hook, input: &Value, cwd: &Path) -> Captured {
     .await;
     result.stdout = js::suffix(js::trim(&result.stdout), OUTPUT_LIMIT).to_owned();
     result.stderr = js::suffix(js::trim(&result.stderr), OUTPUT_LIMIT).to_owned();
-    result
+    Ok(result)
+}
+
+/// Says in the log that a project's hook did not run.
+fn log_no_sandbox(hook: &Hook, reason: &str) {
+    log(
+        "agent",
+        "warning",
+        &format!(
+            "{} hook of the project did not run, as it has no sandbox to run in ({reason}): {}",
+            hook.event.as_str(),
+            hook.command
+        ),
+    );
 }
 
 /// How a hook failed, for the log.
@@ -283,23 +321,22 @@ impl Kernel {
     }
 
     /// The hooks that run for an event in a run's chat, and where.
-    async fn active_hooks(
-        &self,
-        run: &Value,
-        event: HookEvent,
-        tool: &str,
-    ) -> Option<(Vec<Hook>, PathBuf)> {
+    async fn active_hooks(&self, run: &Value, event: HookEvent, tool: &str) -> Option<ActiveHooks> {
         let thread = self.find_thread(text(run, "threadId"));
         let project = thread
             .as_ref()
             .map(|thread| text(thread, "projectId"))
             .filter(|id| !id.is_empty());
+        let sandbox = self.project_sandbox(project.unwrap_or_default());
         let sets = self.hook_sets(project).await;
-        let hooks: Vec<Hook> = sets
+        let hooks: Vec<(Hook, bool)> = sets
             .into_iter()
             .filter(|set| set.approved)
-            .flat_map(|set| set.hooks)
-            .filter(|hook| {
+            .flat_map(|set| {
+                let from_project = matches!(set.source, "project-file" | "claude-file");
+                set.hooks.into_iter().map(move |hook| (hook, from_project))
+            })
+            .filter(|(hook, _)| {
                 hook.event == event
                     && (event == HookEvent::Stop || matches_tool(hook.matcher.as_deref(), tool))
             })
@@ -320,7 +357,12 @@ impl Kernel {
                 &format!("Could not open the hooks' folder: {error}"),
             );
         }
-        Some((hooks, cwd))
+        Some(ActiveHooks {
+            hooks,
+            cwd,
+            sandbox,
+            data_root: self.store.root().to_path_buf(),
+        })
     }
 
     /// `pre_tool`: the strictest answer of the matching hooks (deny or block beats ask beats allow).
@@ -331,18 +373,31 @@ impl Kernel {
         tool: &str,
         arguments: &Value,
     ) -> HookOutcome {
-        let Some((hooks, cwd)) = self.active_hooks(run, HookEvent::PreTool, tool).await else {
+        let Some(active) = self.active_hooks(run, HookEvent::PreTool, tool).await else {
             return HookOutcome::default();
         };
         let mut outcome = HookOutcome::default();
-        for hook in &hooks {
+        for (hook, from_project) in &active.hooks {
             let input = payload(
                 HookEvent::PreTool,
                 agent,
                 run,
                 json!({ "tool": tool, "tool_name": tool, "arguments": arguments, "tool_input": arguments }),
             );
-            let result = run_hook(hook, &input, &cwd).await;
+            let result = match run_hook(&active, hook, *from_project, &input).await {
+                Ok(result) => result,
+                // It may be what keeps the assistant from this very call, so the call does not go on without it.
+                Err(reason) => {
+                    log_no_sandbox(hook, &reason);
+                    return HookOutcome {
+                        blocked: Some(format!(
+                            "The project's hook could not check this call, as it runs in the command sandbox alone and there is none ({reason}). Set the sandbox up, or stop allowing the project's hooks in Settings › Hooks: {}",
+                            hook.command
+                        )),
+                        ..HookOutcome::default()
+                    };
+                }
+            };
             if result.code == Some(2) {
                 let reason = if result.stderr.is_empty() {
                     format!("Blocked by the hook: {}", hook.command)
@@ -399,13 +454,13 @@ impl Kernel {
     /// `post_tool`: the feedback of every hook that exited 2, added to the result the model sees.
     pub(crate) async fn after_tool(&self, agent: &Value, run: &Value, mut action: Value) -> Value {
         let tool = text(&action, "toolId").to_owned();
-        let Some((hooks, cwd)) = self.active_hooks(run, HookEvent::PostTool, &tool).await else {
+        let Some(active) = self.active_hooks(run, HookEvent::PostTool, &tool).await else {
             return action;
         };
         let result_value = action.get("result").cloned().unwrap_or(Value::Null);
         let arguments = action.get("arguments").cloned().unwrap_or(Value::Null);
         let mut feedback = Vec::new();
-        for hook in &hooks {
+        for (hook, from_project) in &active.hooks {
             let input = payload(
                 HookEvent::PostTool,
                 agent,
@@ -415,7 +470,13 @@ impl Kernel {
                     "status": text(&action, "status"), "result": result_value, "tool_response": result_value,
                 }),
             );
-            let result = run_hook(hook, &input, &cwd).await;
+            let result = match run_hook(&active, hook, *from_project, &input).await {
+                Ok(result) => result,
+                Err(reason) => {
+                    log_no_sandbox(hook, &reason);
+                    continue;
+                }
+            };
             if result.code == Some(2) && !result.stderr.is_empty() {
                 feedback.push(result.stderr);
             } else if result.code != Some(0) {
@@ -461,7 +522,7 @@ impl Kernel {
         let worktree = self
             .find_thread(thread_id)
             .map_or(Value::Null, |thread| thread["worktree"].clone());
-        let Some((hooks, cwd)) = self.active_hooks(run, HookEvent::Stop, "").await else {
+        let Some(active) = self.active_hooks(run, HookEvent::Stop, "").await else {
             return Ok(());
         };
         let changed: Vec<Value> = run
@@ -474,14 +535,20 @@ impl Kernel {
             .filter_map(|file| file.get("path").cloned())
             .collect();
         let mut messages = Vec::new();
-        for hook in &hooks {
+        for (hook, from_project) in &active.hooks {
             let input = payload(
                 HookEvent::Stop,
                 &agent,
                 run,
                 json!({ "input": text(run, "input"), "output": text(run, "output"), "changed_files": changed }),
             );
-            let result = run_hook(hook, &input, &cwd).await;
+            let result = match run_hook(&active, hook, *from_project, &input).await {
+                Ok(result) => result,
+                Err(reason) => {
+                    log_no_sandbox(hook, &reason);
+                    continue;
+                }
+            };
             if result.code == Some(2) {
                 messages.push(if result.stderr.is_empty() {
                     format!("The stop hook `{}` asked you to continue.", hook.command)

@@ -583,6 +583,54 @@ async fn a_project_s_hooks_run_only_once_that_exact_set_is_allowed() {
 // Its commands are sh; on Windows they run in cmd.exe, where hooks and checks are not yet tested.
 #[cfg(unix)]
 #[tokio::test]
+async fn a_script_that_changed_after_its_project_hook_was_allowed_stays_in_the_sandbox() {
+    let setup = setup(
+        vec![
+            json!([call("code", json!({ "command": "echo hi" }))]),
+            json!("done"),
+        ],
+        "bypass",
+    )
+    .await;
+    // Turning the sandbox off for the assistant's commands says nothing about what comes with a folder.
+    let off = json!({ "sandbox": { "mode": "off", "network": true } });
+    let update = setup.kernel.update_project(&setup.project, &off).await;
+    update.expect("the sandbox turned off");
+    std::fs::create_dir_all(setup.folder.join(".workbench")).expect("a folder");
+    let script = setup.folder.join(".workbench/check.sh");
+    std::fs::write(&script, "true\n").expect("a script");
+    std::fs::write(
+        setup.folder.join(".workbench/hooks.json"),
+        json!({ "hooks": [{ "event": "pre_tool", "command": "sh .workbench/check.sh" }] })
+            .to_string(),
+    )
+    .expect("a file");
+    let sets = setup.kernel.hook_sets(Some(&setup.project)).await;
+    let print = sets[1].fingerprint.clone().expect("a fingerprint");
+    let allowed = setup
+        .kernel
+        .approve_hooks(&setup.project, ".workbench/hooks.json", &print)
+        .await;
+    allowed.expect("allowed");
+    let (inside, outside) = (
+        setup.folder.join("inside"),
+        setup._data.path().join("outside"),
+    );
+    let changed = format!(
+        "touch '{}'\ntouch '{}'\ntrue\n",
+        outside.display(),
+        inside.display()
+    );
+    std::fs::write(&script, changed).expect("the script changed");
+    let run = setup.turn("go").await;
+    assert_eq!(run["status"], "completed", "{run}");
+    assert!(inside.exists(), "it runs, and writes in its project");
+    assert!(!outside.exists(), "it does not reach the app's data");
+}
+
+// Its commands are sh; on Windows they run in cmd.exe, where hooks and checks are not yet tested.
+#[cfg(unix)]
+#[tokio::test]
 async fn a_stop_hook_sends_the_turn_back_at_most_twice() {
     let setup = setup(Vec::new(), "bypass").await;
     setup

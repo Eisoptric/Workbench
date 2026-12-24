@@ -165,6 +165,23 @@ test("hooks in Claude Code's settings file are translated, wait for approval, an
   assert.equal((await logged(log)).length, 1);
 });
 
+// Only Linux can be without a sandbox by its PATH alone.
+test("where there is no sandbox, a call that a project's hook should check does not go on without it", { skip: process.platform !== "linux" }, async () => {
+  const bare = await open({ env: { PATH: await workbench.folder("no-bwrap") } });
+  try {
+    const root = await bare.folder("unchecked", { ".workbench/hooks.json": { hooks: [{ event: "pre_tool", command: "exit 0" }] } });
+    const setup = await bare.chat({ root, autonomy: "bypass", steps: [["code", { command: "echo hi" }], ["code", { command: "echo hi" }]] });
+    const projectId = setup.project.id;
+    const held = (await bare.api("GET", `/hooks?projectId=${projectId}`)).find((item) => item.source === "project-file");
+    await bare.api("POST", `/projects/${projectId}/hooks/approve`, { file: ".workbench/hooks.json", fingerprint: held.fingerprint });
+    const run = await bare.finished((await bare.start(setup, "go")).id);
+    assert.equal(run.actions[0].status, "denied", JSON.stringify(run));
+    assert.match(run.actions[0].reason, /could not check this call.*bubblewrap/);
+  } finally {
+    await bare.close();
+  }
+});
+
 test("the user's hooks are checked when saved", async () => {
   for (const hooks of [undefined, "x", [{ event: "later", command: "x" }], [{ event: "stop" }], [{ event: "stop", command: "  " }], [{ event: "pre_tool", command: "x", matcher: 3 }]]) {
     await workbench.refused("PUT", "/hooks", { hooks }, 400, /needs an event/);

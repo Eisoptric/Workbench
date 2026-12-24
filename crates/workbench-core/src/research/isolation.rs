@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 use tokio::process::Command;
 use workbench_tools::confine::{Confinement, confine, credential_folders, shared_caches};
-use workbench_tools::sandbox::Platform;
+use workbench_tools::sandbox::{Platform, SandboxMode, SandboxSettings};
 use workbench_tools::shell::Invocation;
 
 /// The folder in a run's records that its program writes its own files to.
@@ -517,6 +517,37 @@ pub(crate) fn sandboxed_invocation(
     );
     // The environment check, a notebook and looking inside a model use the GPU a run would.
     workbench_tools::devices::with_graphics(plan.invocation).0
+}
+
+/// The same for a program that may run in a sandbox alone: where none can be had, the reason instead of a way to start it.
+/// It writes in `root` at most, and goes to the network only where the project's commands may.
+pub(crate) fn only_sandboxed_invocation(
+    settings: SandboxSettings,
+    data_root: &Path,
+    invocation: Invocation,
+    root: &Path,
+) -> Result<Invocation, String> {
+    let mode = match settings.mode {
+        SandboxMode::Off => SandboxMode::WorkspaceWrite,
+        mode => mode,
+    };
+    let plan = workbench_tools::sandbox::wrap_command(
+        invocation,
+        SandboxSettings { mode, ..settings },
+        &root.to_string_lossy(),
+        &[],
+        &hidden_from_commands(data_root),
+        &[],
+        Platform::current(),
+        &workbench_tools::shell::process_env(),
+    );
+    if plan.sandboxed {
+        Ok(plan.invocation)
+    } else {
+        Err(plan
+            .reason
+            .unwrap_or_else(|| "this computer has no sandbox".to_owned()))
+    }
 }
 
 /// What a sandboxed command may neither read nor write: the app's data folders (the runtime's token, the keys, every
