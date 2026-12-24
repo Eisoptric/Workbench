@@ -164,6 +164,12 @@ fn notify(app: AppHandle, options: notify::Options) {
     notify::show(app, options);
 }
 
+/// Whether the system shows the app's notifications. With `ask`, macOS asks the person the first time.
+#[tauri::command]
+async fn notification_access(ask: bool) -> notify::Access {
+    notify::access(ask).await
+}
+
 /// Asks macOS for Accessibility or Screen Recording; elsewhere there is nothing to grant.
 #[tauri::command]
 fn request_permission(which: String) -> permissions::Answer {
@@ -359,7 +365,7 @@ fn allow_interface_commands(app: &AppHandle, port: u16) -> tauri::Result<()> {
         "remote": { "urls": [format!("http://127.0.0.1:{port}/*")] },
         "permissions": [
             "allow-pick-folders", "allow-confirm-action", "allow-start-dragging", "allow-toggle-maximize", "allow-minimize-window",
-            "allow-close-window", "allow-notify", "allow-request-permission", "allow-runtime-status", "allow-restart-runtime", "allow-set-window-title",
+            "allow-close-window", "allow-notify", "allow-notification-access", "allow-request-permission", "allow-runtime-status", "allow-restart-runtime", "allow-set-window-title",
             "allow-close-heard", "allow-quit-app",
         ],
     });
@@ -430,6 +436,7 @@ fn main() {
             minimize_window,
             close_window,
             notify,
+            notification_access,
             request_permission,
             runtime_status,
             restart_runtime,

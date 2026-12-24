@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { desktop } from "../../application/desktop";
 import type { AgentBrowser, Model, Profile, SandboxMode, SandboxSettings } from "../../domain/model";
 import { ComputerPermissions } from "./ComputerPermissions";
@@ -124,6 +124,14 @@ export function General(props: {
   const [logging, setLogging] = useState(props.profile.logging);
   const [memory, setMemory] = useState(props.profile.memory !== false);
   const [notify, setNotify] = useState(localStorage.getItem("workbench-notify") !== "off");
+  const [notifyRefused, setNotifyRefused] = useState(false);
+  // Looks again when the window is back in front: the answer is given in System Settings.
+  useEffect(() => {
+    const look = () => void window.workbenchDesktop?.notificationAccess?.(false).then((access) => setNotifyRefused(access === "refused"), () => undefined);
+    look();
+    window.addEventListener("focus", look);
+    return () => window.removeEventListener("focus", look);
+  }, []);
   const [planApproval, setPlanApproval] = useState(props.profile.planApproval === true);
   const [claudeProjectSettings, setClaudeProjectSettings] = useState(props.profile.claudeProjectSettings === true);
   const [agentBrowser, setAgentBrowser] = useState<AgentBrowser>(props.profile.browser ?? "workbench");
@@ -302,8 +310,10 @@ export function General(props: {
             <RowText>
               <RowLabel>{t("Notifications")}</RowLabel>
               <RowDescription>{t("A system notification when an agent finishes, fails or needs your approval, or when an experiment run or the queue ends, while you are in another app. Click it to open what it is about.")}</RowDescription>
+              {notify && notifyRefused ? <RowDescription className="text-wait">{t("macOS does not show them: allow them for the app in System Settings › Notifications.")}</RowDescription> : null}
             </RowText>
-            <Switch checked={notify} aria-label={t("Notifications")} onCheckedChange={(next) => { setNotify(next); localStorage.setItem("workbench-notify", next ? "on" : "off"); }} />
+            {notify && notifyRefused ? <Button type="button" variant="outline" size="small" onClick={() => void desktop.admin.openPermissionPane("notifications").catch(() => undefined)}>{t("Open System Settings")}</Button> : null}
+            <Switch checked={notify} aria-label={t("Notifications")} onCheckedChange={(next) => { setNotify(next); localStorage.setItem("workbench-notify", next ? "on" : "off"); if (next) void window.workbenchDesktop?.notificationAccess?.(true).then((access) => setNotifyRefused(access === "refused"), () => undefined); }} />
           </SettingsRow>
           <SettingsRow>
             <RowText>

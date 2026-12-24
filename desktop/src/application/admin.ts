@@ -291,7 +291,7 @@ export class AdminService {
   }
 
   /** Opens the System Settings pane where the user grants one of those permissions. */
-  openPermissionPane(which: "accessibility" | "screenRecording"): Promise<{ ok: boolean }> {
+  openPermissionPane(which: "accessibility" | "screenRecording" | "notifications"): Promise<{ ok: boolean }> {
     return this.runtime.request("/computer/permissions/open", { method: "POST", body: JSON.stringify({ which }) });
   }
 

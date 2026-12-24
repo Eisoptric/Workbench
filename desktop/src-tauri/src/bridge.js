@@ -50,6 +50,8 @@
     confirm: (message) => invoke("confirm_action", { message: String(message) }),
     /** A system notification; clicking it brings the app forward and opens what it names: a chat, or an experiment. */
     notify: (options) => void invoke("notify", { options: options ?? {} }),
+    /** Whether the system shows the app's notifications: allowed, refused or unasked. With `ask`, macOS asks the first time. */
+    notificationAccess: (ask) => invoke("notification_access", { ask: ask === true }),
     /** Asks macOS for Accessibility or Screen Recording (its own prompt, and the app listed in System Settings). */
     requestPermission: (which) => invoke("request_permission", { which }),
     /** Where the runtime stands: starting, ready, blocked by another copy of the app, or failed, with its last output. */

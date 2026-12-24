@@ -10,6 +10,7 @@ const COMMANDS: &[&str] = &[
     "minimize_window",
     "close_window",
     "notify",
+    "notification_access",
     "request_permission",
     "runtime_status",
     "restart_runtime",

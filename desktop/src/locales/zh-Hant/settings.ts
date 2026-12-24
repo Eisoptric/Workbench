@@ -219,6 +219,7 @@ export default {
   Notifications: "通知",
   "A system notification when an agent finishes, fails or needs your approval, or when an experiment run or the queue ends, while you are in another app. Click it to open what it is about.":
     "你在使用其他 App 時，若代理完成、失敗或需要你核准，或是實驗執行或佇列結束，就會傳送系統通知。點選通知即可開啟對應的內容。",
+  "macOS does not show them: allow them for the app in System Settings › Notifications.": "macOS 目前不顯示這些通知，請到「系統設定 › 通知」允許這個 App。",
   "Plan approval": "計畫核准",
   'Agents write a plan and wait for your go-ahead before changing files or running commands. Reply "go" to proceed, or say what to change.':
     "代理會先擬定計畫，等你同意後才變更檔案或執行指令。回覆「go」即可繼續，或說明要修改的地方。",
