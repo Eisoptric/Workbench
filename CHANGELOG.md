@@ -6,6 +6,7 @@ The major changes in each Eisoptric Workbench release, for deciding whether to u
 
 ### Security
 
+- **A project's approved permission rules are held again after any effective rule changes.** Approval now names the complete ordered policy and its source, so removing or weakening an overlapping deny or ask rule cannot silently reuse approval for a broader allow rule. Existing approvals use the earlier short fingerprint and ask to be reviewed once.
 - The network log now also lists the pages the assistant opens with its web tool, the pages of the in-app browser's reader, and the downloads of Claude Code, Codex and uv, redirects included. These were missing since they moved into a shared library, though the README said every request was there.
 - Making a run's own copy of a version writes and removes nothing through a link, so a cloned repository cannot lead it out of that copy. A commit that has files under one of its own links is refused.
 - Freezing and starting an experiment no longer run a program that a repository's git settings name, such as `core.fsmonitor` or a filter of a repository inside the project.

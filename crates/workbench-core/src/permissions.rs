@@ -22,7 +22,7 @@ pub struct LayerView {
     pub layer: Layer,
     pub editable: bool,
     pub label: String,
-    /// A file layer's allow rules that wait for the user: they apply only once the user allowed that exact set.
+    /// A file layer's allow rules that wait for the user: they apply only once the user allowed that exact policy.
     pub held: Option<Vec<Rule>>,
     pub fingerprint: Option<String>,
     pub approved: Option<bool>,
@@ -108,8 +108,9 @@ pub fn allows_everything(rule: &Rule) -> bool {
     pattern.contains('*') && (program.contains('*') || LAUNCHERS.contains(&name))
 }
 
-/// Names a file's allow rules: approving them names this, and any change to them asks again.
-pub fn rules_fingerprint(rules: &[Rule]) -> String {
+/// Names only the allow subset for a frozen compatibility case; live approvals name the complete file policy below.
+#[doc(hidden)]
+pub fn legacy_allow_rules_fingerprint(rules: &[Rule]) -> String {
     let mut allow: Vec<String> = rules
         .iter()
         .filter(|rule| rule.effect == Effect::Allow)
@@ -118,6 +119,16 @@ pub fn rules_fingerprint(rules: &[Rule]) -> String {
     allow.sort();
     let digest = Sha256::digest(json!(allow).to_string().as_bytes());
     workbench_domain::research::hex(&digest[..8])
+}
+
+/// Names a file's complete effective policy, including its source and ordered rules, with a full SHA-256 digest.
+fn file_rules_fingerprint(scope: Scope, file: &str, rules: &[Rule]) -> String {
+    workbench_domain::research::fingerprint(&json!({
+        "kind": "project-permission-policy-v1",
+        "scope": scope,
+        "source": file,
+        "rules": rules,
+    }))
 }
 
 /// A list of saved rules; anything that is not a rule is left out.
@@ -132,7 +143,7 @@ fn rules_of(value: Option<&Value>) -> Vec<Rule> {
 }
 
 /// A project file's layer as it applies: deny and ask rules at once; allow rules only once the user has allowed that exact
-/// set; never a rule that would allow everything.
+/// policy; never a rule that would allow everything.
 fn file_layer(scope: Scope, file: &str, read: Vec<Rule>, approvals: Option<&Value>) -> LayerView {
     let refused: Vec<Rule> = read
         .iter()
@@ -150,7 +161,7 @@ fn file_layer(scope: Scope, file: &str, read: Vec<Rule>, approvals: Option<&Valu
         .filter(|rule| rule.effect == Effect::Allow)
         .cloned()
         .collect();
-    let fingerprint = (!allow.is_empty()).then(|| rules_fingerprint(&allow));
+    let fingerprint = (!allow.is_empty()).then(|| file_rules_fingerprint(scope, file, &rules));
     let approved = fingerprint.as_deref().is_some_and(|print| {
         approvals
             .and_then(|items| items.get(file))
@@ -305,7 +316,7 @@ impl Kernel {
         resolve_permission(&layers, tool, arguments)
     }
 
-    /// The user allows a project file's allow rules: only the exact set they saw, named by its fingerprint.
+    /// The user allows a project file's allow rules under the exact complete policy they saw, named by its fingerprint.
     pub async fn approve_rules_file(
         &self,
         project_id: &str,
@@ -516,4 +527,78 @@ fn check_rule(value: &Value) -> Result<Rule, CoreError> {
         ));
     }
     Ok(checked)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        CLAUDE_SETTINGS_FILE, Effect, PROJECT_SETTINGS_FILE, Rule, Scope, file_rules_fingerprint,
+    };
+
+    /// A project-file approval names every policy field whose change could broaden access.
+    #[test]
+    fn file_policy_fingerprint_covers_the_complete_ordered_source() {
+        let allow = Rule {
+            tool: "code".to_owned(),
+            pattern: "git *".to_owned(),
+            effect: Effect::Allow,
+        };
+        let deny = Rule {
+            tool: "code".to_owned(),
+            pattern: "git push *".to_owned(),
+            effect: Effect::Deny,
+        };
+        let rules = vec![allow.clone(), deny.clone()];
+        let fingerprint = file_rules_fingerprint(Scope::ProjectFile, PROJECT_SETTINGS_FILE, &rules);
+
+        assert_eq!(fingerprint.len(), 64);
+        assert_eq!(
+            fingerprint,
+            file_rules_fingerprint(Scope::ProjectFile, PROJECT_SETTINGS_FILE, &rules)
+        );
+        assert_ne!(
+            fingerprint,
+            file_rules_fingerprint(Scope::ProjectFile, PROJECT_SETTINGS_FILE, &[allow.clone()])
+        );
+        assert_ne!(
+            fingerprint,
+            file_rules_fingerprint(
+                Scope::ProjectFile,
+                PROJECT_SETTINGS_FILE,
+                &[
+                    allow.clone(),
+                    Rule {
+                        effect: Effect::Ask,
+                        ..deny.clone()
+                    },
+                ],
+            )
+        );
+        assert_ne!(
+            fingerprint,
+            file_rules_fingerprint(
+                Scope::ProjectFile,
+                PROJECT_SETTINGS_FILE,
+                &[
+                    allow.clone(),
+                    Rule {
+                        pattern: "git push origin *".to_owned(),
+                        ..deny.clone()
+                    },
+                ],
+            )
+        );
+        assert_ne!(
+            fingerprint,
+            file_rules_fingerprint(Scope::ProjectFile, PROJECT_SETTINGS_FILE, &[deny, allow])
+        );
+        assert_ne!(
+            fingerprint,
+            file_rules_fingerprint(Scope::ProjectFile, CLAUDE_SETTINGS_FILE, &rules)
+        );
+        assert_ne!(
+            fingerprint,
+            file_rules_fingerprint(Scope::ClaudeFile, PROJECT_SETTINGS_FILE, &rules)
+        );
+    }
 }
