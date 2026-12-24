@@ -46,8 +46,10 @@ use tokio::sync::{Mutex as AsyncMutex, watch};
 use workbench_domain::research::{
     changed_record, compare_versions, id_prefix, is_id, makes_cycle, new_record, unusable, writable,
 };
+use workbench_domain::skills::workspace::Workspace;
 use workbench_domain::time::{iso_time, now_millis};
 use workbench_domain::{new_id, random_hex};
+use workbench_tools::anchored::create_workspace_file;
 
 use crate::records::{by_id, text};
 use crate::{CoreError, Kernel, locked};
@@ -224,10 +226,11 @@ impl Kernel {
     /// The records' folder, made ready for writing.
     async fn records_for_writing(&self, project: &str) -> Result<PathBuf, CoreError> {
         let records = self.records_folder(project).await?;
-        tokio::fs::create_dir_all(&records).await?;
-        let ignore = records.join(".gitignore");
-        if !tokio::fs::try_exists(&ignore).await? {
-            write_whole(&ignore, b"*\n").await?;
+        let workspace = Workspace::new(self.workdir(project)?);
+        match create_workspace_file(&workspace, &format!("{RECORDS}/.gitignore"), b"*\n").await {
+            Ok(()) => {}
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error.into()),
         }
         Ok(records)
     }

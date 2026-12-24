@@ -16,7 +16,8 @@ use workbench_domain::diff::unified_diff;
 use workbench_domain::js;
 use workbench_domain::skills::workspace::Workspace;
 use workbench_domain::time::now_millis;
-use workbench_tools::file::{CaptureFuture, FileCheckpoint, inside_workspace};
+use workbench_tools::anchored::{read_workspace_optional, remove_workspace_file, write_workspace};
+use workbench_tools::file::{CaptureFuture, FileCheckpoint};
 
 use crate::records::{by_id_mut, remove, text};
 use crate::{CoreError, Kernel, locked, log};
@@ -164,6 +165,14 @@ async fn read_bytes(target: &Path) -> Option<Vec<u8>> {
         return None;
     }
     tokio::fs::read(target).await.ok()
+}
+
+/// A project file's bytes, read only through root-anchored no-follow handles.
+async fn read_project_bytes(root: &Path, file: &str) -> Option<Vec<u8>> {
+    read_workspace_optional(&Workspace::new(root), file)
+        .await
+        .ok()
+        .flatten()
 }
 
 /// Forward slashes, as saved paths are written on every platform.
@@ -319,7 +328,7 @@ impl Kernel {
                 return Ok(());
             };
             let shown = root.to_string_lossy().into_owned();
-            let on_disk = read_bytes(&root.join(file)).await;
+            let on_disk = read_workspace_optional(&Workspace::new(root), file).await?;
             let checkpoint = run
                 .get("checkpoint")
                 .filter(|checkpoint| text(checkpoint, "root") == shown);
@@ -409,7 +418,7 @@ impl Kernel {
                 return Ok(());
             }
             let hash = self
-                .save_blob(run_id, read_bytes(&root.join(file)).await.as_deref())
+                .save_blob(run_id, read_project_bytes(root, file).await.as_deref())
                 .await?;
             self.store
                 .update(|state| {
@@ -457,7 +466,7 @@ impl Kernel {
         let mut kept = BTreeMap::new();
         for file in dirty {
             let bytes =
-                read_bytes(&root.join(file.strip_prefix(prefix.as_str()).unwrap_or(&file))).await;
+                read_project_bytes(root, file.strip_prefix(prefix.as_str()).unwrap_or(&file)).await;
             if bytes
                 .as_ref()
                 .is_some_and(|bytes| bytes.len() as u64 > COMMAND_FILE_LIMIT)
@@ -509,7 +518,7 @@ impl Kernel {
             let Some(relative) = file.strip_prefix(prefix.as_str()) else {
                 continue;
             };
-            let current = read_bytes(&root.join(relative)).await;
+            let current = read_project_bytes(root, relative).await;
             if current
                 .as_ref()
                 .is_some_and(|bytes| bytes.len() as u64 > COMMAND_FILE_LIMIT)
@@ -692,7 +701,7 @@ impl Kernel {
             )
             .await
             .ok();
-            let current = read_bytes(&root.join(file)).await;
+            let current = read_project_bytes(root, file).await;
             let too_long = |bytes: &Option<Vec<u8>>| {
                 bytes
                     .as_ref()
@@ -786,7 +795,7 @@ impl Kernel {
         let before = self.blob(run_id, before_hash).await?;
         let after = self.blob(run_id, after_hash).await?;
         let result = unified_diff(path, before.as_deref(), after.as_deref(), 3);
-        let current = read_bytes(&Path::new(root).join(path))
+        let current = read_project_bytes(Path::new(root), path)
             .await
             .map(|bytes| sha256(&bytes));
         let review = match text(entry, "review") {
@@ -871,17 +880,11 @@ impl Kernel {
         file: &str,
         bytes: Option<Vec<u8>>,
     ) -> Result<(), CoreError> {
-        let target = inside_workspace(workspace, file)
-            .await
-            .map_err(|message| CoreError::new(400, message))?;
         match bytes {
             Some(bytes) => {
-                if let Some(parent) = target.parent() {
-                    tokio::fs::create_dir_all(parent).await?;
-                }
-                tokio::fs::write(&target, bytes).await?;
+                write_workspace(workspace, file, &bytes).await?;
             }
-            None => match tokio::fs::remove_file(&target).await {
+            None => match remove_workspace_file(workspace, file).await {
                 Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
                     return Err(error.into());
                 }

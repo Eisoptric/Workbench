@@ -11,9 +11,12 @@ use workbench_domain::js;
 use workbench_domain::skills::patch::{FileChange, apply_hunks, parse_patch, split_lines};
 use workbench_domain::skills::workspace::Workspace;
 
+use crate::anchored::{
+    LEADS_OUT, create_workspace_file, read_workspace, read_workspace_directory,
+    remove_workspace_file, workspace_file_kind, write_workspace,
+};
 use crate::{TEXT_LIMIT, ToolResult, clip, either, text};
 
-const LEADS_OUT: &str = "Path is outside the workspace (a symbolic link leads out of it)";
 const TOO_LARGE: &str = "File is too large";
 
 /// Moves a regular file without ever replacing a destination created by another writer.
@@ -132,16 +135,6 @@ impl FileSkill {
         written.map_err(|error| failure(&error, &shown(targets[0])))
     }
 
-    /// Makes the folder a file goes in.
-    async fn make_parent(&self, target: &Path) -> Result<(), String> {
-        if let Some(parent) = target.parent() {
-            tokio::fs::create_dir_all(parent)
-                .await
-                .map_err(|error| failure(&error, &self.workspace.relative(parent)))?;
-        }
-        Ok(())
-    }
-
     /// Runs one `files` call.
     pub async fn run(&self, arguments: &Arguments) -> ToolResult {
         tokio::fs::create_dir_all(self.workspace.root())
@@ -160,29 +153,26 @@ impl FileSkill {
             path if js::truthy(arguments.get("path")) => path,
             _ => ".".to_owned(),
         };
-        let target = inside_workspace(&self.workspace, &path).await?;
+        let target = self.workspace.resolve(&path)?;
         let shown = self.workspace.relative(&target);
         match action.as_str() {
             "list" => {
-                let mut folder = tokio::fs::read_dir(&target)
+                let entries = read_workspace_directory(&self.workspace, &path)
                     .await
                     .map_err(|error| failure(&error, &shown))?;
-                let mut entries = Vec::new();
-                while let Some(entry) = folder
-                    .next_entry()
-                    .await
-                    .map_err(|error| failure(&error, &shown))?
-                {
-                    let is_folder = entry.file_type().await.is_ok_and(|kind| kind.is_dir());
-                    entries.push(json!({
-                        "name": entry.file_name().to_string_lossy(),
-                        "kind": if is_folder { "directory" } else { "file" },
-                    }));
-                }
+                let entries: Vec<Value> = entries
+                    .into_iter()
+                    .map(|entry| {
+                        json!({
+                            "name": entry.name,
+                            "kind": if entry.is_directory { "directory" } else { "file" },
+                        })
+                    })
+                    .collect();
                 Ok(json!({ "path": shown, "entries": entries }))
             }
             "read" => {
-                let bytes = tokio::fs::read(&target)
+                let bytes = read_workspace(&self.workspace, &path)
                     .await
                     .map_err(|error| failure(&error, &shown))?;
                 let lines = split_lines(&String::from_utf8_lossy(&bytes));
@@ -214,9 +204,11 @@ impl FileSkill {
                 if js::length(&content) > TEXT_LIMIT {
                     return Err(TOO_LARGE.to_owned());
                 }
-                self.make_parent(&target).await?;
-                self.tracked(&[&target], tokio::fs::write(&target, &content))
-                    .await?;
+                self.tracked(
+                    &[&target],
+                    write_workspace(&self.workspace, &path, content.as_bytes()),
+                )
+                .await?;
                 Ok(json!({ "path": shown, "bytes": content.len() }))
             }
             _ => Err("Use list, read, write, or patch".to_owned()),
@@ -232,11 +224,12 @@ impl FileSkill {
         for change in &changes {
             applied.push(match change {
                 FileChange::Add { path, lines } => {
-                    let target = inside_workspace(&self.workspace, path).await?;
-                    if tokio::fs::metadata(&target).await.is_ok() {
-                        return Err(format!("{path} already exists"));
+                    let target = self.workspace.resolve(path)?;
+                    match workspace_file_kind(&self.workspace, path).await {
+                        Ok(_) => return Err(format!("{path} already exists")),
+                        Err(error) if error.kind() == ErrorKind::NotFound => {}
+                        Err(error) => return Err(failure(&error, path)),
                     }
-                    self.make_parent(&target).await?;
                     let mut content = lines.join("\n");
                     if !lines.is_empty() {
                         content.push('\n');
@@ -244,13 +237,16 @@ impl FileSkill {
                     if js::length(&content) > TEXT_LIMIT {
                         return Err(TOO_LARGE.to_owned());
                     }
-                    self.tracked(&[&target], tokio::fs::write(&target, &content))
-                        .await?;
+                    self.tracked(
+                        &[&target],
+                        create_workspace_file(&self.workspace, path, content.as_bytes()),
+                    )
+                    .await?;
                     json!({ "path": self.workspace.relative(&target), "action": "add" })
                 }
                 FileChange::Delete { path } => {
-                    let target = inside_workspace(&self.workspace, path).await?;
-                    self.tracked(&[&target], tokio::fs::remove_file(&target))
+                    let target = self.workspace.resolve(path)?;
+                    self.tracked(&[&target], remove_workspace_file(&self.workspace, path))
                         .await?;
                     json!({ "path": self.workspace.relative(&target), "action": "delete" })
                 }
@@ -259,8 +255,8 @@ impl FileSkill {
                     move_to,
                     hunks,
                 } => {
-                    let target = inside_workspace(&self.workspace, path).await?;
-                    let bytes = tokio::fs::read(&target)
+                    let target = self.workspace.resolve(path)?;
+                    let bytes = read_workspace(&self.workspace, path)
                         .await
                         .map_err(|error| failure(&error, path))?;
                     let next = apply_hunks(&String::from_utf8_lossy(&bytes), hunks)?;
@@ -268,17 +264,20 @@ impl FileSkill {
                         return Err(TOO_LARGE.to_owned());
                     }
                     let destination = match move_to {
-                        Some(moved) => inside_workspace(&self.workspace, moved).await?,
+                        Some(moved) => self.workspace.resolve(moved)?,
                         None => target.clone(),
                     };
                     if destination == target {
-                        self.tracked(&[&target], tokio::fs::write(&target, &next))
-                            .await?;
+                        self.tracked(
+                            &[&target],
+                            write_workspace(&self.workspace, path, next.as_bytes()),
+                        )
+                        .await?;
                     } else {
-                        self.make_parent(&destination).await?;
+                        let moved = move_to.as_deref().unwrap_or(path);
                         let write = async {
-                            tokio::fs::write(&destination, &next).await?;
-                            tokio::fs::remove_file(&target).await
+                            write_workspace(&self.workspace, moved, next.as_bytes()).await?;
+                            remove_workspace_file(&self.workspace, path).await
                         };
                         self.tracked(&[&target, &destination], write).await?;
                     }
