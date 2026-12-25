@@ -13,6 +13,7 @@ import {
   isResult,
   isRunnable,
   isSilent,
+  openRunFiles,
   runnableVersion,
   metricsRun,
   runHasResults,
@@ -134,7 +135,8 @@ export function Experiments(props: ScreenProps) {
   const newest = finished.at(-1) ?? null;
   // The version a run here starts from: the newest one frozen on this computer, which nothing has archived.
   const runnable = runnableVersion(versions);
-  const shownFiles = runs.find((run) => run.id === (filesOf ?? (draft?.kind === "analysis" ? newest?.id : null)));
+  const openFiles = openRunFiles(filesOf, draft?.kind === "analysis", newest?.id ?? null);
+  const shownFiles = runs.find((run) => run.id === openFiles.runId);
   const plotted = metricsRun(runs);
   const question = value?.questions.find((item) => item.id === draft?.questionId);
   const hypothesis = value?.hypotheses.find((item) => item.id === draft?.hypothesisId);
@@ -526,7 +528,8 @@ export function Experiments(props: ScreenProps) {
                       return (
                         <Fragment key={run.id}>
                           <tr>
-                            <td>
+                            {/* The ID and the buttons keep their width beside a long warning. */}
+                            <td className="whitespace-nowrap">
                               <button
                                 type="button"
                                 className="run-link"
@@ -589,7 +592,7 @@ export function Experiments(props: ScreenProps) {
                             <td className="text-right">{run.samples ?? "—"}</td>
                             <td className="text-right">
                               {run.imported ? null : (
-                                <div className="flex justify-end gap-3">
+                                <div className="flex justify-end gap-3 whitespace-nowrap">
                                   <button
                                     type="button"
                                     className="run-evidence"
@@ -623,7 +626,7 @@ export function Experiments(props: ScreenProps) {
                   </tbody>
                 </Table>
                 {/* Under the table and not in it, as it has buttons and a table of its own. Read again when the run has ended, which is when all of it is there. */}
-                {shownFiles ? <RunFiles key={`${shownFiles.id} ${isRunActive(shownFiles.status)}`} projectId={projectId} runId={shownFiles.id} onClose={() => setFilesOf("")} notify={props.notify} /> : null}
+                {shownFiles ? <RunFiles key={`${shownFiles.id} ${isRunActive(shownFiles.status)}`} projectId={projectId} runId={shownFiles.id} asked={openFiles.asked} onClose={() => setFilesOf("")} notify={props.notify} /> : null}
               </>
             ) : null}
 

@@ -590,7 +590,8 @@ test("waiting for a task holds until its runs have ended, and a task whose sub-a
   const { task } = first.actions[0].result;
   await until("the task to wait for its run", () => workbench.api("GET", `/threads/${task}/worktree`), (item) => Boolean(item.goesOn));
   await until("the task's turn to end", async () => (await workbench.api("GET", "/runs?limit=200")).find((run) => run.threadId === task)?.status, (item) => item === "completed");
-  const [listed] = (await workbench.api("GET", `${bed.route}/tasks`)).items.filter((item) => item.task === task);
+  // What the turn did is looked at for a moment first, and the list says so.
+  const listed = await until("the look at its turn to end", async () => (await workbench.api("GET", `${bed.route}/tasks`)).items.find((item) => item.task === task), (item) => !item.checking);
   assert.deepEqual(listed, { task, status: "completed", waitingFor: 0, goesOn: { runs: 1, batches: [] } });
   bed.chat.model.queue.length = 0;
   const began = Date.now();

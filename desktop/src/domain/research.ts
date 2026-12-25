@@ -1293,6 +1293,15 @@ export function isResult(run: Pick<ExperimentRun, "build" | "kind" | "samples">)
   return run.build !== "paper" && (run.kind !== "analysis" || Boolean(run.samples));
 }
 
+/**
+ * The run whose files are open under the list of runs, and whether somebody asked for them. `chosen` is null until then,
+ * and empty once they were closed. An analysis shows its newest run's files unasked, so the page must not move to them.
+ */
+export function openRunFiles(chosen: string | null, analysis: boolean, newest: string | null): { runId: string | null; asked: boolean } {
+  if (chosen !== null) return { runId: chosen || null, asked: chosen !== "" };
+  return { runId: analysis ? newest : null, asked: false };
+}
+
 /** The version a run on this computer starts from: the newest one that can run. One made for a seed of another version is not what the experiment holds now. */
 export function runnableVersion<T extends Pick<FrozenVersion, "archived" | "imported" | "seedOf">>(versions: readonly T[]): T | undefined {
   const own = versions.filter(isRunnable);
