@@ -528,7 +528,8 @@ export function Experiments(props: ScreenProps) {
                       return (
                         <Fragment key={run.id}>
                           <tr>
-                            <td>
+                            {/* The ID and the buttons keep their width beside a long warning. */}
+                            <td className="whitespace-nowrap">
                               <button
                                 type="button"
                                 className="run-link"
@@ -591,7 +592,7 @@ export function Experiments(props: ScreenProps) {
                             <td className="text-right">{run.samples ?? "—"}</td>
                             <td className="text-right">
                               {run.imported ? null : (
-                                <div className="flex justify-end gap-3">
+                                <div className="flex justify-end gap-3 whitespace-nowrap">
                                   <button
                                     type="button"
                                     className="run-evidence"
