@@ -67,16 +67,16 @@ function Shown(props: { projectId: string; runId: string; chosen: Chosen }) {
 }
 
 /** What a run's program wrote and printed: its files, and the one that is open beside them. They are read where they lie and never changed. */
-export function RunFiles(props: { projectId: string; runId: string; onClose: () => void; notify: Notify }) {
-  const { projectId, runId, notify } = props;
+export function RunFiles(props: { projectId: string; runId: string; asked: boolean; onClose: () => void; notify: Notify }) {
+  const { projectId, runId, asked, notify } = props;
   const [list, setList] = useState<{ files: RunFile[]; truncated: boolean } | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [chosen, choose] = useState<Chosen | null>(null);
   const [saving, setSaving] = useState(false);
   const box = useRef<HTMLDivElement>(null);
   const ready = Boolean(problem || (list && chosen));
-  // It opens under the list of runs, which may be long.
-  useEffect(() => { if (ready) box.current?.scrollIntoView({ block: "nearest" }); }, [ready]);
+  // It opens under the list of runs, which may be long. Files that nobody asked for leave the page where it is.
+  useEffect(() => { if (ready && asked) box.current?.scrollIntoView({ block: "nearest" }); }, [ready, asked]);
 
   useEffect(() => {
     let wanted = true;

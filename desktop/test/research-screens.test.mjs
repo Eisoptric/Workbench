@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { browserHost, removalQuestion } from "../src/domain/model.ts";
-import { bytesText, changedSince, changeRereadsList, comparisonFactors, devicesText, durationText, earlierSweeps, heldFixed, kitState, labelsOf, lastActive, mechanismOf, packagesShown, readSamplePages, restoredByLayer, reviewProgress, earlierWordings, outputView, rewordedAfterRun, runnableVersion, runOfExperiment, scoreSources, tabAfterClosing, scorerSaysWrong, sweepMeasure, throughput } from "../src/domain/research.ts";
+import { bytesText, changedSince, changeRereadsList, comparisonFactors, devicesText, durationText, earlierSweeps, heldFixed, kitState, labelsOf, lastActive, mechanismOf, openRunFiles, packagesShown, readSamplePages, restoredByLayer, reviewProgress, earlierWordings, outputView, rewordedAfterRun, runnableVersion, runOfExperiment, scoreSources, tabAfterClosing, scorerSaysWrong, sweepMeasure, throughput } from "../src/domain/research.ts";
 
 test("removing a connection says who uses it and what becomes of them", () => {
   assert.equal(removalQuestion("A", [], "model", "B"), "Remove A?");
@@ -27,6 +27,13 @@ test("throughput is a count per second over the newest readings, and nothing unt
   assert.equal(bytesText(null), "—");
   assert.equal(durationText(42_000), "42s");
   assert.equal(durationText(3_725_000), "1h 2m");
+});
+
+test("the files of a run move the page only when somebody asked for them", () => {
+  assert.deepEqual(openRunFiles(null, true, "run_2"), { runId: "run_2", asked: false });
+  assert.deepEqual(openRunFiles(null, false, "run_2"), { runId: null, asked: false });
+  assert.deepEqual(openRunFiles("run_1", true, "run_2"), { runId: "run_1", asked: true });
+  assert.deepEqual(openRunFiles("", true, "run_2"), { runId: null, asked: false });
 });
 
 test("a kit is installed, partly installed or missing by what the last check saw", () => {
