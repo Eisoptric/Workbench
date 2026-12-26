@@ -260,8 +260,8 @@ crates/                                   desktop/src/
 | 供應商 | 驗證方式 | 說明 |
 |---|---|---|
 | Claude | API 金鑰 | 支援的模型可設定推理強度與 adaptive thinking |
-| Claude（透過 Claude Code） | Claude 訂閱方案 | 透過其 Agent SDK 所用的協定執行官方 Claude Code 程式；Eisoptric Workbench 不會為這類模型送出任何 API 請求（見[Claude 與 Anthropic 的條款](#claude-與-anthropic-的條款)）。使用你 PATH 上的 `claude`，或在 **設定 → 一般** 下載官方程式（約 120 MB）。用它登入一次；Eisoptric Workbench 從不經手憑證。 |
-| Codex | ChatGPT 訂閱方案 | 以 Codex SDK 啟動它的方式執行官方 Codex 程式（見[Codex 與 OpenAI 的條款](#codex-與-openai-的條款)）。使用你 PATH 上的 `codex`，或在 **設定 → 一般** 下載官方程式（約 140 MB）。從設定啟動 Codex 自己的 device code 登入。 |
+| Claude（透過 Claude Code） | Claude 訂閱方案 | 透過其 Agent SDK 所用的協定執行官方 Claude Code 程式；Eisoptric Workbench 不會為這類模型送出任何 API 請求（見[Claude 與 Anthropic 的條款](#claude-與-anthropic-的條款)）。使用你 PATH 上的 `claude`，或在 **設定 → 一般** 下載官方程式（約 160 MB）。用它登入一次；Eisoptric Workbench 從不經手憑證。 |
+| Codex | ChatGPT 訂閱方案 | 以 Codex SDK 啟動它的方式執行官方 Codex 程式（見[Codex 與 OpenAI 的條款](#codex-與-openai-的條款)）。使用你 PATH 上的 `codex`，或在 **設定 → 一般** 下載官方程式（約 150 MB）。從設定啟動 Codex 自己的 device code 登入。 |
 | OpenAI | API 金鑰 | Chat Completions 與 Responses API；推理模型可設定推理強度 |
 | Google Gemini | API 金鑰 | Thinking level（3.x 起）或 thinking budget（2.5） |
 | DeepSeek | API 金鑰 | |

@@ -265,8 +265,8 @@ Launching Eisoptric Workbench starts its own runtime and keeps it running: it re
 | Provider | Authentication | Notes |
 |---|---|---|
 | Claude | API key | Effort levels and adaptive thinking where supported |
-| Claude (via Claude Code) | Claude subscription | Runs the official Claude Code program over the protocol its Agent SDK speaks; Eisoptric Workbench sends no API request for these models (see [Claude and Anthropic's terms](#claude-and-anthropics-terms)). Uses your `claude` on the PATH, or downloads the official program from **Settings → General** (about 120 MB). Sign in once with it; Eisoptric Workbench never handles the credential. |
-| Codex | ChatGPT subscription | Runs the official Codex program, started as the Codex SDK starts it (see [Codex and OpenAI's terms](#codex-and-openais-terms)). Uses your `codex` on the PATH, or downloads the official program from **Settings → General** (about 140 MB). Codex's own device-code sign-in, started from Settings. |
+| Claude (via Claude Code) | Claude subscription | Runs the official Claude Code program over the protocol its Agent SDK speaks; Eisoptric Workbench sends no API request for these models (see [Claude and Anthropic's terms](#claude-and-anthropics-terms)). Uses your `claude` on the PATH, or downloads the official program from **Settings → General** (about 160 MB). Sign in once with it; Eisoptric Workbench never handles the credential. |
+| Codex | ChatGPT subscription | Runs the official Codex program, started as the Codex SDK starts it (see [Codex and OpenAI's terms](#codex-and-openais-terms)). Uses your `codex` on the PATH, or downloads the official program from **Settings → General** (about 150 MB). Codex's own device-code sign-in, started from Settings. |
 | OpenAI | API key | Chat Completions and Responses APIs; reasoning effort on reasoning models |
 | Google Gemini | API key | Thinking level (3.x and later) or thinking budget (2.5) |
 | DeepSeek | API key | |
