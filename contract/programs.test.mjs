@@ -105,6 +105,37 @@ test("with no program anywhere the status says so, and everything that needs one
   }
 });
 
+test("Codex's models are the ones the program lists, after its default, and only the default when it lists none", async () => {
+  const workbench = await startWithPrograms({ install: ["codex"], env: { OPENAI_API_KEY: "made-up-stray-key" } });
+  try {
+    const codexDefault = { id: "default", label: "Codex default model" };
+    await workbench.scenario({ modelPages: [
+      [{ id: "one", model: "next-large", displayName: "Next Large", hidden: false }, { id: "two", model: "next-internal", displayName: "Internal", hidden: true }],
+      [{ id: "three", model: "next-small", displayName: "", hidden: false }],
+    ] });
+    const listed = await workbench.api("GET", "/llm/providers/codex/models");
+    assert.deepEqual(listed, { models: [codexDefault, { id: "next-large", label: "Next Large" }, { id: "next-small", label: "next-small" }], source: "listed" });
+    const journal = await workbench.journal();
+    const started = journal.filter((entry) => entry.started);
+    assert.equal(started.length, 1, "one program answers every page");
+    assert.equal(started[0].args[0], "app-server");
+    assert.equal(started[0].env.CODEX_HOME, path.join(workbench.dataDir, "codex"), "the app's own Codex sign-in");
+    assert.equal(started[0].env.OPENAI_API_KEY, undefined);
+    assert.deepEqual(journal.filter((entry) => entry.received).map((entry) => entry.received.method), ["initialize", "initialized", "model/list", "model/list"]);
+    assert.ok(await workbench.ended((entry) => entry.stdin === "closed"), "it does not stay running");
+
+    // A Codex that cannot list them, such as an older one: the default is still there, and an ID can be typed.
+    await workbench.scenario({});
+    const refused = await workbench.api("GET", "/llm/providers/codex/models");
+    assert.deepEqual([refused.models, refused.source], [[codexDefault], "program"]);
+    assert.match(refused.note, /can be typed in/);
+    await workbench.api("DELETE", "/programs/codex");
+    assert.deepEqual((await workbench.api("GET", "/llm/providers/codex/models")).models, [codexDefault], "not installed");
+  } finally {
+    await workbench.stop();
+  }
+});
+
 test("a program on the system is used when the app has none, and removing the app's copy leaves it alone", async () => {
   const workbench = await startWithPrograms({ install: ["claude-code"] });
   try {

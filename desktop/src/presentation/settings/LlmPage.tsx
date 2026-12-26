@@ -82,6 +82,8 @@ export function LlmPage(props: {
       .then((next) => {
         if (!current) return;
         setListed(next);
+        // A program's default is chosen from the start, so anything else by now is an ID the person is typing.
+        if (next.source !== "provider") return;
         setModelId((chosen) => (next.models.length === 0 || next.models.some((item) => item.id === chosen) ? chosen : next.models[0].id));
       })
       .catch(() => {
@@ -105,7 +107,7 @@ export function LlmPage(props: {
   async function add() {
     try {
       // A model its provider listed keeps what the provider said of it: its name, its context window, what it accepts.
-      const chosen = listed?.source === "provider" ? listed.models.find((item) => item.id === modelId) : undefined;
+      const chosen = listed?.source === "provider" || listed?.source === "listed" ? listed.models.find((item) => item.id === modelId) : undefined;
       await desktop.admin.createModel({
         provider: providerId,
         model: modelId.trim(),
@@ -296,6 +298,8 @@ export function LlmPage(props: {
                     ? typedKey
                       ? t("Listed by {provider} for the API key you entered.", { provider: provider?.label ?? "" })
                       : t("Listed by {provider} for your saved API key.", { provider: provider?.label ?? "" })
+                    : listed.source === "listed"
+                      ? t("Listed by the Codex program on this computer. Choose Other model ID to use any other model it accepts.")
                     : listed.source === "program"
                       ? t("These names follow the program's newest models, so none goes out of date. Choose Other model ID to use any model the program accepts.")
                       : typedKey || savedKey

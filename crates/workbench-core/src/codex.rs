@@ -9,8 +9,8 @@ use std::time::Duration;
 
 use regex::Regex;
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::process::Command;
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader, Lines};
+use tokio::process::{ChildStdin, ChildStdout, Command};
 use tokio::sync::Notify;
 use workbench_domain::js;
 use workbench_domain::prompt::{RunMode, mode_instructions};
@@ -56,6 +56,97 @@ static DEVICE_LINK: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)device").expect("the pattern is valid"));
 static ONE_TIME_CODE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\b[A-Z0-9]{4}-[A-Z0-9]{4,6}\b").expect("the pattern is valid"));
+
+/// How long Codex gets to list its models; it may ask OpenAI for them first.
+const LIST_TIMEOUT: Duration = Duration::from_secs(15);
+/// The most pages of models read, so a program that always names a next page cannot hold the question.
+const LIST_PAGES: usize = 10;
+
+/// The models in one answer to `model/list`, as the settings form takes them, without the ones Codex keeps out of its
+/// own picker.
+fn listed_models(answer: &Value) -> Vec<Value> {
+    answer
+        .get("data")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|item| item.get("hidden").and_then(Value::as_bool) != Some(true))
+        .filter_map(|item| {
+            let id = js::trim(text(item, "model"));
+            let label = js::trim(text(item, "displayName"));
+            (!id.is_empty())
+                .then(|| json!({ "id": id, "label": if label.is_empty() { id } else { label } }))
+        })
+        .collect()
+}
+
+/// Sends the app server one message, a line of JSON.
+async fn tell(stdin: &mut ChildStdin, message: &Value) -> Result<(), String> {
+    stdin
+        .write_all(format!("{message}\n").as_bytes())
+        .await
+        .map_err(|error| error.to_string())
+}
+
+/// Asks the app server for `method` and waits for its answer, past the notifications it sends meanwhile.
+async fn request(
+    stdin: &mut ChildStdin,
+    lines: &mut Lines<BufReader<ChildStdout>>,
+    id: usize,
+    method: &str,
+    params: Value,
+) -> Result<Value, String> {
+    tell(
+        stdin,
+        &json!({ "id": id, "method": method, "params": params }),
+    )
+    .await?;
+    while let Some(line) = lines.next_line().await.map_err(|error| error.to_string())? {
+        let Ok(mut answer) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        if answer.get("id") != Some(&json!(id)) || answer.get("method").is_some() {
+            continue;
+        }
+        if let Some(error) = answer.get("error") {
+            return Err(clip(text(error, "message"), 200));
+        }
+        return Ok(answer["result"].take());
+    }
+    Err("it ended without an answer".to_owned())
+}
+
+/// Introduces the app to Codex's app server and reads its models, page by page.
+async fn ask_for_models(
+    stdin: &mut ChildStdin,
+    lines: &mut Lines<BufReader<ChildStdout>>,
+) -> Result<Vec<Value>, String> {
+    let client = json!({ "clientInfo": {
+        "name": "eisoptric_workbench",
+        "title": "Eisoptric Workbench",
+        "version": env!("CARGO_PKG_VERSION"),
+    } });
+    request(stdin, lines, 0, "initialize", client).await?;
+    tell(stdin, &json!({ "method": "initialized" })).await?;
+    let mut models = Vec::new();
+    let mut cursor = Value::Null;
+    for page in 1..=LIST_PAGES {
+        let answer = request(
+            stdin,
+            lines,
+            page,
+            "model/list",
+            json!({ "cursor": cursor }),
+        )
+        .await?;
+        models.extend(listed_models(&answer));
+        cursor = answer.get("nextCursor").cloned().unwrap_or(Value::Null);
+        if cursor.is_null() {
+            break;
+        }
+    }
+    Ok(models)
+}
 
 /// The link and one-time code `codex login` prints.
 fn parse_sign_in(printed: &str, device: bool) -> (Option<String>, Option<String>) {
@@ -383,6 +474,38 @@ impl Kernel {
             ));
         }
         Ok(base)
+    }
+
+    /// The models Codex offers, as the program itself lists them for its own model picker (`model/list` of its app
+    /// server). The program is started for this question alone and ended after it; no chat is opened.
+    pub(crate) async fn codex_models(self: &Arc<Self>) -> Result<Vec<Value>, CoreError> {
+        let cli = self.program_path("codex")?;
+        self.make_codex_home().await?;
+        // Codex fetches its plugin catalog when its app server starts, which this question has no use for.
+        let args = ["app-server", "--config", "features.plugins=false"].map(str::to_owned);
+        let failed = |reason: String| {
+            CoreError::new(502, format!("Codex did not list its models: {reason}"))
+        };
+        let mut child = program_command(&cli, &self.codex_home(), &args, |command| {
+            self.codex_environment(command);
+            command.stderr(Stdio::null());
+        })
+        .spawn()
+        .map_err(|error| failed(error.to_string()))?;
+        let mut program = RunningProgram::watch(self, child.id());
+        let (Some(mut stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
+            return Err(failed("it has no pipes".to_owned()));
+        };
+        let mut lines = BufReader::new(stdout).lines();
+        let answer =
+            tokio::time::timeout(LIST_TIMEOUT, ask_for_models(&mut stdin, &mut lines)).await;
+        // It ends by itself once its input closes; one that does not is ended with `program`.
+        drop(stdin);
+        let _ = tokio::time::timeout(Duration::from_secs(1), child.wait()).await;
+        program.settle(&mut child);
+        answer
+            .unwrap_or_else(|_| Err("it took too long".to_owned()))
+            .map_err(failed)
     }
 
     /// Starts the official `codex login`. Device mode prints a link and a one-time code, with no local redirect at all; browser mode

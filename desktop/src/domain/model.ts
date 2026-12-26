@@ -346,10 +346,11 @@ export type LlmProvider = { id: string; label: string; needsKey: boolean; baseUr
 /** A model to choose, with its context window in tokens and what it accepts, when its provider says. */
 export type LlmChoice = { id: string; label: string; contextTokens?: number; capabilities?: Record<string, boolean> };
 /**
- * A cloud provider's models and where they are from: those it listed for a key (`provider`), the names a program that
- * runs on your own plan takes (`program`), or none, with a note saying why (`none`). The app keeps no list of its own.
+ * A cloud provider's models and where they are from: those it listed for a key (`provider`), those Codex itself
+ * lists (`listed`), the names a program that runs on your own plan takes (`program`), or none, with a note saying why
+ * (`none`). The app keeps no list of its own.
  */
-export type ProviderModels = { models: LlmChoice[]; source: "provider" | "program" | "none"; note?: string };
+export type ProviderModels = { models: LlmChoice[]; source: "provider" | "listed" | "program" | "none"; note?: string };
 
 export type RuntimeInfo = {
   version: string;
