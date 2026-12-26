@@ -547,9 +547,10 @@ test("a notebook open in the app hears of the assistant's runs as the assistant'
     { type: "finished", run: 2, by: "assistant", code: undefined },
   ]);
   // Opened while a cell runs, a notebook can follow it from where it began.
-  const view = await run(place, ["slow", "slow b"]);
+  await run(place, ["slow", "slow b"]);
   const going = await until("it to begin", () => status(place), (item) => item.running === "slow");
-  assert.ok(going.runningFrom >= view.seq - 1 && going.runningFrom < going.seq, JSON.stringify(going));
+  const began = await events.until("word that it began", (event) => event.type === "started" && event.cell === "slow");
+  assert.equal(going.runningFrom, began.seq, JSON.stringify(going));
   assert.equal((await until("it to end", () => status(place), (item) => item.state === "idle")).runningFrom, null);
   events.stop();
 });
