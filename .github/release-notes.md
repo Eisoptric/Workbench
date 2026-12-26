@@ -17,7 +17,7 @@
 
 Then open **Settings → Models** and connect a model, add a project folder, and write your first question (the first launch walks you through it). The interface is in English or Traditional Chinese, following the system or chosen in **Settings → General**.
 
-**Updating:** from a version before the rewrite in Rust and Tauri (0.3.1 or earlier), install this one by hand; your data in `~/.workbench-app` keeps working. Later versions update themselves: the update downloads in the background and installs when you quit Eisoptric Workbench, and it must carry a signature from Eisoptric Workbench's updater key.
+**Updating:** Eisoptric Workbench does not update itself yet. To move to a new version, quit it, download that version from [Releases](https://github.com/eisoptric/Workbench/releases) and install it over the old one, as above. Your data in `~/.workbench-app` stays.
 
 **Check a download** (optional): each file has a `.sha256` beside it, and a signed build attestation that proves it was built from this repository's source by its public release workflow:
 
