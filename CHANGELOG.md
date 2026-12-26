@@ -2,7 +2,7 @@
 
 The major changes in each Eisoptric Workbench release, for deciding whether to upgrade and what changes when you do. Every release is on [GitHub Releases](https://github.com/eisoptric/Workbench/releases) with its downloads, checksums and build provenance; versions below 1.0.0 are previews. Security fixes are also published as [GitHub security advisories](https://github.com/eisoptric/Workbench/security/advisories).
 
-## Unreleased
+## 0.8.0 (2026-12-26)
 
 ### Security
 
@@ -17,19 +17,6 @@ The major changes in each Eisoptric Workbench release, for deciding whether to u
 - The network log now also lists the pages the assistant opens with its web tool, the pages of the in-app browser's reader, and the downloads of Claude Code, Codex and uv, redirects included. These were missing since they moved into a shared library, though the README said every request was there.
 - Making a run's own copy of a version writes and removes nothing through a link, so a cloned repository cannot lead it out of that copy. A commit that has files under one of its own links is refused.
 - Freezing and starting an experiment no longer run a program that a repository's git settings name, such as `core.fsmonitor` or a filter of a repository inside the project.
-
-### Changed
-
-- **An older version runs again as it was frozen, whatever the project has become since.** Its files come from git and from the copies saved with it, so a queue goes on while you edit. The run says when the project had moved on. Only what a version keeps by its hash alone, such as data outside git and local weights, still has to be there unchanged, and the message names what is not. Experiments has a Run again button beside each version.
-- **A calmer, more modern look on every screen.** Warm grays in both themes, the Eisoptric pigments and a faint gradient behind the work area, with far fewer lines and boxes. One bar above the page holds the project and its research question. The sidebar marks only the page you are on. Pages share one width and one left edge, groups no longer sit in frames inside frames, and each screen has one filled button, for what the screen is for. Checkboxes, sliders, progress bars and the arrows of what opens in place are now the app's own, in both themes.
-- A state looks the same everywhere: a dot and a word, blue while something is going on, green when it is done, amber when it wants you, red when it went wrong, and violet for what the assistant wrote and nobody has signed off. Text keeps at least 4.5:1 contrast on every surface, and neighboring chart colors stay apart for color-blind readers.
-- Experiments starts with the runs and one experiment's record. What the next version will freeze, and comparing, importing, exporting and running elsewhere, are closed lines under it that say what they hold. Export and delete are in the ⋯ menu beside the experiment's name.
-- Mean scores are drawn from a zero line, so a negative score points the other way. Training curves have round numbers on their axes and show the step and value under the pointer. Figures name every model in full, also with eight or more of them, and have round values on their axis.
-- Times are short in lists, whole when you point at them, and written in the interface's language. Runs are named by their experiment and version instead of by their ID.
-- Display density moved from the title bar to Settings › General, and is still in Commands (⌘K), which now groups its commands.
-- Navigate six work areas with a project-specific question selector. Home shows recent results, pending decisions and issues. Inspect evidence without losing your place.
-- Filter, sort and select runs, compare score summaries, export a selection or open a paired comparison. Search and column choices stay on this device.
-- Read papers alongside local PDFs and notes. Select text to stage a quote or an assistant request. Review draft differences and handoff checks, collapse the sidebar and expand charts or tables.
 
 ### Fixed
 
@@ -91,6 +78,34 @@ The major changes in each Eisoptric Workbench release, for deciding whether to u
 - Messages about something that worked are no longer shown as errors. In a small window, the evidence inspector takes the assistant's place instead of covering the page, and the window no longer scrolls away as you move through a long list of samples.
 - Code selected in the editor stays readable in the dark theme, its find and go-to-line panels are in the interface's language, and Clear terminal no longer covers the output. Text selected in a paper keeps its line breaks.
 - Samples checks what differs against every run shown, not only the first. In Replay, the list follows the step that is playing.
+- Figures for the declared paired metric now use the same asymmetric percentile bounds as the sealed score check. Missing checks leave the planned interval unavailable. Saved figures retain the method and sample hash for review and insertion into LaTeX tables.
+- With Crossref enabled, Studio checks citations in newly archived Markdown reports linked in the final answer, even if the assistant only gives a short summary in chat.
+- Studio tells the assistant how to keep shared sample inputs separate from the intervention so valid comparisons survive pairing.
+- On a new project, the research assistant can check the system Python version for standard-library experiments without changing the interpreter. Selecting an interpreter still needs approval.
+- Crossref searches and DOI checks wait and retry after temporary rate limits or gateway errors.
+- Studio keeps reviewer instructions separate from the final report task, including on resume. It recognizes DOI links in Markdown and omits page numbers for references without a local paper.
+- Resizing a window keeps the editor and sample review readable. The assistant opens over the workspace in small windows and keeps unsent text when closed.
+- Home keeps text typed while a question or hypothesis is being saved. The command palette keeps keyboard selections visible and waits for text composition to finish.
+- Workspace keeps edits made during a save or a background reload. Switching files or chats no longer lets a late reply replace the new view.
+- Live experiments keep the sample pages and selection you were reading. Training charts pick up the final metrics even when the run finishes during a refresh.
+
+### Changed
+
+- **An older version runs again as it was frozen, whatever the project has become since.** Its files come from git and from the copies saved with it, so a queue goes on while you edit. The run says when the project had moved on. Only what a version keeps by its hash alone, such as data outside git and local weights, still has to be there unchanged, and the message names what is not. Experiments has a Run again button beside each version.
+- **A calmer, more modern look on every screen.** Warm grays in both themes, the Eisoptric pigments and a faint gradient behind the work area, with far fewer lines and boxes. One bar above the page holds the project and its research question. The sidebar marks only the page you are on. Pages share one width and one left edge, groups no longer sit in frames inside frames, and each screen has one filled button, for what the screen is for. Checkboxes, sliders, progress bars and the arrows of what opens in place are now the app's own, in both themes.
+- A state looks the same everywhere: a dot and a word, blue while something is going on, green when it is done, amber when it wants you, red when it went wrong, and violet for what the assistant wrote and nobody has signed off. Text keeps at least 4.5:1 contrast on every surface, and neighboring chart colors stay apart for color-blind readers.
+- Experiments starts with the runs and one experiment's record. What the next version will freeze, and comparing, importing, exporting and running elsewhere, are closed lines under it that say what they hold. Export and delete are in the ⋯ menu beside the experiment's name.
+- Mean scores are drawn from a zero line, so a negative score points the other way. Training curves have round numbers on their axes and show the step and value under the pointer. Figures name every model in full, also with eight or more of them, and have round values on their axis.
+- Times are short in lists, whole when you point at them, and written in the interface's language. Runs are named by their experiment and version instead of by their ID.
+- Display density moved from the title bar to Settings › General, and is still in Commands (⌘K), which now groups its commands.
+- Navigate six work areas with a project-specific question selector. Home shows recent results, pending decisions and issues. Inspect evidence without losing your place.
+- Filter, sort and select runs, compare score summaries, export a selection or open a paired comparison. Search and column choices stay on this device.
+- Read papers alongside local PDFs and notes. Select text to stage a quote or an assistant request. Review draft differences and handoff checks, collapse the sidebar and expand charts or tables.
+- Tasks groups the conversation, changed files and activity in one view. Search tasks by title or branch, and search loaded samples by ID.
+- Remote setup in Environment expands on demand.
+- The desktop app now uses Eisoptric’s Vellum and Nocturne palettes and locally bundled typefaces. Home puts the workspace and sample review first and shows progress through the first study.
+- Chat shares one live stream per active turn. Workspace and Experiments reload only the affected lists when the runtime identifies what changed.
+- Long training charts keep peaks and dips while limiting the number of points drawn. Drafts are written in batches while typing.
 
 ### Added
 
@@ -113,38 +128,12 @@ The major changes in each Eisoptric Workbench release, for deciding whether to u
 - Search OpenAlex, arXiv or Semantic Scholar on request, bring in Zotero CSL JSON and compare paper evidence. Branch a question, log decisions and check published table cells against a frozen run.
 - Turn Python notebooks into reviewable experiments. Schedule bounded seed sweeps locally, over SSH or through a Slurm worker. Share procedures as inert templates.
 - Review a manuscript with up to six independent chats, attach comments to saved versions, record supplementary runs and export point-by-point replies.
-
-### Fixed
-
-- Figures for the declared paired metric now use the same asymmetric percentile bounds as the sealed score check. Missing checks leave the planned interval unavailable. Saved figures retain the method and sample hash for review and insertion into LaTeX tables.
-
 - Freeze paired bootstrap specifications, independently check local sealed scores, and sign off corrected estimates with a reviewer and reason. Study progress separates evidence and human review.
 - Preview archived source hashes, rebuild self-contained studies in a new folder and run them separately. Reports can follow one question. Samples can retain counterexamples with quality and direction.
 - Review grouped literature attachments, original Markdown manuscripts, small-effect values and compact tool histories. Model changes refresh the open assistant and authorized hypothesis changes carry revision details.
-
 - Workbench can use an existing Codex CLI login when the runtime operator explicitly selects its executable. The app leaves login management to that CLI.
 - Studio runs an editable research plan in a new Auto chat, with optional Crossref searches and two independent read-only reviews. Save reports, follow their evidence and export project bundles.
 - Compare papers, check quoted passages, version figures and compile LaTeX beside its PDF. Replay project records and chat actions, run single-option ablations and follow SSH jobs from the same project.
-
-### Fixed
-
-- With Crossref enabled, Studio checks citations in newly archived Markdown reports linked in the final answer, even if the assistant only gives a short summary in chat.
-- Studio tells the assistant how to keep shared sample inputs separate from the intervention so valid comparisons survive pairing.
-- On a new project, the research assistant can check the system Python version for standard-library experiments without changing the interpreter. Selecting an interpreter still needs approval.
-- Crossref searches and DOI checks wait and retry after temporary rate limits or gateway errors.
-- Studio keeps reviewer instructions separate from the final report task, including on resume. It recognizes DOI links in Markdown and omits page numbers for references without a local paper.
-- Resizing a window keeps the editor and sample review readable. The assistant opens over the workspace in small windows and keeps unsent text when closed.
-- Home keeps text typed while a question or hypothesis is being saved. The command palette keeps keyboard selections visible and waits for text composition to finish.
-- Workspace keeps edits made during a save or a background reload. Switching files or chats no longer lets a late reply replace the new view.
-- Live experiments keep the sample pages and selection you were reading. Training charts pick up the final metrics even when the run finishes during a refresh.
-
-### Changed
-
-- Tasks groups the conversation, changed files and activity in one view. Search tasks by title or branch, and search loaded samples by ID.
-- Experiments puts the experiment picker and tools above the results. Remote setup in Environment expands on demand.
-- The desktop app now uses Eisoptric’s Vellum and Nocturne palettes and locally bundled typefaces. Home puts the workspace and sample review first and shows progress through the first study.
-- Chat shares one live stream per active turn. Workspace and Experiments reload only the affected lists when the runtime identifies what changed.
-- Long training charts keep peaks and dips while limiting the number of points drawn. Drafts are written in batches while typing.
 
 ## 0.7.2 (2026-12-13)
 
