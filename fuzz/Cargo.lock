@@ -605,7 +605,7 @@ dependencies = [
 
 [[package]]
 name = "workbench-domain"
-version = "0.7.2"
+version = "0.8.0"
 dependencies = [
  "getrandom",
  "jiff",
