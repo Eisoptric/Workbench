@@ -161,7 +161,7 @@ macOS 版本尚未以 Apple Developer ID 簽章：首次開啟時請到 **系統
 
 **只有一個 App。** Runtime 與 `workbench` 指令都包在 Eisoptric Workbench 裡。「應用程式」、Launchpad 與 Spotlight 都只會列出 Eisoptric Workbench。
 
-**更新。** Eisoptric Workbench 啟動時會檢查新版本，在背景下載，並在你結束 App 時安裝。改寫為 Rust 與 Tauri 之前的版本無法更新到這一版：請手動安裝一次。`~/.workbench-app` 中的資料可繼續使用，之後的版本會自行更新。
+**更新。** 目前公開的版本還不會自動更新。要換到新版本，請先結束 Eisoptric Workbench，從 [Releases](https://github.com/eisoptric/Workbench/releases) 下載新版，再安裝覆蓋舊版。`~/.workbench-app` 中的資料會保留。
 
 首次啟動時，簡短的導覽會告訴你各畫面和研究助理在哪裡，接著幫你選擇專案資料夾、連接模型、寫下第一個問題。之後，首頁上的清單會帶你完成第一項研究：檢查 Python、寫下問題與假說、匯入已有的結果或寫一個實驗、執行、閱讀並標註樣本，最後寫下發現。每一步都會依研究紀錄自動打勾；匯入既有結果可以交給研究助理，它會先預覽每個檔案，等你同意才匯入。如果想先看看做完的研究，可以在那裡、導覽的最後一張卡片或指令面板開啟範例研究：七次執行、它們的樣本、一張圖和一份報告，會成為一個獨立的專案。框出介面每個部分的完整導覽，可在指令面板（⌘K）用「瀏覽導覽」開啟。研究助理（⌘J）也了解整個工作台：可以問它某個畫面的用途或某件事怎麼做，它能一步步帶你操作，框出每個位置，由你自己動手。Claude Code 與 Codex 不在安裝程式裡：Eisoptric Workbench 會使用你已安裝的版本，或在你第一次需要時下載官方程式（見[模型](#模型)）。
 
@@ -494,7 +494,7 @@ Eisoptric Workbench 的下載檔由約 360 個 Rust crate（`cargo tree` 對 mac
 
 - **每個版本都附 SBOM。** `Workbench-<version>-sbom.cdx.json`（CycloneDX 1.5）列出 `Cargo.lock` 中的每個 crate 與其 SHA-256、介面的 npm 套件與其授權及 SHA-512，以及模型與其雜湊。SBOM、安裝程式、壓縮檔與更新套件都附有建置來源證明。
 - **有意義的簽章。** Windows 版本以 Eisoptric Workbench 的憑證簽署 Eisoptric Workbench 的程式與安裝程式。
-- **簽署的更新。** 更新程式只安裝帶有 Eisoptric Workbench 更新金鑰有效簽章的套件。這把金鑰是 Eisoptric Workbench 自己的，所以更新不依賴 Apple Developer ID。沒有這把金鑰建置的版本（例如 fork 或你自己建置的）完全沒有更新功能。
+- **簽署的更新。** 更新程式只安裝帶有 Eisoptric Workbench 更新金鑰有效簽章的套件。這把金鑰是 Eisoptric Workbench 自己的，所以更新不依賴 Apple Developer ID。沒有這把金鑰建置的版本完全沒有更新功能：目前所有公開的版本都是如此，fork 或你自己建置的也一樣。
 - **發佈權限。** 發佈須在受保護的 environment 中經維護者核准。Release tag 由發佈流程建立，一經建立就永遠不能移動或刪除；`main` 不能 force-push；[CODEOWNERS](.github/CODEOWNERS) 會在每個 pull request 要求維護者審查。建議所有具寫入權限的成員啟用雙重驗證。
 
 **已審視的例外。** 目前無法修補的公告（沒有修補版本，或修補需要上游變更），連同原因與結案條件都列在 [`docs/known-advisories.md`](docs/known-advisories.md)。
