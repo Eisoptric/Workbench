@@ -151,8 +151,8 @@ export default {
   "Other model ID…": "其他模型 ID…",
   "Listed by {provider} for your saved API key.": "由 {provider} 依你儲存的 API 金鑰列出。",
   "Listed by {provider} for the API key you entered.": "由 {provider} 依你輸入的 API 金鑰列出。",
-  "Listed by the Codex program on this computer. Choose Other model ID to use any other model it accepts.":
-    "由這台電腦上的 Codex 程式列出。選「其他模型 ID」可使用它接受的其他模型。",
+  "Listed by the {program} program on this computer. Choose Other model ID to use any other model it accepts.":
+    "由這台電腦上的 {program} 程式列出。選「其他模型 ID」可使用它接受的其他模型。",
   "These names follow the program's newest models, so none goes out of date. Choose Other model ID to use any model the program accepts.":
     "這些名稱會跟著該程式的最新模型走，不會過時。選「其他模型 ID」可使用該程式接受的任何模型。",
   "{provider} did not list its models for this key. Type the model ID as {provider} names it.": "{provider} 沒有為這把金鑰列出模型。請輸入 {provider} 所用的模型 ID。",

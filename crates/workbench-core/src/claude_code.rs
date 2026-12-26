@@ -25,8 +25,8 @@ use workbench_domain::prompt::{
 
 use crate::agent_programs::{Answer, ask_program, question_timeout};
 use crate::agent_sessions::{
-    RunningProgram, SKILLS_SERVER, SkillsBridge, Turn, clip, keep_stderr, program_command,
-    resolved, stderr_of, with_knowledge,
+    Conversation, RunningProgram, SKILLS_SERVER, SkillsBridge, Turn, clip, keep_stderr,
+    program_command, resolved, stderr_of, with_knowledge,
 };
 use crate::permissions::explain;
 use crate::records::text;
@@ -509,6 +509,51 @@ fn arguments(
     args
 }
 
+/// The models in Claude Code's answer to `initialize`, as the settings form takes them: the name it takes for each, shown
+/// with the model that name stands for in this version of the program.
+fn listed_models(answer: &Value) -> Vec<Value> {
+    answer
+        .get("models")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|item| {
+            let id = js::trim(text(item, "value"));
+            let name = js::trim(text(item, "displayName"));
+            let name = if name.is_empty() { id } else { name };
+            let model = js::trim(text(item, "resolvedModel"));
+            let label = if model.is_empty() || model == name {
+                name.to_owned()
+            } else {
+                format!("{name} · {model}")
+            };
+            (!id.is_empty()).then(|| json!({ "id": id, "label": label }))
+        })
+        .collect()
+}
+
+/// Opens the program's protocol, whose first answer lists its models, and sends no prompt.
+async fn ask_for_models(program: &mut Conversation) -> Result<Vec<Value>, String> {
+    program
+        .tell(&json!({
+            "request_id": "models",
+            "type": "control_request",
+            "request": { "subtype": "initialize" },
+        }))
+        .await?;
+    loop {
+        let message = program.hear().await?;
+        let answer = &message["response"];
+        if text(&message, "type") != "control_response" || text(answer, "request_id") != "models" {
+            continue;
+        }
+        if text(answer, "subtype") == "error" {
+            return Err(clip(text(answer, "error"), 200));
+        }
+        return Ok(listed_models(&answer["response"]));
+    }
+}
+
 impl Kernel {
     /// Claude Code's own config directory for the app, so this login stays apart from the user's other Claude apps.
     fn claude_config(&self) -> PathBuf {
@@ -579,6 +624,26 @@ impl Kernel {
             question_timeout(),
         )
         .await
+    }
+
+    /// The models Claude Code offers, as the program itself lists them. It is started for this question alone, with no
+    /// prompt, so no chat is opened and nothing is asked of a model.
+    pub(crate) async fn claude_models(self: &Arc<Self>) -> Result<Vec<Value>, CoreError> {
+        let cli = self.program_path("claude-code")?;
+        let config = self.claude_config();
+        crate::agent_sessions::make_private_folder(&config).await?;
+        let args = arguments(&Value::Null, None, false, None);
+        let command = program_command(&cli, &config, &args, |command| {
+            self.claude_environment(command);
+        });
+        Conversation::hold(self, command, ask_for_models)
+            .await
+            .map_err(|reason| {
+                CoreError::new(
+                    502,
+                    format!("Claude Code did not list its models: {reason}"),
+                )
+            })
     }
 
     /// Signs the app's Claude Code out with the program's `auth logout`, which removes the credential it stored for this config

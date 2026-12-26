@@ -112,7 +112,7 @@ if (args[0] === "auth") {
       }
       note({ received: message });
       if (message.type === "control_request" && message.request.subtype === "initialize") {
-        send({ type: "control_response", response: { subtype: "success", request_id: message.request_id, response: { commands: [], models: [], account: {}, output_style: "default", available_output_styles: ["default"] } } });
+        send({ type: "control_response", response: { subtype: "success", request_id: message.request_id, response: { commands: [], models: scenario.models ?? [], account: {}, output_style: "default", available_output_styles: ["default"] } } });
       } else if (message.type === "user" && !played) {
         played = true;
         play().catch((error) => note({ failed: String(error) }));

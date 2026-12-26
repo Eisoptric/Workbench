@@ -136,6 +136,35 @@ test("Codex's models are the ones the program lists, after its default, and only
   }
 });
 
+test("Claude Code's models are the ones the program lists, with the model each name stands for, and its known names when it lists none", async () => {
+  const workbench = await startWithPrograms({ install: ["claude-code"] });
+  try {
+    await workbench.scenario({ models: [
+      { value: "default", resolvedModel: "claude-next-6", displayName: "Default (recommended)" },
+      { value: "opus", resolvedModel: "claude-next-6", displayName: "Opus" },
+      { value: "claude-old-4", displayName: "" },
+    ] });
+    assert.deepEqual(await workbench.api("GET", "/llm/providers/claude-code/models"), {
+      models: [{ id: "default", label: "Default (recommended) · claude-next-6" }, { id: "opus", label: "Opus · claude-next-6" }, { id: "claude-old-4", label: "claude-old-4" }],
+      source: "listed",
+    });
+    const journal = await workbench.journal();
+    assert.equal(journal.find((entry) => entry.started).env.CLAUDE_CONFIG_DIR, path.join(workbench.dataDir, "claude"), "the app's own Claude Code sign-in");
+    assert.deepEqual(journal.filter((entry) => entry.received).map((entry) => entry.received.request?.subtype), ["initialize"], "no prompt is sent");
+    assert.ok(await workbench.ended((entry) => entry.stdin === "closed"), "it does not stay running");
+
+    const names = ["default", "opus", "sonnet", "haiku", "fable"];
+    await workbench.scenario({});
+    const silent = await workbench.api("GET", "/llm/providers/claude-code/models");
+    assert.deepEqual([silent.models.map((item) => item.id), silent.source], [names, "program"]);
+    assert.match(silent.note, /can be typed in/);
+    await workbench.api("DELETE", "/programs/claude-code");
+    assert.deepEqual((await workbench.api("GET", "/llm/providers/claude-code/models")).models.map((item) => item.id), names, "not installed");
+  } finally {
+    await workbench.stop();
+  }
+});
+
 test("a program on the system is used when the app has none, and removing the app's copy leaves it alone", async () => {
   const workbench = await startWithPrograms({ install: ["claude-code"] });
   try {

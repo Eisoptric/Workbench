@@ -315,7 +315,7 @@ impl Kernel {
     }
 
     /// The models to offer for a cloud provider, with `source` saying where they are from: `provider` for those it lists
-    /// for a key, `listed` for those the Codex program lists, `program` for the names a program on the person's own plan
+    /// for a key, `listed` for those Claude Code or Codex lists, `program` for the names a program on the person's own plan
     /// takes when it lists none, and `none` with a note when there is no key to ask with or the provider did not answer.
     /// The app keeps no list of a provider's models of its own: one goes out of date with every release. `typed_key` is a
     /// key in the form that is not saved
@@ -337,27 +337,35 @@ impl Kernel {
                 )
             })?;
         if runs_on_plan(provider.id) {
-            let mut names: Vec<Value> = PROVIDERS
+            let names: Vec<Value> = PROVIDERS
                 .as_array()
                 .and_then(|all| all.iter().find(|item| text(item, "id") == provider.id))
                 .and_then(|item| item.get("models"))
                 .and_then(Value::as_array)
                 .cloned()
                 .unwrap_or_default();
-            if provider.id == "codex" {
-                match self.codex_models().await {
-                    Ok(listed) if !listed.is_empty() => {
-                        log(
-                            "catalog",
-                            "info",
-                            &format!("Codex listed {} models", listed.len()),
-                        );
-                        names.extend(listed);
-                        return Ok(json!({ "models": names, "source": "listed" }));
-                    }
-                    Ok(_) => log("catalog", "warning", "Codex listed no models"),
-                    Err(error) => log("catalog", "warning", &error.message),
+            // Claude Code lists its default among the others; Codex does not name one.
+            let (listed, mut models) = if provider.id == "codex" {
+                (self.codex_models().await, names.clone())
+            } else {
+                (self.claude_models().await, Vec::new())
+            };
+            match listed {
+                Ok(listed) if !listed.is_empty() => {
+                    log(
+                        "catalog",
+                        "info",
+                        &format!("{} listed {} models", provider.label, listed.len()),
+                    );
+                    models.extend(listed);
+                    return Ok(json!({ "models": models, "source": "listed" }));
                 }
+                Ok(_) => log(
+                    "catalog",
+                    "warning",
+                    &format!("{} listed no models", provider.label),
+                ),
+                Err(error) => log("catalog", "warning", &error.message),
             }
             return Ok(json!({
                 "models": names,

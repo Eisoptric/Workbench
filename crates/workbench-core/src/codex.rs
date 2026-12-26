@@ -9,8 +9,8 @@ use std::time::Duration;
 
 use regex::Regex;
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader, Lines};
-use tokio::process::{ChildStdin, ChildStdout, Command};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::process::Command;
 use tokio::sync::Notify;
 use workbench_domain::js;
 use workbench_domain::prompt::{RunMode, mode_instructions};
@@ -18,8 +18,8 @@ use workbench_domain::research::sha256_hex;
 
 use crate::agent_programs::{SignIn, ask_program, question_timeout};
 use crate::agent_sessions::{
-    RunningProgram, SKILLS_SERVER, SkillsBridge, Turn, clip, keep_stderr, program_command,
-    same_call, stderr_of, with_knowledge,
+    Conversation, RunningProgram, SKILLS_SERVER, SkillsBridge, Turn, clip, keep_stderr,
+    program_command, same_call, stderr_of, with_knowledge,
 };
 use crate::records::{strings, text};
 use crate::{CoreError, Kernel, locked, log, open_in_browser};
@@ -57,8 +57,6 @@ static DEVICE_LINK: LazyLock<Regex> =
 static ONE_TIME_CODE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\b[A-Z0-9]{4}-[A-Z0-9]{4,6}\b").expect("the pattern is valid"));
 
-/// How long Codex gets to list its models; it may ask OpenAI for them first.
-const LIST_TIMEOUT: Duration = Duration::from_secs(15);
 /// The most pages of models read, so a program that always names a next page cannot hold the question.
 const LIST_PAGES: usize = 10;
 
@@ -80,31 +78,18 @@ fn listed_models(answer: &Value) -> Vec<Value> {
         .collect()
 }
 
-/// Sends the app server one message, a line of JSON.
-async fn tell(stdin: &mut ChildStdin, message: &Value) -> Result<(), String> {
-    stdin
-        .write_all(format!("{message}\n").as_bytes())
-        .await
-        .map_err(|error| error.to_string())
-}
-
 /// Asks the app server for `method` and waits for its answer, past the notifications it sends meanwhile.
 async fn request(
-    stdin: &mut ChildStdin,
-    lines: &mut Lines<BufReader<ChildStdout>>,
+    program: &mut Conversation,
     id: usize,
     method: &str,
     params: Value,
 ) -> Result<Value, String> {
-    tell(
-        stdin,
-        &json!({ "id": id, "method": method, "params": params }),
-    )
-    .await?;
-    while let Some(line) = lines.next_line().await.map_err(|error| error.to_string())? {
-        let Ok(mut answer) = serde_json::from_str::<Value>(&line) else {
-            continue;
-        };
+    program
+        .tell(&json!({ "id": id, "method": method, "params": params }))
+        .await?;
+    loop {
+        let mut answer = program.hear().await?;
         if answer.get("id") != Some(&json!(id)) || answer.get("method").is_some() {
             continue;
         }
@@ -113,32 +98,21 @@ async fn request(
         }
         return Ok(answer["result"].take());
     }
-    Err("it ended without an answer".to_owned())
 }
 
 /// Introduces the app to Codex's app server and reads its models, page by page.
-async fn ask_for_models(
-    stdin: &mut ChildStdin,
-    lines: &mut Lines<BufReader<ChildStdout>>,
-) -> Result<Vec<Value>, String> {
+async fn ask_for_models(program: &mut Conversation) -> Result<Vec<Value>, String> {
     let client = json!({ "clientInfo": {
         "name": "eisoptric_workbench",
         "title": "Eisoptric Workbench",
         "version": env!("CARGO_PKG_VERSION"),
     } });
-    request(stdin, lines, 0, "initialize", client).await?;
-    tell(stdin, &json!({ "method": "initialized" })).await?;
+    request(program, 0, "initialize", client).await?;
+    program.tell(&json!({ "method": "initialized" })).await?;
     let mut models = Vec::new();
     let mut cursor = Value::Null;
     for page in 1..=LIST_PAGES {
-        let answer = request(
-            stdin,
-            lines,
-            page,
-            "model/list",
-            json!({ "cursor": cursor }),
-        )
-        .await?;
+        let answer = request(program, page, "model/list", json!({ "cursor": cursor })).await?;
         models.extend(listed_models(&answer));
         cursor = answer.get("nextCursor").cloned().unwrap_or(Value::Null);
         if cursor.is_null() {
@@ -483,29 +457,14 @@ impl Kernel {
         self.make_codex_home().await?;
         // Codex fetches its plugin catalog when its app server starts, which this question has no use for.
         let args = ["app-server", "--config", "features.plugins=false"].map(str::to_owned);
-        let failed = |reason: String| {
-            CoreError::new(502, format!("Codex did not list its models: {reason}"))
-        };
-        let mut child = program_command(&cli, &self.codex_home(), &args, |command| {
+        let command = program_command(&cli, &self.codex_home(), &args, |command| {
             self.codex_environment(command);
-            command.stderr(Stdio::null());
-        })
-        .spawn()
-        .map_err(|error| failed(error.to_string()))?;
-        let mut program = RunningProgram::watch(self, child.id());
-        let (Some(mut stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
-            return Err(failed("it has no pipes".to_owned()));
-        };
-        let mut lines = BufReader::new(stdout).lines();
-        let answer =
-            tokio::time::timeout(LIST_TIMEOUT, ask_for_models(&mut stdin, &mut lines)).await;
-        // It ends by itself once its input closes; one that does not is ended with `program`.
-        drop(stdin);
-        let _ = tokio::time::timeout(Duration::from_secs(1), child.wait()).await;
-        program.settle(&mut child);
-        answer
-            .unwrap_or_else(|_| Err("it took too long".to_owned()))
-            .map_err(failed)
+        });
+        Conversation::hold(self, command, ask_for_models)
+            .await
+            .map_err(|reason| {
+                CoreError::new(502, format!("Codex did not list its models: {reason}"))
+            })
     }
 
     /// Starts the official `codex login`. Device mode prints a link and a one-time code, with no local redirect at all; browser mode

@@ -111,7 +111,8 @@ export function LlmPage(props: {
       await desktop.admin.createModel({
         provider: providerId,
         model: modelId.trim(),
-        name: chosen && chosen.label !== chosen.id ? chosen.label : undefined,
+        // Claude Code's names move to newer models with the program, so the version shown in the list is not kept.
+        name: chosen && chosen.label !== chosen.id && providerId !== "claude-code" ? chosen.label : undefined,
         contextTokens: chosen?.contextTokens,
         capabilities: chosen?.capabilities,
         baseUrl: runsLocally(providerId) ? baseUrl : undefined,
@@ -299,7 +300,7 @@ export function LlmPage(props: {
                       ? t("Listed by {provider} for the API key you entered.", { provider: provider?.label ?? "" })
                       : t("Listed by {provider} for your saved API key.", { provider: provider?.label ?? "" })
                     : listed.source === "listed"
-                      ? t("Listed by the Codex program on this computer. Choose Other model ID to use any other model it accepts.")
+                      ? t("Listed by the {program} program on this computer. Choose Other model ID to use any other model it accepts.", { program: providerId === "codex" ? "Codex" : "Claude Code" })
                     : listed.source === "program"
                       ? t("These names follow the program's newest models, so none goes out of date. Choose Other model ID to use any model the program accepts.")
                       : typedKey || savedKey

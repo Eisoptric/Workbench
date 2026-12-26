@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::oneshot;
 use workbench_domain::js;
@@ -274,6 +274,64 @@ pub(crate) fn program_command(
     configure(&mut command);
     workbench_tools::in_own_group(&mut command);
     command
+}
+
+/// How long a program gets to list its models; it may ask its vendor for them first.
+const LIST_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// A program started for one question and not for a chat, which speaks JSON a line at a time.
+pub(crate) struct Conversation {
+    stdin: tokio::process::ChildStdin,
+    lines: tokio::io::Lines<BufReader<tokio::process::ChildStdout>>,
+}
+
+impl Conversation {
+    /// Starts `command`, has `ask` put its question, and ends the program, whatever came of it.
+    pub(crate) async fn hold<T>(
+        kernel: &Arc<Kernel>,
+        mut command: Command,
+        ask: impl AsyncFnOnce(&mut Self) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let mut child = command
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|error| error.to_string())?;
+        let mut program = RunningProgram::watch(kernel, child.id());
+        let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
+            return Err("it has no pipes".to_owned());
+        };
+        let lines = BufReader::new(stdout).lines();
+        let mut conversation = Self { stdin, lines };
+        let answer = tokio::time::timeout(LIST_TIMEOUT, ask(&mut conversation)).await;
+        // It ends by itself once its input closes; one that does not is ended with `program`.
+        drop(conversation);
+        let _ = tokio::time::timeout(Duration::from_secs(1), child.wait()).await;
+        program.settle(&mut child);
+        answer.unwrap_or_else(|_| Err("it took too long".to_owned()))
+    }
+
+    /// Sends the program one message.
+    pub(crate) async fn tell(&mut self, message: &Value) -> Result<(), String> {
+        self.stdin
+            .write_all(format!("{message}\n").as_bytes())
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    /// The program's next message; an error once it has ended.
+    pub(crate) async fn hear(&mut self) -> Result<Value, String> {
+        while let Some(line) = self
+            .lines
+            .next_line()
+            .await
+            .map_err(|error| error.to_string())?
+        {
+            if let Ok(message) = serde_json::from_str(&line) {
+                return Ok(message);
+            }
+        }
+        Err("it ended without an answer".to_owned())
+    }
 }
 
 /// What a turn has shown so far.
