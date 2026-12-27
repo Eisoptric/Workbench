@@ -5786,7 +5786,7 @@ dependencies = [
 
 [[package]]
 name = "workbench-cli"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "percent-encoding",
  "reqwest",
@@ -5810,7 +5810,7 @@ dependencies = [
 
 [[package]]
 name = "workbench-core"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "axum",
  "base64 0.23.1",
@@ -5841,7 +5841,7 @@ dependencies = [
 
 [[package]]
 name = "workbench-desktop"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "axum",
  "core-graphics",
@@ -5862,7 +5862,7 @@ dependencies = [
 
 [[package]]
 name = "workbench-domain"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "getrandom 0.4.3",
  "jiff 1.0.0",
@@ -5877,7 +5877,7 @@ dependencies = [
 
 [[package]]
 name = "workbench-llm"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "axum",
  "jiff 0.2.46",
@@ -5926,7 +5926,7 @@ dependencies = [
 
 [[package]]
 name = "workbench-server"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "axum",
  "futures-util",
@@ -5947,11 +5947,11 @@ dependencies = [
 
 [[package]]
 name = "workbench-standin"
-version = "0.8.0"
+version = "0.8.1"
 
 [[package]]
 name = "workbench-store"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "aes-gcm",
  "base64 0.23.1",
@@ -5967,7 +5967,7 @@ dependencies = [
 
 [[package]]
 name = "workbench-telemetry"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "reqwest",
  "serde_json",
@@ -5978,7 +5978,7 @@ dependencies = [
 
 [[package]]
 name = "workbench-tools"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "axum",
  "flate2",
