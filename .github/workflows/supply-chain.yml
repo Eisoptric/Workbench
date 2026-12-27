@@ -73,6 +73,9 @@ jobs:
       - name: Release decisions (version, notes)
         run: node --test scripts/release.test.mjs
 
+      - name: Proposals of new Claude Code and Codex versions
+        run: node --test scripts/agent-programs-update.test.mjs
+
       - name: The interface type-checks and keeps its rules
         run: |
           npm run typecheck

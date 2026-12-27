@@ -58,7 +58,16 @@ This policy is mandatory for every change to Eisoptric Workbench's own code (the
 
 ## Moving Claude Code or Codex to a new version
 
-Eisoptric Workbench downloads the Claude Code and Codex programs on demand, pinned to exact packages in `crates/workbench-core/src/agent-programs.json`. To move them, try the new versions against the protocol the contract tests record (`contract/programs.mjs`), then:
+Eisoptric Workbench downloads the Claude Code and Codex programs on demand, pinned to exact packages in `crates/workbench-core/src/agent-programs.json`.
+
+Every Monday the [Agent programs workflow](.github/workflows/agent-programs.yml) looks for versions that have been public for a week. It runs the real programs, the pinned ones and the new ones, against a stand-in API, and opens a pull request that says what passed and which tools are new. Before merging one:
+
+1. Look at every new tool and input it names. In Auto, the app lets a Claude Code tool it does not know run without asking; one that runs commands, reaches the network or publishes something goes into `DISALLOWED_TOOLS` in `crates/workbench-core/src/claude_code.rs`, or gets a rule there. Commits you add to the branch are kept: the workflow then leaves it alone.
+2. Wait for its `check` job. The trial is on Linux and signed out, so for a large step also try the programs signed in, on an isolated runtime.
+
+It merges and releases nothing. To look sooner, run the workflow by hand with fewer days. To see the same trial locally: `node scripts/agent-programs-trial.mjs <earlier agent-programs.json> <new agent-programs.json> trial.json`.
+
+To move them by hand, try the new versions against the protocol the contract tests record (`contract/programs.mjs`), then:
 
 ```bash
 node scripts/agent-programs-manifest.mjs <claude-agent-sdk version> <codex version> <uv version>   # rewrites agent-programs.json

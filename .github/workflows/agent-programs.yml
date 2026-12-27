@@ -1,0 +1,190 @@
+name: Agent programs
+
+# Looks every week for a newer Claude Code and Codex to pin (crates/workbench-core/src/agent-programs.json), tries them, and
+# opens a pull request for the maintainer to decide on. It never merges and never releases. Like Dependabot, it proposes only
+# versions that have been public for a week; run by hand, it takes a shorter time.
+#
+# 1. find    picks the versions and pins their packages.
+# 2. trial   runs the real programs, the pinned ones and the new ones, in an isolated runtime against a stand-in API, and
+#            notes which tools each gives its model (scripts/agent-programs-trial.mjs). It runs downloaded programs, so it
+#            holds no secret and may write nothing to the repository.
+# 3. propose opens or renews the pull request and starts its `check` job, which a pull request opened by a workflow does not
+#            start by itself. It runs none of the downloaded programs.
+#
+# A change to these files tries the pinned versions against themselves, and opens nothing.
+
+on:
+  schedule:
+    - cron: "43 3 * * 1"
+  workflow_dispatch:
+    inputs:
+      days:
+        description: "How many days a version must have been public"
+        default: "7"
+  pull_request:
+    paths:
+      - ".github/workflows/agent-programs.yml"
+      - "scripts/agent-programs-*.mjs"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agent-programs-${{ github.ref }}
+
+env:
+  MANIFEST: crates/workbench-core/src/agent-programs.json
+
+jobs:
+  find:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      update: ${{ steps.find.outputs.update }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+      - name: Look for newer versions
+        id: find
+        env:
+          # A pull request tries what is pinned, whatever came out since.
+          DAYS: ${{ github.event_name == 'pull_request' && '36500' || inputs.days || '7' }}
+        run: node scripts/agent-programs-update.mjs find --days "$DAYS"
+      - name: Pin them, and name them in the CHANGELOG
+        if: steps.find.outputs.update == 'true'
+        env:
+          CLAUDE: ${{ steps.find.outputs.claude }}
+          CODEX: ${{ steps.find.outputs.codex }}
+          UV: ${{ steps.find.outputs.uv }}
+        run: |
+          cp "$MANIFEST" "$RUNNER_TEMP/earlier.json"
+          node scripts/agent-programs-manifest.mjs "$CLAUDE" "$CODEX" "$UV"
+          node scripts/agent-programs-update.mjs changelog "$RUNNER_TEMP/earlier.json"
+      - name: Hand over the two files
+        run: mkdir update && cp "$MANIFEST" CHANGELOG.md update/
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: update
+          path: update/
+          if-no-files-found: error
+
+  trial:
+    needs: find
+    if: needs.find.outputs.update == 'true' || github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: update
+          path: update
+      - name: Rust toolchain (rust-toolchain.toml)
+        run: rustup show active-toolchain || rustup toolchain install
+      - name: Build the runtime
+        run: cargo build --locked -p workbench-server
+      - name: Bubblewrap, for the sandboxes of the programs
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends bubblewrap
+          # Ubuntu 24.04 turns off unprivileged user namespaces by default; bubblewrap needs them.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+      - name: Try the pinned and the new versions
+        run: node scripts/agent-programs-trial.mjs "$MANIFEST" update/agent-programs.json trial.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: trial
+          path: trial.json
+          if-no-files-found: error
+      - name: The pinned versions pass
+        # On a scheduled run a failed check is for the pull request to tell; here it means the trial itself is broken.
+        if: github.event_name == 'pull_request'
+        run: node -e 'const { to } = JSON.parse(require("fs").readFileSync("trial.json")); for (const item of Object.values(to)) if (item.tools.length === 0 || !item.checks.every((check) => check.ok)) throw new Error(JSON.stringify(item.checks));'
+
+  propose:
+    needs: [find, trial]
+    # Also after a trial that broke: the pull request then says that nothing was tested.
+    if: ${{ !cancelled() && needs.find.outputs.update == 'true' && github.event_name != 'pull_request' && github.ref_name == github.event.repository.default_branch }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BRANCH: programs/update
+      BOT: 41898282+github-actions[bot]@users.noreply.github.com
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: update
+          path: ${{ runner.temp }}/handed/update
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        # Missing after a trial that broke.
+        continue-on-error: true
+        with:
+          name: trial
+          path: ${{ runner.temp }}/handed/trial
+      - name: Write the change and the pull request's text
+        id: report
+        run: |
+          cp "$MANIFEST" "$RUNNER_TEMP/earlier.json"
+          cp "$RUNNER_TEMP/handed/update/agent-programs.json" "$MANIFEST"
+          cp "$RUNNER_TEMP/handed/update/CHANGELOG.md" CHANGELOG.md
+          node scripts/agent-programs-update.mjs report "$RUNNER_TEMP/earlier.json" "$RUNNER_TEMP/handed/trial/trial.json" "$RUNNER_TEMP/body.md"
+      - name: Open or renew the pull request
+        env:
+          TITLE: ${{ steps.report.outputs.title }}
+          DRAFT: ${{ steps.report.outputs.draft }}
+          BY_HAND: ${{ github.event_name == 'workflow_dispatch' }}
+        run: |
+          if git rev-parse --verify --quiet "origin/$BRANCH" > /dev/null && git log --format=%ae "origin/main..origin/$BRANCH" | grep -vxF "$BOT" | grep -q .; then
+            echo "::warning::The branch $BRANCH has commits by somebody else, so it is left as it is. Merge it, or delete the branch."
+            exit 0
+          fi
+          # The text and the draft state follow the latest trial, also when the versions stay: a run by hand can clear a failed one.
+          renew() {
+            gh pr edit "$1" --title "$TITLE" --body-file "$RUNNER_TEMP/body.md"
+            if [ "$DRAFT" = true ]; then gh pr ready "$1" --undo; else gh pr ready "$1"; fi
+          }
+          number=$(gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number // empty')
+          if [ -n "$number" ]; then
+            if [ "$(gh pr view "$number" --json title --jq .title)" = "$TITLE" ]; then
+              renew "$number"
+              echo "::notice::Pull request $number already proposes these versions."
+              exit 0
+            fi
+          elif [ "$BY_HAND" != true ] && gh pr list --head "$BRANCH" --state closed --limit 100 --json title,mergedAt --jq '.[] | select(.mergedAt == null) | .title' | grep -qxF "$TITLE"; then
+            echo "::notice::A pull request for these versions was closed, so it is not opened again."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "$BOT"
+          git switch -C "$BRANCH"
+          git add "$MANIFEST" CHANGELOG.md
+          git commit -m "$TITLE"
+          git push --force origin "$BRANCH"
+          if [ -n "$number" ]; then
+            renew "$number"
+          else
+            draft=()
+            if [ "$DRAFT" = true ]; then draft=(--draft); fi
+            gh pr create --head "$BRANCH" --base main --title "$TITLE" --body-file "$RUNNER_TEMP/body.md" --label dependencies --assignee rickwengdev "${draft[@]}"
+          fi
+          gh workflow run supply-chain.yml --ref "$BRANCH"

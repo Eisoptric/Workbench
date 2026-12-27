@@ -53,6 +53,7 @@ contract, workflow and skills).
 - To move Claude Code or Codex to a new version, run
   `node scripts/agent-programs-manifest.mjs <claude-agent-sdk version> <codex version> <uv version>`, after trying them
   against the protocol `contract/programs.mjs` records; the same command moves uv.
+  The Agent programs workflow proposes new versions by itself every week, as a pull request on `programs/update`.
 - A new or changed route in `crates/workbench-server/src/`: run `node scripts/contract-routes.mjs` and commit the list.
 - Windows is tested by hand in a virtual machine (Windows 11 for ARM, the x64 build under emulation), not by CI's
   contract tests and not on x64 hardware. Claim only what was run there, in docs or in reports.
