@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { desktop } from "../../application/desktop.js";
 import {
   isRunActive,
+  reopenedRun,
   runOfExperiment,
   runStatusLabel,
   tabAfterClosing,
@@ -506,25 +507,17 @@ export function Workspace(props: ScreenProps & { onFocus: (focus: WorkspaceFocus
 
   // Reopens what was open: records come from the project, the rest from this device.
   useEffect(() => {
-    let live = true;
     choice.current = 0;
     if (session.current.file) void openFile(session.current.file);
-    void service.runs(projectId).then(({ items }) => {
-      if (!live || choice.current !== 0) return;
-      const last = items.find((item) => item.id === session.current.runId) ?? items.at(-1);
-      if (last) selectRun(last);
-    }).catch((error) => {
-      if (live) notify(messageOf(error));
-    });
     return () => {
-      live = false;
       selectedRun.current = null;
       choice.current++;
     };
     // Only when the workspace opens.
   }, []);
 
-  // Reuse the sidebar's first read. Later events must not reset an edited command.
+  // Reuse the sidebar's first read. Later events must not reset an edited command. The run waits for the experiment, so
+  // the panels never show one experiment's run under another's name.
   const restoredExperiment = useRef(false);
   useEffect(() => {
     if (!lists.experiments || restoredExperiment.current || choice.current !== 0) return;
@@ -532,6 +525,13 @@ export function Workspace(props: ScreenProps & { onFocus: (focus: WorkspaceFocus
     const chosen = lists.experiments.find((item) => item.id === session.current.experimentId) ?? lists.experiments.at(-1) ?? null;
     setExperiment(chosen);
     setCommand(chosen?.command ?? "");
+    // Choosing another experiment, or leaving the workspace, moves `choice` on and retires this read.
+    void service.runs(projectId).then(({ items }) => {
+      const last = choice.current === 0 ? reopenedRun(items, chosen?.id ?? null, session.current.runId) : null;
+      if (last) selectRun(last);
+    }).catch((error) => {
+      if (choice.current === 0) notify(messageOf(error));
+    });
   }, [lists.experiments]);
 
   // Run events carry status changes. Output files also grow between events.

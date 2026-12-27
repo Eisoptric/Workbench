@@ -18,6 +18,10 @@ The major changes in each Eisoptric Workbench release, for deciding whether to u
 - **Claude Code's models show which version each name stands for.** `opus`, `sonnet`, `haiku` and `fable` were listed as the newest, which was only the newest the installed Claude Code knew. The list now comes from the program and names the model behind each.
 - **Codex 0.180.0 and Claude Code 2.1.358 (Agent SDK 0.3.358).** Download them in Settings → General to get their newer models.
 
+### Fixed
+
+- **Workspace opens with a run of the experiment it names.** It could show the newest run of another experiment under that name, such as "0 samples" for an experiment whose runs have 128.
+
 ## 0.8.0 (2026-12-26)
 
 ### Security
