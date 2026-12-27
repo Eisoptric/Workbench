@@ -4,6 +4,10 @@ The major changes in each Eisoptric Workbench release, for deciding whether to u
 
 ## Unreleased
 
+### Security
+
+- **Claude Code no longer publishes pages from Eisoptric Workbench.** Its `Artifact` tools can put a page on your claude.ai account, and in Auto the app let them without asking. They are turned off in every mode.
+
 ### Added
 
 - **Codex's models can be chosen from a list.** Settings → Models offered only Codex's default, and any other model had to be typed in by its ID. It now shows the models the Codex program itself lists, with their names. Without the program, or when it does not answer, the default and a typed ID work as before.

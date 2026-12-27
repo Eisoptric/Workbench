@@ -45,8 +45,9 @@ const READ_ONLY_TOOLS: [&str; 8] = [
     "Task",
     "ExitPlanMode",
 ];
-/// No general network tools, and no `Monitor`: it runs a shell command that the rules and approvals for `Bash` do not see.
-const DISALLOWED_TOOLS: &str = "WebSearch,WebFetch,Monitor";
+/// No general network tools; no `Monitor`, which runs a shell command that the rules and approvals for `Bash` do not see;
+/// and none of the `Artifact` tools, which put pages on the person's claude.ai account.
+const DISALLOWED_TOOLS: &str = "WebSearch,WebFetch,Monitor,Artifact,ArtifactComments,ArtifactData";
 /// How long the program gets to end by itself once its input is closed.
 const CLOSING: Duration = Duration::from_secs(5);
 
