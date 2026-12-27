@@ -10,13 +10,14 @@ There are none: no known advisory is left open in what the macOS and Windows bui
 
 ## In `Cargo.lock`, not in code that ships
 
-`Cargo.lock` covers every platform, so it lists crates that Eisoptric Workbench's macOS and Windows builds do not contain. None of these is a security hole in what ships; all but one are notices that a crate is unmaintained.
+`Cargo.lock` covers every platform, so it lists crates that Eisoptric Workbench's macOS and Windows builds do not contain. None of these is a security hole in what ships; all but two are notices that a crate is unmaintained.
 
 | Advisory | Package | Where it is | What closes it |
 |---|---|---|---|
 | RUSTSEC-2024-0429, GHSA-wrw7-89jp-8q8g (unsound `VariantStrIter`) | `glib` 0.18.5 | Linux builds of the Tauri shell only, through `muda` and `gtk`; Eisoptric Workbench has no Linux package | Tauri's Linux dependencies move to `glib` 0.20 or later |
 | RUSTSEC-2024-0370 (unmaintained) | `proc-macro-error` 1.0.4 | The same Linux path, a compile-time macro of `glib` | As above |
 | RUSTSEC-2026-0370, RUSTSEC-2026-0371, RUSTSEC-2026-0372 (unmaintained) | `zvariant` 5.15.1, `zbus_names` 4.3.5, `zvariant_derive` 5.15.1 | Linux builds of the Tauri shell only, through `tauri-plugin-single-instance` and `zbus` | `zbus` moves off them |
+| RUSTSEC-2026-0724 (denial of service: a message with an unknown header field cuts a program off from D-Bus) | `zbus` 5.19.0 | The same Linux path, through `tauri-plugin-single-instance` 2.5.5, the newest finished version, which needs `zbus` 5; the fix is only in 6.9.0 | `tauri-plugin-single-instance` moves to `zbus` 6.9 or later |
 | RUSTSEC-2026-0543 (unmaintained) | `chrono` 0.4.45 | Transitive dependency of `rmcp` (`workbench-core`), notice only with no vulnerability | `rmcp` moves to `time` or `jiff` |
 
 ## Adding an entry
@@ -37,13 +38,14 @@ An advisory goes here only after a review shows it cannot be fixed now (no patch
 
 ## 在 `Cargo.lock` 中，但不在出貨程式中
 
-`Cargo.lock` 涵蓋所有平台，所以會列出 Eisoptric Workbench 的 macOS 與 Windows 版本不包含的 crate。以下沒有一項是出貨內容中的安全漏洞；除了一項之外，都是 crate 不再維護的通知。
+`Cargo.lock` 涵蓋所有平台，所以會列出 Eisoptric Workbench 的 macOS 與 Windows 版本不包含的 crate。以下沒有一項是出貨內容中的安全漏洞；除了兩項之外，都是 crate 不再維護的通知。
 
 | 公告 | 套件 | 位置 | 結案條件 |
 |---|---|---|---|
 | RUSTSEC-2024-0429、GHSA-wrw7-89jp-8q8g（`VariantStrIter` 不健全） | `glib` 0.18.5 | 只在 Tauri 外殼的 Linux 建置中，經由 `muda` 與 `gtk`；Eisoptric Workbench 沒有 Linux 套件 | Tauri 的 Linux 相依套件改用 `glib` 0.20 以上 |
 | RUSTSEC-2024-0370（不再維護） | `proc-macro-error` 1.0.4 | 同一條 Linux 路徑，`glib` 的編譯期巨集 | 同上 |
 | RUSTSEC-2026-0370、RUSTSEC-2026-0371、RUSTSEC-2026-0372（不再維護） | `zvariant` 5.15.1、`zbus_names` 4.3.5、`zvariant_derive` 5.15.1 | 只在 Tauri 外殼的 Linux 建置中，經由 `tauri-plugin-single-instance` 與 `zbus` | `zbus` 不再使用它們 |
+| RUSTSEC-2026-0724（阻斷服務：一則帶有未知標頭欄位的訊息會讓程式與 D-Bus 斷線） | `zbus` 5.19.0 | 同一條 Linux 路徑，經由 `tauri-plugin-single-instance` 2.5.5；那是最新的正式版，需要 `zbus` 5，而修補只在 6.9.0 | `tauri-plugin-single-instance` 改用 `zbus` 6.9 以上 |
 | RUSTSEC-2026-0543（不再維護） | `chrono` 0.4.45 | 官方 MCP SDK `rmcp`（`workbench-core`）的間接相依套件，僅為不再維護通知、無安全漏洞 | `rmcp` 改用 `time` 或 `jiff` |
 
 ## 新增一筆
