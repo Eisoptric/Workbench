@@ -22,9 +22,9 @@
 
 ---
 
-![Eisoptric Workbench 的實驗畫面：五個 Pythia-160m checkpoint 的 IOI 準確率](docs/images/experiments-zh.jpg)
+![Eisoptric Workbench 的實驗畫面：範例研究的各次執行，以及所屬的實驗](docs/images/experiments-zh.webp)
 
-<sub>一次真實的執行：在五個 Pythia-160m checkpoint 上做間接受詞辨識（indirect object identification），每個 200 個提示。在你判定之前，假說都維持未判定。</sub>
+<sub>App 內附的範例研究：用一種或兩種名字順序訓練一個很小的模型，各三個種子。執行完成不代表假說成立，判定要另外設定。</sub>
 
 ## 為什麼是 Eisoptric Workbench
 
@@ -72,14 +72,14 @@ AI 研究常在不知不覺中出錯：拿兩種不同評估的分數互相比�
 
 ### 畫面一覽
 
-<sub>示範專案的截圖（深色主題），研究助理的回覆也是示範內容。Eisoptric Workbench 另有淺色主題與英文介面。</sub>
+<sub>App 內附範例研究的截圖（深色主題）；研究助理的回覆是示範內容，不是模型產生的。Eisoptric Workbench 另有淺色主題與英文介面。</sub>
 
 <p align="center">
   <img src="docs/images/screens/02-assistant-zh.webp" width="49%" alt="研究助理在首頁旁" title="研究助理在首頁旁" />
-  <img src="docs/images/screens/09-samples-zh.webp" width="49%" alt="同一個樣本在五個 checkpoint 上的表現，評分器的判斷就在你的標註旁" title="同一個樣本在五個 checkpoint 上的表現，評分器的判斷就在你的標註旁" />
+  <img src="docs/images/screens/09-samples-zh.webp" width="49%" alt="同一個樣本在訓練四個時間點的表現，評分器的判斷就在你的標註旁" title="同一個樣本在訓練四個時間點的表現，評分器的判斷就在你的標註旁" />
 </p>
 
-<p align="center"><sub>研究助理在首頁旁 · 同一個樣本在五個 checkpoint 上的表現，評分器的判斷就在你的標註旁</sub></p>
+<p align="center"><sub>研究助理在首頁旁 · 同一個樣本在訓練四個時間點的表現，評分器的判斷就在你的標註旁</sub></p>
 
 <p align="center">
   <img src="docs/images/screens/04-scores-zh.webp" width="49%" alt="平均分數：只有測量方式相同的執行才會放在一起比較" title="平均分數：只有測量方式相同的執行才會放在一起比較" />
@@ -89,18 +89,18 @@ AI 研究常在不知不覺中出錯：拿兩種不同評估的分數互相比�
 <p align="center"><sub>平均分數：只有測量方式相同的執行才會放在一起比較 · 執行證據：版本的預期、Eisoptric Workbench 在沙箱中的觀察，以及程式的回報</sub></p>
 
 <p align="center">
-  <img src="docs/images/screens/10-lineage-zh.webp" width="49%" alt="各個 checkpoint 與微調出的分支，以及各自的分數" title="各個 checkpoint 與微調出的分支，以及各自的分數" />
+  <img src="docs/images/screens/10-report-zh.webp" width="49%" alt="報告與預覽並排，並列出所依據的執行" title="報告與預覽並排，並列出所依據的執行" />
   <img src="docs/images/screens/11-workspace-zh.webp" width="49%" alt="程式碼與執行、樣本和研究助理並排" title="程式碼與執行、樣本和研究助理並排" />
 </p>
 
-<p align="center"><sub>各個 checkpoint 與微調出的分支，以及各自的分數 · 程式碼與執行、樣本和研究助理並排</sub></p>
+<p align="center"><sub>報告與預覽並排，並列出所依據的執行 · 程式碼與執行、樣本和研究助理並排</sub></p>
 
 <p align="center">
-  <img src="docs/images/screens/08-training-zh.webp" width="49%" alt="微調執行的 loss 曲線" title="微調執行的 loss 曲線" />
+  <img src="docs/images/screens/08-training-zh.webp" width="49%" alt="訓練執行的指標，以及分數的來源" title="訓練執行的指標，以及分數的來源" />
   <img src="docs/images/screens/07-sandbox-zh.webp" width="49%" alt="每個實驗的沙箱：網路與環境變數" title="每個實驗的沙箱：網路與環境變數" />
 </p>
 
-<p align="center"><sub>微調執行的 loss 曲線 · 每個實驗的沙箱：網路與環境變數</sub></p>
+<p align="center"><sub>訓練執行的指標，以及分數的來源 · 每個實驗的沙箱：網路與環境變數</sub></p>
 
 ## 研究助理
 
