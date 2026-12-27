@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { browserHost, removalQuestion } from "../src/domain/model.ts";
-import { bytesText, changedSince, changeRereadsList, comparisonFactors, devicesText, durationText, earlierSweeps, heldFixed, kitState, labelsOf, lastActive, mechanismOf, openRunFiles, packagesShown, readSamplePages, restoredByLayer, reviewProgress, earlierWordings, outputView, rewordedAfterRun, runnableVersion, runOfExperiment, scoreSources, tabAfterClosing, scorerSaysWrong, sweepMeasure, throughput } from "../src/domain/research.ts";
+import { bytesText, changedSince, changeRereadsList, comparisonFactors, devicesText, durationText, earlierSweeps, heldFixed, kitState, labelsOf, lastActive, mechanismOf, openRunFiles, packagesShown, readSamplePages, restoredByLayer, reviewProgress, earlierWordings, outputView, rewordedAfterRun, runnableVersion, reopenedRun, runOfExperiment, scoreSources, tabAfterClosing, scorerSaysWrong, sweepMeasure, throughput } from "../src/domain/research.ts";
 
 test("removing a connection says who uses it and what becomes of them", () => {
   assert.equal(removalQuestion("A", [], "model", "B"), "Remove A?");
@@ -172,6 +172,15 @@ test("a run here starts from the newest version frozen here, and an experiment b
   assert.equal(runOfExperiment(run, "e2"), null, "another experiment's run is not this one's");
   assert.equal(runOfExperiment(run, null), run, "before an experiment is chosen, the run there is");
   assert.equal(runOfExperiment(null, "e1"), null);
+});
+
+test("the workspace opens with a run of the experiment in its bar, never another's", () => {
+  const runs = [{ id: "r1", experimentId: "e1" }, { id: "r2", experimentId: "e1" }, { id: "r3", experimentId: "e2" }];
+  assert.equal(reopenedRun(runs, "e1", undefined).id, "r2", "the newest of all is of another experiment");
+  assert.equal(reopenedRun(runs, "e1", "r1").id, "r1", "the one open last");
+  assert.equal(reopenedRun(runs, "e1", "r3").id, "r2", "the one open last is of another experiment");
+  assert.equal(reopenedRun(runs, "e3", "r1"), null, "this experiment has no run yet");
+  assert.equal(reopenedRun(runs, null, undefined).id, "r3", "without an experiment, the newest");
 });
 
 test("the browser tab names the host of the assistant's page, and nothing for a blank one", () => {

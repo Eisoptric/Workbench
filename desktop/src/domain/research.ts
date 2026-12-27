@@ -1313,6 +1313,12 @@ export function runOfExperiment<T extends Pick<ExperimentRun, "experimentId">>(r
   return run && (!experimentId || run.experimentId === experimentId) ? run : null;
 }
 
+/** The run the workspace opens with: the one open last when it is of the experiment in the bar, or else that one's newest. */
+export function reopenedRun<T extends Pick<ExperimentRun, "id" | "experimentId">>(runs: readonly T[], experimentId: string | null, last: string | undefined): T | null {
+  const own = runs.filter((run) => runOfExperiment(run, experimentId));
+  return own.find((run) => run.id === last) ?? own.at(-1) ?? null;
+}
+
 /** The tab shown after one is closed: the one that took its place, or the one before it when it was last. */
 export function tabAfterClosing(tabs: readonly string[], closed: string): string | undefined {
   const at = tabs.indexOf(closed);
