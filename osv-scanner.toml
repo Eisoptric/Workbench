@@ -34,6 +34,11 @@ ignoreUntil = 2027-05-07
 reason = "zvariant_derive (unmaintained), Linux only, through tauri-plugin-single-instance's zbus 5"
 
 [[IgnoredVulns]]
+id = "RUSTSEC-2026-0724"
+ignoreUntil = 2027-05-07
+reason = "zbus 5 (a message can cut a program off from D-Bus): Linux builds of the Tauri shell only, through tauri-plugin-single-instance; Eisoptric Workbench has no Linux package"
+
+[[IgnoredVulns]]
 id = "RUSTSEC-2026-0543"
 ignoreUntil = 2027-05-07
 reason = "chrono (unmaintained, no known vulnerability), through the official rmcp MCP SDK"
