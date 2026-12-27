@@ -158,9 +158,15 @@ jobs:
             echo "::warning::The branch $BRANCH has commits by somebody else, so it is left as it is. Merge it, or delete the branch."
             exit 0
           fi
+          # The text and the draft state follow the latest trial, also when the versions stay: a run by hand can clear a failed one.
+          renew() {
+            gh pr edit "$1" --title "$TITLE" --body-file "$RUNNER_TEMP/body.md"
+            if [ "$DRAFT" = true ]; then gh pr ready "$1" --undo; else gh pr ready "$1"; fi
+          }
           number=$(gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number // empty')
           if [ -n "$number" ]; then
             if [ "$(gh pr view "$number" --json title --jq .title)" = "$TITLE" ]; then
+              renew "$number"
               echo "::notice::Pull request $number already proposes these versions."
               exit 0
             fi
@@ -175,8 +181,7 @@ jobs:
           git commit -m "$TITLE"
           git push --force origin "$BRANCH"
           if [ -n "$number" ]; then
-            gh pr edit "$number" --title "$TITLE" --body-file "$RUNNER_TEMP/body.md"
-            if [ "$DRAFT" = true ]; then gh pr ready "$number" --undo; else gh pr ready "$number"; fi
+            renew "$number"
           else
             draft=()
             if [ "$DRAFT" = true ]; then draft=(--draft); fi

@@ -152,11 +152,13 @@ async function tryProgram(program, api, folder) {
   try {
     await check("Downloads, matches its checksum and starts", async () => {
       let status = await api("GET", `/programs/${program}`);
-      if (!status.installed) {
+      // Without its own copy the app uses one it finds on the PATH, which is not the version under trial.
+      const own = (item) => item.installed && item.source === "workbench";
+      if (!own(status)) {
         await api("POST", `/programs/${program}/install`, {});
-        status = await until(() => api("GET", `/programs/${program}`), (item) => item.installed || item.install?.state === "failed", 10 * 60_000);
+        status = await until(() => api("GET", `/programs/${program}`), (item) => own(item) || item.install?.state === "failed", 10 * 60_000);
       }
-      expect(status.installed && status.version, status.install?.error ?? "The program did not start");
+      expect(own(status) && status.version, status.install?.error ?? "The program did not start");
       reported = status.version;
     });
     await check("Lists its models", async () => {
