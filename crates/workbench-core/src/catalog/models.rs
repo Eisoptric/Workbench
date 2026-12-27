@@ -1,4 +1,6 @@
 //! Model connection CRUD and provider model discovery for `Kernel`.
+use std::sync::Arc;
+
 use super::*;
 
 impl Kernel {
@@ -313,14 +315,15 @@ impl Kernel {
     }
 
     /// The models to offer for a cloud provider, with `source` saying where they are from: `provider` for those it lists
-    /// for a key, `program` for a program that runs on the person's own plan and takes the names it is given, and `none`
-    /// with a note when there is no key to ask with or the provider did not answer. The app keeps no list of a provider's
-    /// models of its own: one goes out of date with every release. `typed_key` is a key in the form that is not saved
+    /// for a key, `listed` for those Claude Code or Codex lists, `program` for the names a program on the person's own plan
+    /// takes when it lists none, and `none` with a note when there is no key to ask with or the provider did not answer.
+    /// The app keeps no list of a provider's models of its own: one goes out of date with every release. `typed_key` is a
+    /// key in the form that is not saved
     /// yet, and goes to the address typed with it, as connecting the model would send it. A saved key goes only to the
     /// provider's own address or to one a connected model of that provider already uses, never to an address given only
     /// here.
     pub async fn provider_models(
-        &self,
+        self: &Arc<Self>,
         provider_id: &str,
         base_url: &str,
         typed_key: &str,
@@ -341,6 +344,29 @@ impl Kernel {
                 .and_then(Value::as_array)
                 .cloned()
                 .unwrap_or_default();
+            // Claude Code lists its default among the others; Codex does not name one.
+            let (listed, mut models) = if provider.id == "codex" {
+                (self.codex_models().await, names.clone())
+            } else {
+                (self.claude_models().await, Vec::new())
+            };
+            match listed {
+                Ok(listed) if !listed.is_empty() => {
+                    log(
+                        "catalog",
+                        "info",
+                        &format!("{} listed {} models", provider.label, listed.len()),
+                    );
+                    models.extend(listed);
+                    return Ok(json!({ "models": models, "source": "listed" }));
+                }
+                Ok(_) => log(
+                    "catalog",
+                    "warning",
+                    &format!("{} listed no models", provider.label),
+                ),
+                Err(error) => log("catalog", "warning", &error.message),
+            }
             return Ok(json!({
                 "models": names,
                 "source": "program",

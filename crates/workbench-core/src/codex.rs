@@ -18,8 +18,8 @@ use workbench_domain::research::sha256_hex;
 
 use crate::agent_programs::{SignIn, ask_program, question_timeout};
 use crate::agent_sessions::{
-    RunningProgram, SKILLS_SERVER, SkillsBridge, Turn, clip, keep_stderr, program_command,
-    same_call, stderr_of, with_knowledge,
+    Conversation, RunningProgram, SKILLS_SERVER, SkillsBridge, Turn, clip, keep_stderr,
+    program_command, same_call, stderr_of, with_knowledge,
 };
 use crate::records::{strings, text};
 use crate::{CoreError, Kernel, locked, log, open_in_browser};
@@ -56,6 +56,71 @@ static DEVICE_LINK: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)device").expect("the pattern is valid"));
 static ONE_TIME_CODE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\b[A-Z0-9]{4}-[A-Z0-9]{4,6}\b").expect("the pattern is valid"));
+
+/// The most pages of models read, so a program that always names a next page cannot hold the question.
+const LIST_PAGES: usize = 10;
+
+/// The models in one answer to `model/list`, as the settings form takes them, without the ones Codex keeps out of its
+/// own picker.
+fn listed_models(answer: &Value) -> Vec<Value> {
+    answer
+        .get("data")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|item| item.get("hidden").and_then(Value::as_bool) != Some(true))
+        .filter_map(|item| {
+            let id = js::trim(text(item, "model"));
+            let label = js::trim(text(item, "displayName"));
+            (!id.is_empty())
+                .then(|| json!({ "id": id, "label": if label.is_empty() { id } else { label } }))
+        })
+        .collect()
+}
+
+/// Asks the app server for `method` and waits for its answer, past the notifications it sends meanwhile.
+async fn request(
+    program: &mut Conversation,
+    id: usize,
+    method: &str,
+    params: Value,
+) -> Result<Value, String> {
+    program
+        .tell(&json!({ "id": id, "method": method, "params": params }))
+        .await?;
+    loop {
+        let mut answer = program.hear().await?;
+        if answer.get("id") != Some(&json!(id)) || answer.get("method").is_some() {
+            continue;
+        }
+        if let Some(error) = answer.get("error") {
+            return Err(clip(text(error, "message"), 200));
+        }
+        return Ok(answer["result"].take());
+    }
+}
+
+/// Introduces the app to Codex's app server and reads its models, page by page.
+async fn ask_for_models(program: &mut Conversation) -> Result<Vec<Value>, String> {
+    let client = json!({ "clientInfo": {
+        "name": "eisoptric_workbench",
+        "title": "Eisoptric Workbench",
+        "version": env!("CARGO_PKG_VERSION"),
+    } });
+    request(program, 0, "initialize", client).await?;
+    program.tell(&json!({ "method": "initialized" })).await?;
+    let mut models = Vec::new();
+    let mut cursor = Value::Null;
+    for page in 1..=LIST_PAGES {
+        let answer = request(program, page, "model/list", json!({ "cursor": cursor })).await?;
+        models.extend(listed_models(&answer));
+        cursor = answer.get("nextCursor").cloned().unwrap_or(Value::Null);
+        if cursor.is_null() {
+            break;
+        }
+    }
+    Ok(models)
+}
 
 /// The link and one-time code `codex login` prints.
 fn parse_sign_in(printed: &str, device: bool) -> (Option<String>, Option<String>) {
@@ -383,6 +448,23 @@ impl Kernel {
             ));
         }
         Ok(base)
+    }
+
+    /// The models Codex offers, as the program itself lists them for its own model picker (`model/list` of its app
+    /// server). The program is started for this question alone and ended after it; no chat is opened.
+    pub(crate) async fn codex_models(self: &Arc<Self>) -> Result<Vec<Value>, CoreError> {
+        let cli = self.program_path("codex")?;
+        self.make_codex_home().await?;
+        // Codex fetches its plugin catalog when its app server starts, which this question has no use for.
+        let args = ["app-server", "--config", "features.plugins=false"].map(str::to_owned);
+        let command = program_command(&cli, &self.codex_home(), &args, |command| {
+            self.codex_environment(command);
+        });
+        Conversation::hold(self, command, ask_for_models)
+            .await
+            .map_err(|reason| {
+                CoreError::new(502, format!("Codex did not list its models: {reason}"))
+            })
     }
 
     /// Starts the official `codex login`. Device mode prints a link and a one-time code, with no local redirect at all; browser mode

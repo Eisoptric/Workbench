@@ -57,7 +57,7 @@ test("a Claude Code turn starts the program as the SDK does, opens with what the
     ]);
 
     const [program] = await started(workbench);
-    assert.deepEqual(program.args, ["--output-format", "stream-json", "--verbose", "--input-format", "stream-json", "--effort=high", "--model=the-model", "--permission-prompt-tool=stdio", "--disallowedTools=WebSearch,WebFetch", "--setting-sources=", "--permission-mode=default"]);
+    assert.deepEqual(program.args, ["--output-format", "stream-json", "--verbose", "--input-format", "stream-json", "--effort=high", "--model=the-model", "--permission-prompt-tool=stdio", "--disallowedTools=WebSearch,WebFetch,Monitor,Artifact,ArtifactComments,ArtifactData", "--setting-sources=", "--permission-mode=default"]);
     assert.equal(program.env.CLAUDE_CONFIG_DIR, path.join(workbench.dataDir, "claude"));
     assert.equal(program.env.ANTHROPIC_API_KEY, "the-users-own-key");
     assert.equal(program.env.ELECTRON_RUN_AS_NODE, undefined);

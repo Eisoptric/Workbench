@@ -78,10 +78,6 @@ test("a cloud provider's models come from its own list, for a saved key or one t
   const bare = await api("GET", "/llm/providers/claude/models");
   assert.deepEqual({ models: bare.models, source: bare.source }, { models: [], source: "none" });
   assert.match(bare.note, /Enter your Claude API key/);
-  const plan = await api("GET", "/llm/providers/claude-code/models");
-  assert.equal(plan.source, "program");
-  assert.deepEqual(plan.models.map((item) => item.id), ["default", "opus", "sonnet", "haiku", "fable"]);
-  assert.match(plan.note, /can be typed in/);
   assert.equal((await call("GET", "/llm/providers/lmstudio/models")).status, 404, "a local server lists at its own route");
 
   // A stand-in for Anthropic's model list, newest first as Anthropic gives it, with each model's sizes; it records

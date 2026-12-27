@@ -2,6 +2,21 @@
 
 The major changes in each Eisoptric Workbench release, for deciding whether to upgrade and what changes when you do. Every release is on [GitHub Releases](https://github.com/eisoptric/Workbench/releases) with its downloads, checksums and build provenance; versions below 1.0.0 are previews. Security fixes are also published as [GitHub security advisories](https://github.com/eisoptric/Workbench/security/advisories).
 
+## Unreleased
+
+### Security
+
+- **Claude Code no longer publishes pages from Eisoptric Workbench.** Its `Artifact` tools can put a page on your claude.ai account, and in Auto the app let them without asking. They are turned off in every mode.
+
+### Added
+
+- **Codex's models can be chosen from a list.** Settings → Models offered only Codex's default, and any other model had to be typed in by its ID. It now shows the models the Codex program itself lists, with their names. Without the program, or when it does not answer, the default and a typed ID work as before.
+
+### Changed
+
+- **Claude Code's models show which version each name stands for.** `opus`, `sonnet`, `haiku` and `fable` were listed as the newest, which was only the newest the installed Claude Code knew. The list now comes from the program and names the model behind each.
+- **Codex 0.180.0 and Claude Code 2.1.358 (Agent SDK 0.3.358).** Download them in Settings → General to get their newer models. Claude Code's new `Monitor` tool, which runs commands outside the rules for its shell, is turned off.
+
 ## 0.8.0 (2026-12-26)
 
 ### Security

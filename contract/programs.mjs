@@ -112,7 +112,7 @@ if (args[0] === "auth") {
       }
       note({ received: message });
       if (message.type === "control_request" && message.request.subtype === "initialize") {
-        send({ type: "control_response", response: { subtype: "success", request_id: message.request_id, response: { commands: [], models: [], account: {}, output_style: "default", available_output_styles: ["default"] } } });
+        send({ type: "control_response", response: { subtype: "success", request_id: message.request_id, response: { commands: [], models: scenario.models ?? [], account: {}, output_style: "default", available_output_styles: ["default"] } } });
       } else if (message.type === "user" && !played) {
         played = true;
         play().catch((error) => note({ failed: String(error) }));
@@ -124,7 +124,7 @@ if (args[0] === "auth") {
 `;
 
 /**
- * The \`codex\` program: \`login\` and \`logout\` as scenario says, and \`exec\` reads its prompt from stdin, then plays the steps.
+ * The \`codex\` program: \`login\` and \`logout\` as scenario says, \`app-server\` lists the scenario's models, and \`exec\` reads its prompt from stdin, then plays the steps.
  * It reaches the skills server over HTTP, at the address and with the token the app gave it, as the real one does.
  */
 const codexProgram = (folder) => `${preamble(folder)}
@@ -138,6 +138,29 @@ if (args[0] === "login" && args[1] === "status") {
   if (sign.stderr) process.stderr.write(sign.stderr);
   if (sign.exit !== undefined) process.exit(sign.exit);
   setInterval(() => undefined, 1000);
+} else if (args[0] === "app-server") {
+  // One message a line, as the real one speaks it: it wants to be introduced to, then answers each page of its models.
+  let buffered = "";
+  let introduced = false;
+  process.stdin.on("data", (chunk) => {
+    buffered += chunk;
+    for (let end = buffered.indexOf("\\n"); end >= 0; end = buffered.indexOf("\\n")) {
+      const message = JSON.parse(buffered.slice(0, end));
+      buffered = buffered.slice(end + 1);
+      note({ received: message });
+      const answer = (body) => process.stdout.write(JSON.stringify({ id: message.id, ...body }) + "\\n");
+      if (message.method === "initialize") {
+        answer({ result: { userAgent: "stand-in" } });
+        process.stdout.write(JSON.stringify({ method: "remoteControl/status/changed", params: { status: "disabled" } }) + "\\n");
+      } else if (message.method === "initialized") introduced = true;
+      else if (!introduced) answer({ error: { code: -32600, message: "Not initialized" } });
+      else if (message.method === "model/list" && scenario.modelPages) {
+        const page = Number(message.params.cursor ?? 0);
+        answer({ result: { data: scenario.modelPages[page], nextCursor: page + 1 < scenario.modelPages.length ? String(page + 1) : null } });
+      } else answer({ error: { code: -32601, message: "Method not found" } });
+    }
+  });
+  process.stdin.on("end", () => { note({ stdin: "closed" }); process.exit(0); });
 } else {
   const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
   const setting = (name) => {
