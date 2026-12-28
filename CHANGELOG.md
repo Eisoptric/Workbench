@@ -2,6 +2,12 @@
 
 The major changes in each Eisoptric Workbench release, for deciding whether to upgrade and what changes when you do. Every release is on [GitHub Releases](https://github.com/eisoptric/Workbench/releases) with its downloads, checksums and build provenance; versions below 1.0.0 are previews. Security fixes are also published as [GitHub security advisories](https://github.com/eisoptric/Workbench/security/advisories).
 
+## Unreleased
+
+### Security
+
+- Freezing and starting an experiment no longer run a program that a repository's git settings name, such as `core.fsmonitor` or a working-tree filter, whether configured by the project or a repository inside it.
+
 ## 0.8.1 (2026-12-28)
 
 ### Security

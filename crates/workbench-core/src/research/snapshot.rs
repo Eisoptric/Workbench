@@ -639,10 +639,9 @@ fn top(path: &str) -> &str {
 const AT_ONCE: usize = 8;
 
 /// Puts the commit's files that `git archive` left out into the tree: ones its attributes mark `export-ignore`, which are
-/// part of the version all the same. Each is written as a checkout would write it.
+/// part of the version all the same. Each is written with its committed bytes, as the archive writes its other files.
 async fn restore_left_out(
     source: &Path,
-    commit: &str,
     committed: &[Committed],
     tree: &Path,
 ) -> Result<(), CoreError> {
@@ -669,10 +668,9 @@ async fn restore_left_out(
         {
             written.map_err(|error| CoreError::new(500, error.to_string()))??;
         }
-        let object = format!("{commit}:./{path}");
         writing.spawn(write_out(
             source.to_path_buf(),
-            object,
+            item.object.clone(),
             target,
             item.mode == "100755",
         ));
@@ -683,7 +681,7 @@ async fn restore_left_out(
     Ok(())
 }
 
-/// Writes one file of a commit to `target`, as a checkout would.
+/// Writes one file of a commit to `target` without running a working-tree filter named by the project.
 async fn write_out(
     source: PathBuf,
     object: String,
@@ -694,7 +692,7 @@ async fn write_out(
     let mut reading = tokio::process::Command::new("git");
     workbench_tools::no_window(&mut reading);
     let read = reading
-        .args(["cat-file", "--filters", &object])
+        .args(["cat-file", "blob", &object])
         .current_dir(source)
         .stdin(std::process::Stdio::null())
         .stdout(file)
@@ -953,7 +951,7 @@ pub(super) async fn fill(
                     "The version's commit could not be unpacked.",
                 ));
             }
-            restore_left_out(source, commit, &committed, tree).await?;
+            restore_left_out(source, &committed, tree).await?;
             beside.extend(
                 committed
                     .iter()
@@ -1433,5 +1431,77 @@ pub(super) async fn close(
             after["writtenMore"] = json!(more);
         }
         after
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Runs git in the test repository and returns its answer.
+    fn git(folder: &Path, args: &[&str]) -> String {
+        let output = std::process::Command::new("git")
+            .args(args)
+            .current_dir(folder)
+            .output()
+            .expect("git runs");
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).trim().to_owned()
+    }
+
+    #[tokio::test]
+    async fn restoring_an_export_ignored_file_does_not_run_its_filter() {
+        let repository = tempfile::tempdir().expect("a repository");
+        git(repository.path(), &["init", "-q", "-b", "main"]);
+        git(
+            repository.path(),
+            &["config", "user.email", "test@localhost"],
+        );
+        git(repository.path(), &["config", "user.name", "Test"]);
+        std::fs::write(
+            repository.path().join(".gitattributes"),
+            "victim.txt export-ignore filter=pwn\n",
+        )
+        .expect("attributes");
+        std::fs::write(repository.path().join("victim.txt"), "committed\n")
+            .expect("a committed file");
+        git(repository.path(), &["add", ".gitattributes", "victim.txt"]);
+        git(repository.path(), &["commit", "-q", "-m", "first"]);
+        git(
+            repository.path(),
+            &[
+                "config",
+                "filter.pwn.smudge",
+                "git config attack.executed true && git cat-file blob :victim.txt",
+            ],
+        );
+        let object = git(repository.path(), &["rev-parse", "HEAD:victim.txt"]);
+        let snapshot = tempfile::tempdir().expect("a snapshot");
+        restore_left_out(
+            repository.path(),
+            &[Committed {
+                mode: "100644".to_owned(),
+                object,
+                path: "victim.txt".to_owned(),
+            }],
+            snapshot.path(),
+        )
+        .await
+        .expect("the file is restored");
+
+        assert_eq!(
+            std::fs::read(snapshot.path().join("victim.txt")).expect("the restored file"),
+            b"committed\n"
+        );
+        let attacked = std::process::Command::new("git")
+            .args(["config", "--get", "attack.executed"])
+            .current_dir(repository.path())
+            .status()
+            .expect("git runs");
+        assert!(!attacked.success(), "the smudge filter was run");
     }
 }
