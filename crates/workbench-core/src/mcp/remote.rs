@@ -6,7 +6,8 @@ use futures_util::stream::BoxStream;
 use http::{HeaderName, HeaderValue};
 use rmcp::ServiceExt;
 use rmcp::model::{
-    ClientJsonRpcMessage, ClientRequest, InitializeResult, JsonRpcMessage, ServerResult,
+    ClientConfig, ClientJsonRpcMessage, ClientRequest, InitializeResult, JsonRpcMessage,
+    ProtocolVersion, ServerResult,
 };
 use rmcp::service::{RoleClient, RunningService};
 use rmcp::transport::streamable_http_client::{
@@ -17,7 +18,7 @@ use rmcp::transport::streamable_http_client::{
 use sse_stream::Sse;
 use url::Url;
 
-use super::{HANDSHAKE, McpClient, McpError, Target, host_of, locked, secret_key};
+use super::{HANDSHAKE, McpClient, McpError, Target, client_config, host_of, locked, secret_key};
 
 /// Who may read a transport error: the message without the address, which can carry tokens.
 fn transport_error(error: &reqwest::Error) -> String {
@@ -65,7 +66,10 @@ fn normalize_post_response(
         Ok(StreamableHttpPostResponse::Json(JsonRpcMessage::Response(mut resp), session_id))
             if is_init && matches!(resp.result, ServerResult::CustomResult(_)) =>
         {
-            resp.result = ServerResult::InitializeResult(InitializeResult::default());
+            // A version with sessions, so that a session id in this answer goes with later requests.
+            let mut result = InitializeResult::default();
+            result.protocol_version = ProtocolVersion::LATEST_WITH_INITIALIZE;
+            resp.result = ServerResult::InitializeResult(result);
             Ok(StreamableHttpPostResponse::Json(
                 JsonRpcMessage::Response(resp),
                 session_id,
@@ -270,7 +274,13 @@ impl StreamableHttpClient for NotedHttpClient {
 pub(crate) async fn connect_remote(
     client: &McpClient,
     target: &Target,
-) -> Result<(RunningService<RoleClient, ()>, Arc<Mutex<Option<McpError>>>), McpError> {
+) -> Result<
+    (
+        RunningService<RoleClient, ClientConfig>,
+        Arc<Mutex<Option<McpError>>>,
+    ),
+    McpError,
+> {
     let last_error = Arc::new(Mutex::new(None));
     let noted = NotedHttpClient {
         client: client.handle(),
@@ -280,7 +290,7 @@ pub(crate) async fn connect_remote(
     let mut config = StreamableHttpClientTransportConfig::with_uri(target.url.clone());
     config.allow_stateless = true;
     let transport = StreamableHttpClientTransport::with_client(noted, config);
-    match tokio::time::timeout(HANDSHAKE, ().serve(transport)).await {
+    match tokio::time::timeout(HANDSHAKE, client_config().serve(transport)).await {
         Ok(Ok(service)) => Ok((service, last_error)),
         Ok(Err(error)) => {
             if let Some(saved) = locked(&last_error).take() {

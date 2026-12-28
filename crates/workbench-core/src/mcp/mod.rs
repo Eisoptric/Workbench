@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use rmcp::model::CallToolRequestParams;
+use rmcp::model::{CallToolRequestParams, ClientConfig, ProtocolVersion};
 use rmcp::service::{RoleClient, RunningService};
 use serde_json::{Value, json};
 use tokio::sync::OnceCell;
@@ -24,6 +24,14 @@ use oauth::Pending;
 const HANDSHAKE: Duration = Duration::from_secs(15);
 /// How long a request may take, as the official SDKs allow by default.
 const REQUEST: Duration = Duration::from_secs(60);
+
+/// What the app says of itself when it opens a session. `initialize` offers the newest version that still has a handshake:
+/// a server may repeat the version it is offered, and `rmcp` sends no session id at a version without sessions.
+fn client_config() -> ClientConfig {
+    let mut config = ClientConfig::default();
+    config.protocol_version = ProtocolVersion::LATEST_WITH_INITIALIZE;
+    config
+}
 
 /// A local server to start and talk to over stdio, already allowed by the user.
 #[derive(Clone, Debug, Default)]
@@ -70,7 +78,7 @@ const CONTROL: [&str; 4] = [
 
 /// An open `rmcp` connection to a local or remote server.
 struct Session {
-    service: RunningService<RoleClient, ()>,
+    service: RunningService<RoleClient, ClientConfig>,
     stderr: Option<JoinHandle<()>>,
     last_error: Option<Arc<Mutex<Option<McpError>>>>,
 }
