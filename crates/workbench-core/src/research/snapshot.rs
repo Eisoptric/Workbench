@@ -935,12 +935,14 @@ pub(super) async fn fill(
             let settings = repositories::without_own_filters(source)
                 .await
                 .ok_or_else(|| unread("its filters could not be set aside"))?;
-            let archived = repositories::git(source, &settings)
+            let mut archiving = repositories::git(source, &settings);
+            archiving
                 .args(["archive", "--format=tar", "-o", &archive_path, &files])
                 .stdin(std::process::Stdio::null())
-                .kill_on_drop(true)
-                .output()
-                .await?;
+                .kill_on_drop(true);
+            let archived = tokio::time::timeout(repositories::PATIENCE, archiving.output())
+                .await
+                .map_err(|_| unread("timed out"))??;
             if !archived.status.success() {
                 let said = String::from_utf8_lossy(&archived.stderr);
                 return Err(unread(said.trim().lines().last().unwrap_or("")));

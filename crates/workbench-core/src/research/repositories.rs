@@ -17,7 +17,7 @@ use super::snapshot::written;
 use crate::records::text;
 
 /// How long git gets to look at one repository.
-const PATIENCE: Duration = Duration::from_secs(120);
+pub(super) const PATIENCE: Duration = Duration::from_secs(120);
 /// The most changed files of a repository that a version names one by one; more are told by one hash of them all.
 const NAMED: usize = 200;
 /// The most changed files that are told apart by their content; past them only their names and sizes count.
@@ -219,43 +219,59 @@ fn set_aside() -> Vec<String> {
 /// and Git LFS, stay. Nothing when that cannot be told or done.
 pub(super) async fn without_own_filters(source: &Path) -> Option<Vec<String>> {
     let mut settings = set_aside();
-    // A worktree can have settings of its own beside the repository's, where the repository says so.
-    let own = ["config", "--local", "--bool", "extensions.worktreeConfig"];
-    let own = quietly(source, &own).await;
-    let own = own.is_some_and(|answer| answer.trim() == "true");
-    for scope in ["--local", "--worktree"] {
-        if scope == "--worktree" && !own {
-            continue;
+    // All settings together, as git reads them for its work: whether a file is included can depend on any of the others.
+    let ask = async |scopes: bool| {
+        let mut command = git(source, &set_aside());
+        command.args(["config", "--null"]);
+        if scopes {
+            command.arg("--show-scope");
         }
-        let mut command = git(source, &settings);
         command
-            .args(["config", scope, "--includes", "--null"])
             .args(["--get-regexp", r"^filter\."])
             .stdin(Stdio::null())
             .kill_on_drop(true);
-        let output = tokio::time::timeout(PATIENCE, command.output());
-        let output = output.await.ok()?.ok()?;
-        match output.status.code() {
-            Some(0) => {}
-            // There are none.
-            Some(1) => continue,
-            _ => return None,
+        let output = tokio::time::timeout(PATIENCE, command.output()).await;
+        output.ok()?.ok()
+    };
+    let mut scopes = true;
+    let mut output = ask(scopes).await?;
+    // Git before 2.26 does not say where a setting is from; then every filter counts as the repository's own.
+    if output.status.code() == Some(129) {
+        scopes = false;
+        output = ask(scopes).await?;
+    }
+    match output.status.code() {
+        Some(0) => {}
+        // There are none.
+        Some(1) => return Some(settings),
+        _ => return None,
+    }
+    let said = String::from_utf8_lossy(&output.stdout);
+    // The scope when it is asked for, then a name and its value on two lines, over and over.
+    let mut parts = said.split('\0');
+    while let Some(part) = parts.next().filter(|part| !part.is_empty()) {
+        let (scope, setting) = if scopes {
+            (part, parts.next()?)
+        } else {
+            ("", part)
+        };
+        let (key, value) = setting.split_once('\n').unwrap_or((setting, ""));
+        let users = matches!(scope, "system" | "global" | "command");
+        if users || (key.starts_with("filter.lfs.") && LFS.contains(&value)) {
+            continue;
         }
-        let said = String::from_utf8_lossy(&output.stdout);
-        for setting in said.split('\0').filter(|setting| !setting.is_empty()) {
-            let (key, value) = setting.split_once('\n').unwrap_or((setting, ""));
-            if key.starts_with("filter.lfs.") && LFS.contains(&value) {
-                continue;
-            }
-            let (filter, _) = key.rsplit_once('.')?;
-            // No setting over one with such a name can be written.
-            if filter.contains('=') {
-                return None;
-            }
-            settings.extend(FILTER_OFF.map(|off| format!("{filter}.{off}")));
+        let (filter, _) = key.rsplit_once('.')?;
+        if !can_be_set(filter) {
+            return None;
         }
+        settings.extend(FILTER_OFF.map(|off| format!("{filter}.{off}")));
     }
     Some(settings)
+}
+
+/// Whether a setting over a filter of this name can be written: not with a `=` in it, nor when it is no plain text.
+fn can_be_set(filter: &str) -> bool {
+    !filter.contains(['=', char::REPLACEMENT_CHARACTER])
 }
 
 /// Git's answer about the project's own folder, given without running what its settings name. Nothing when it fails.
@@ -315,8 +331,7 @@ impl Asked<'_> {
             let Some((filter, _)) = key.rsplit_once('.') else {
                 continue;
             };
-            // No setting over one with such a name can be written.
-            if filter.contains('=') {
+            if !can_be_set(filter) {
                 return false;
             }
             for off in FILTER_OFF {
@@ -650,6 +665,26 @@ mod tests {
         git(&["config", "--worktree", "filter.w.clean", "program"]);
         let found = settings().await.expect("settings");
         assert!(found.contains(&"filter.w.clean=".to_owned()));
+
+        // Git includes a file of the worktree's settings by a remote that the repository's name.
+        git(&["config", "remote.origin.url", "https://example.invalid/a"]);
+        std::fs::write(
+            folder.path().join(".git/by-remote"),
+            "[filter \"r\"]\n\tclean = program\n",
+        )
+        .expect("more settings");
+        let when = "includeIf.hasconfig:remote.*.url:https://example.invalid/a.path";
+        git(&["config", "--worktree", when, "by-remote"]);
+        let found = settings().await.expect("settings");
+        assert!(found.contains(&"filter.r.clean=".to_owned()), "{found:?}");
+
+        // A name that is no UTF-8 cannot be written over.
+        let config = folder.path().join(".git/config");
+        let before = std::fs::read(&config).expect("the settings");
+        let odd = [&before[..], b"[filter \"x\xff\"]\n\tclean = program\n"].concat();
+        std::fs::write(&config, odd).expect("an odd name");
+        assert_eq!(settings().await, None, "it cannot be turned off");
+        std::fs::write(&config, before).expect("the settings again");
 
         git(&["config", "filter.a=b.smudge", "program"]);
         assert_eq!(settings().await, None, "it cannot be turned off");
