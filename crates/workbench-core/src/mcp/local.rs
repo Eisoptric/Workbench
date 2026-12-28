@@ -4,13 +4,14 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use rmcp::ServiceExt;
+use rmcp::model::ClientConfig;
 use rmcp::service::{RoleClient, RunningService};
 use rmcp::transport::TokioChildProcess;
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 use tokio::task::JoinHandle;
 
-use super::{HANDSHAKE, LocalCommand, McpError, locked};
+use super::{HANDSHAKE, LocalCommand, McpError, client_config, locked};
 
 /// Bytes of a server's stderr that are kept.
 const STDERR_LIMIT: usize = 4000;
@@ -36,7 +37,7 @@ const INHERITED: [&str; 13] = [
 
 pub(crate) async fn connect_local(
     command: &LocalCommand,
-) -> Result<(RunningService<RoleClient, ()>, JoinHandle<()>), McpError> {
+) -> Result<(RunningService<RoleClient, ClientConfig>, JoinHandle<()>), McpError> {
     if let Some(cwd) = &command.cwd {
         tokio::fs::create_dir_all(cwd)
             .await
@@ -98,7 +99,7 @@ pub(crate) async fn connect_local(
             bytes.drain(..extra);
         }
     });
-    match tokio::time::timeout(HANDSHAKE * 4, ().serve(transport)).await {
+    match tokio::time::timeout(HANDSHAKE * 4, client_config().serve(transport)).await {
         Ok(Ok(service)) => Ok((service, errors)),
         Ok(Err(error)) => {
             tokio::time::sleep(Duration::from_millis(50)).await;
