@@ -17,7 +17,7 @@ use super::snapshot::written;
 use crate::records::text;
 
 /// How long git gets to look at one repository.
-const PATIENCE: Duration = Duration::from_secs(120);
+pub(super) const PATIENCE: Duration = Duration::from_secs(120);
 /// The most changed files of a repository that a version names one by one; more are told by one hash of them all.
 const NAMED: usize = 200;
 /// The most changed files that are told apart by their content; past them only their names and sizes count.
@@ -34,6 +34,19 @@ const SET_ASIDE: [&str; 3] = [
     "core.fsmonitor=false",
     "core.hooksPath=/dev/null",
     "protocol.allow=never",
+];
+
+/// The settings that turn one filter off.
+const FILTER_OFF: [&str; 4] = ["clean=", "smudge=", "process=", "required=false"];
+
+/// What `git lfs install --local` writes into a repository's own settings: Git LFS itself, found on the PATH.
+const LFS: [&str; 6] = [
+    "git-lfs clean -- %f",
+    "git-lfs smudge -- %f",
+    "git-lfs smudge --skip -- %f",
+    "git-lfs filter-process",
+    "git-lfs filter-process --skip",
+    "true",
 ];
 
 /// What programs leave in a folder they were only read from. It is no part of what anybody froze.
@@ -161,7 +174,7 @@ pub(super) fn not_fetched(path: &str) -> Value {
 }
 
 /// Git in `folder`, with these settings over its own.
-fn git(folder: &Path, settings: &[String]) -> Command {
+pub(super) fn git(folder: &Path, settings: &[String]) -> Command {
     let mut command = Command::new("git");
     workbench_tools::no_window(&mut command);
     for setting in settings {
@@ -201,6 +214,66 @@ fn set_aside() -> Vec<String> {
     SET_ASIDE.map(str::to_owned).to_vec()
 }
 
+/// The settings to ask with where git reads or writes the project's files through filters. A filter that the repository's
+/// own settings name is a program that came with the folder, so it is set aside; one the user set up for every repository,
+/// and Git LFS, stay. Nothing when that cannot be told or done.
+pub(super) async fn without_own_filters(source: &Path) -> Option<Vec<String>> {
+    let mut settings = set_aside();
+    // All settings together, as git reads them for its work: whether a file is included can depend on any of the others.
+    let ask = async |scopes: bool| {
+        let mut command = git(source, &set_aside());
+        command.args(["config", "--null"]);
+        if scopes {
+            command.arg("--show-scope");
+        }
+        command
+            .args(["--get-regexp", r"^filter\."])
+            .stdin(Stdio::null())
+            .kill_on_drop(true);
+        let output = tokio::time::timeout(PATIENCE, command.output()).await;
+        output.ok()?.ok()
+    };
+    let mut scopes = true;
+    let mut output = ask(scopes).await?;
+    // Git before 2.26 does not say where a setting is from; then every filter counts as the repository's own.
+    if output.status.code() == Some(129) {
+        scopes = false;
+        output = ask(scopes).await?;
+    }
+    match output.status.code() {
+        Some(0) => {}
+        // There are none.
+        Some(1) => return Some(settings),
+        _ => return None,
+    }
+    let said = String::from_utf8_lossy(&output.stdout);
+    // The scope when it is asked for, then a name and its value on two lines, over and over.
+    let mut parts = said.split('\0');
+    while let Some(part) = parts.next().filter(|part| !part.is_empty()) {
+        let (scope, setting) = if scopes {
+            (part, parts.next()?)
+        } else {
+            ("", part)
+        };
+        let (key, value) = setting.split_once('\n').unwrap_or((setting, ""));
+        let users = matches!(scope, "system" | "global" | "command");
+        if users || (key.starts_with("filter.lfs.") && LFS.contains(&value)) {
+            continue;
+        }
+        let (filter, _) = key.rsplit_once('.')?;
+        if !can_be_set(filter) {
+            return None;
+        }
+        settings.extend(FILTER_OFF.map(|off| format!("{filter}.{off}")));
+    }
+    Some(settings)
+}
+
+/// Whether a setting over a filter of this name can be written: not with a `=` in it, nor when it is no plain text.
+fn can_be_set(filter: &str) -> bool {
+    !filter.contains(['=', char::REPLACEMENT_CHARACTER])
+}
+
 /// Git's answer about the project's own folder, given without running what its settings name. Nothing when it fails.
 pub(super) async fn quietly(source: &Path, args: &[&str]) -> Option<String> {
     let mut command = git(source, &set_aside());
@@ -221,7 +294,9 @@ pub(super) async fn status(source: &Path) -> Option<String> {
         "--",
         ".",
     ];
-    quietly(source, &args).await
+    let mut command = git(source, &without_own_filters(source).await?);
+    command.args(args);
+    answer(command, "").await
 }
 
 /// Another repository and the settings to ask about it with.
@@ -256,11 +331,10 @@ impl Asked<'_> {
             let Some((filter, _)) = key.rsplit_once('.') else {
                 continue;
             };
-            // No setting over one with such a name can be written.
-            if filter.contains('=') {
+            if !can_be_set(filter) {
                 return false;
             }
-            for off in ["clean=", "smudge=", "process=", "required=false"] {
+            for off in FILTER_OFF {
                 let setting = format!("{filter}.{off}");
                 if !self.settings.contains(&setting) {
                     self.settings.push(setting);
@@ -550,5 +624,69 @@ mod tests {
         *content.last_mut().unwrap() = 8;
         std::fs::write(&path, &content).unwrap();
         assert_ne!(sampled(&path, size).unwrap(), before);
+    }
+
+    #[tokio::test]
+    async fn filters_of_the_repositorys_own_settings_are_set_aside_but_git_lfs() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let git = |args: &[&str]| {
+            let done = std::process::Command::new("git")
+                .args(args)
+                .current_dir(folder.path())
+                .status()
+                .expect("git runs");
+            assert!(done.success(), "git {args:?}");
+        };
+        git(&["init", "-q"]);
+        let settings = async || without_own_filters(folder.path()).await;
+        assert_eq!(settings().await, Some(set_aside()));
+
+        git(&["config", "filter.lfs.process", "git-lfs filter-process"]);
+        git(&["config", "filter.lfs.smudge", "git-lfs smudge -- %f"]);
+        git(&["config", "filter.lfs.required", "true"]);
+        assert_eq!(settings().await, Some(set_aside()));
+
+        // One that an included file names is the repository's own too.
+        std::fs::write(
+            folder.path().join(".git/more"),
+            "[filter \"x\"]\n\tsmudge = program\n",
+        )
+        .expect("more settings");
+        git(&["config", "include.path", "more"]);
+        let found = settings().await.expect("settings");
+        assert!(found.contains(&"filter.x.smudge=".to_owned()), "{found:?}");
+        assert!(!found.iter().any(|setting| setting.contains("lfs")));
+
+        git(&["config", "filter.lfs.process", "program"]);
+        let found = settings().await.expect("settings");
+        assert!(found.contains(&"filter.lfs.process=".to_owned()));
+
+        git(&["config", "extensions.worktreeConfig", "true"]);
+        git(&["config", "--worktree", "filter.w.clean", "program"]);
+        let found = settings().await.expect("settings");
+        assert!(found.contains(&"filter.w.clean=".to_owned()));
+
+        // Git includes a file of the worktree's settings by a remote that the repository's name.
+        git(&["config", "remote.origin.url", "https://example.invalid/a"]);
+        std::fs::write(
+            folder.path().join(".git/by-remote"),
+            "[filter \"r\"]\n\tclean = program\n",
+        )
+        .expect("more settings");
+        let when = "includeIf.hasconfig:remote.*.url:https://example.invalid/a.path";
+        git(&["config", "--worktree", when, "by-remote"]);
+        let found = settings().await.expect("settings");
+        assert!(found.contains(&"filter.r.clean=".to_owned()), "{found:?}");
+
+        // A name that is no UTF-8 cannot be written over.
+        let config = folder.path().join(".git/config");
+        let before = std::fs::read(&config).expect("the settings");
+        let odd = [&before[..], b"[filter \"x\xff\"]\n\tclean = program\n"].concat();
+        std::fs::write(&config, odd).expect("an odd name");
+        assert_eq!(settings().await, None, "it cannot be turned off");
+        std::fs::write(&config, before).expect("the settings again");
+
+        git(&["config", "filter.a=b.smudge", "program"]);
+        assert_eq!(settings().await, None, "it cannot be turned off");
     }
 }

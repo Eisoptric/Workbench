@@ -506,6 +506,21 @@ test("a look at another repository runs nothing that its settings or its hooks n
   assert.deepEqual(ran, []);
 });
 
+test("freezing and starting run no filter that the project's own settings name", fileModes, async () => {
+  const outside = await workbench.folder();
+  const folder = await workbench.folder();
+  await put(folder, { "probe.mjs": tells("plain.txt", "left/out.txt"), "plain.txt": "one", "left/out.txt": "two", ".gitattributes": "*.txt filter=x\n/left export-ignore\n" });
+  commitAll(folder);
+  const mark = (name) => `echo ran >> '${path.join(outside, name)}'; cat`;
+  await appendFile(path.join(folder, ".git/config"), `[filter "x"]\n\tclean = "${mark("clean")}"\n\tsmudge = "${mark("smudge")}"\n\trequired = true\n`);
+  // Times that git has not seen, so that it reads the file again.
+  await utimes(path.join(folder, "plain.txt"), new Date(), new Date(Date.now() - 60_000));
+  const bed = await setup(null, { folder });
+  assert.deepEqual(bed.version.changedFiles, []);
+  assert.match((await told(bed)).said, /\| one \| two$/);
+  assert.deepEqual(Object.keys(await holding(outside)), []);
+});
+
 test("a file that a repository keeps with Git LFS is not taken for an edited one", async () => {
   const folder = await workbench.folder();
   await put(folder, { "probe.mjs": tells("model/weights.bin") });

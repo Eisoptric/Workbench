@@ -639,9 +639,10 @@ fn top(path: &str) -> &str {
 const AT_ONCE: usize = 8;
 
 /// Puts the commit's files that `git archive` left out into the tree: ones its attributes mark `export-ignore`, which are
-/// part of the version all the same. Each is written as a checkout would write it.
+/// part of the version all the same. Each is written as a checkout would write it, by git with these `settings`.
 async fn restore_left_out(
     source: &Path,
+    settings: &[String],
     commit: &str,
     committed: &[Committed],
     tree: &Path,
@@ -671,7 +672,7 @@ async fn restore_left_out(
         }
         let object = format!("{commit}:./{path}");
         writing.spawn(write_out(
-            source.to_path_buf(),
+            repositories::git(source, settings),
             object,
             target,
             item.mode == "100755",
@@ -683,19 +684,16 @@ async fn restore_left_out(
     Ok(())
 }
 
-/// Writes one file of a commit to `target`, as a checkout would.
+/// Writes one file of a commit to `target` with this git, as a checkout would.
 async fn write_out(
-    source: PathBuf,
+    mut reading: tokio::process::Command,
     object: String,
     target: PathBuf,
     executable: bool,
 ) -> Result<(), CoreError> {
     let file = tokio::fs::File::create(&target).await?.into_std().await;
-    let mut reading = tokio::process::Command::new("git");
-    workbench_tools::no_window(&mut reading);
     let read = reading
         .args(["cat-file", "--filters", &object])
-        .current_dir(source)
         .stdin(std::process::Stdio::null())
         .stdout(file)
         .stderr(std::process::Stdio::null())
@@ -933,12 +931,22 @@ pub(super) async fn fill(
             let archive = folder.join("commit.tar");
             let archive_path = archive.to_string_lossy().into_owned();
             let files = format!("{commit}^{{tree}}");
-            run_git(
-                source,
-                &["archive", "--format=tar", "-o", &archive_path, &files],
-            )
-            .await
-            .map_err(|message| unread(&message))?;
+            // The archive, too, passes every file through its filter.
+            let settings = repositories::without_own_filters(source)
+                .await
+                .ok_or_else(|| unread("its filters could not be set aside"))?;
+            let mut archiving = repositories::git(source, &settings);
+            archiving
+                .args(["archive", "--format=tar", "-o", &archive_path, &files])
+                .stdin(std::process::Stdio::null())
+                .kill_on_drop(true);
+            let archived = tokio::time::timeout(repositories::PATIENCE, archiving.output())
+                .await
+                .map_err(|_| unread("timed out"))??;
+            if !archived.status.success() {
+                let said = String::from_utf8_lossy(&archived.stderr);
+                return Err(unread(said.trim().lines().last().unwrap_or("")));
+            }
             let mut tar = tokio::process::Command::new(tar_program());
             workbench_tools::no_window(&mut tar);
             let unpacked = tar
@@ -953,7 +961,7 @@ pub(super) async fn fill(
                     "The version's commit could not be unpacked.",
                 ));
             }
-            restore_left_out(source, commit, &committed, tree).await?;
+            restore_left_out(source, &settings, commit, &committed, tree).await?;
             beside.extend(
                 committed
                     .iter()
