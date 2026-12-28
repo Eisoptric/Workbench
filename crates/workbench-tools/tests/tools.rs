@@ -549,7 +549,9 @@ fn on_linux_bubblewrap_binds_the_writable_folders() {
 
 #[test]
 fn a_file_is_written_beneath_a_folder_whole_and_in_folders_made_for_it() {
-    use workbench_tools::file::{open_beneath_to_write, write_beneath};
+    use workbench_tools::file::{
+        open_beneath_to_write, transfer_beneath_without_replacing, write_beneath,
+    };
     let folder = tempfile::tempdir().expect("a folder");
     let root = folder.path();
     write_beneath(root, Path::new("a/b/one.txt"), ".tmp-1", b"first").expect("written");
@@ -562,13 +564,41 @@ fn a_file_is_written_beneath_a_folder_whole_and_in_folders_made_for_it() {
     open_beneath_to_write(root, Path::new("a/log")).expect("opened");
     assert_eq!(std::fs::read(root.join("a/log")).expect("it"), b"kept");
     assert!(open_beneath_to_write(root, Path::new("a/b")).is_err());
+    std::fs::write(root.join("source"), "moved").expect("a source");
+    transfer_beneath_without_replacing(
+        &root.join("source"),
+        root,
+        Path::new("made/inside.txt"),
+    )
+    .expect("transferred");
+    assert_eq!(
+        std::fs::read(root.join("made/inside.txt")).expect("it"),
+        b"moved"
+    );
+    assert!(!root.join("source").exists());
+    std::fs::write(root.join("another"), "new").expect("another source");
+    assert!(
+        transfer_beneath_without_replacing(
+            &root.join("another"),
+            root,
+            Path::new("made/inside.txt")
+        )
+        .is_err()
+    );
+    assert_eq!(
+        std::fs::read(root.join("made/inside.txt")).expect("it"),
+        b"moved"
+    );
+    assert!(root.join("another").exists());
 }
 
 #[cfg(unix)]
 #[test]
 fn nothing_is_written_beneath_a_folder_through_a_link() {
     use std::os::unix::fs::symlink;
-    use workbench_tools::file::{is_no_plain_file, open_beneath_to_write, write_beneath};
+    use workbench_tools::file::{
+        is_no_plain_file, open_beneath_to_write, transfer_beneath_without_replacing, write_beneath,
+    };
     let folder = tempfile::tempdir().expect("a folder");
     let elsewhere = tempfile::tempdir().expect("another");
     let root = folder.path();
@@ -586,6 +616,16 @@ fn nothing_is_written_beneath_a_folder_through_a_link() {
         let error = write_beneath(root, Path::new(refused), ".tmp-1", b"ours").expect_err(refused);
         assert!(is_no_plain_file(&error), "{refused}: {error}");
     }
+    std::fs::write(root.join("source"), "ours").expect("a source");
+    let error = transfer_beneath_without_replacing(
+        &root.join("source"),
+        root,
+        Path::new("linked/transferred"),
+    )
+    .expect_err("a transfer through a link");
+    assert!(is_no_plain_file(&error), "{error}");
+    assert!(!elsewhere.path().join("transferred").exists());
+    assert!(root.join("source").exists());
     // A link in the file's own place is replaced; what it leads to stays.
     write_beneath(root, Path::new("run/log"), ".tmp-1", b"ours").expect("written");
     assert_eq!(std::fs::read(root.join("run/log")).expect("it"), b"ours");

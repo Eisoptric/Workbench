@@ -2,6 +2,12 @@
 
 The major changes in each Eisoptric Workbench release, for deciding whether to upgrade and what changes when you do. Every release is on [GitHub Releases](https://github.com/eisoptric/Workbench/releases) with its downloads, checksums and build provenance; versions below 1.0.0 are previews. Security fixes are also published as [GitHub security advisories](https://github.com/eisoptric/Workbench/security/advisories).
 
+## Unreleased
+
+### Security
+
+- **Finishing a task no longer writes its data through a project link.** Data preserved from a task's own copy stays inside the granted project, while ordinary missing data folders are still made as needed.
+
 ## 0.8.1 (2026-12-28)
 
 ### Security
