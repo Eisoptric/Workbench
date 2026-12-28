@@ -756,6 +756,27 @@ test("merging a chat brings the data that git ignores and its runs were measured
   assert.equal(existsSync(path.join(folder, "data/scratch.txt")), false);
 });
 
+test("finishing a chat never moves its data through a project link", links, async () => {
+  const outside = await workbench.folder();
+  const folder = await workbench.folder();
+  await put(folder, { ".gitignore": "data/\n", "probe.mjs": tells("data/clean.jsonl") });
+  commitAll(folder);
+  await symlink(outside, path.join(folder, "data"));
+  const bed = await setup(null, { folder });
+  const { chat, copy, freeze } = await fromCopy(bed);
+  await put(copy, { "data/clean.jsonl": "cleaned" });
+  await workbench.api("PATCH", `${bed.route}/experiments/${bed.experiment.id}`, { expectedRevision: bed.experiment.revision, inputs: { code: ["probe.mjs"], data: ["data/clean.jsonl"] } });
+  await freeze();
+  const finish = () => workbench.call("POST", `/threads/${chat.thread.id}/worktree/finish`, { how: "keep" });
+  const refused = await finish();
+  assert.deepEqual([refused.status, /data\/clean\.jsonl/.test(refused.body.error)], [409, true]);
+  assert.equal(existsSync(path.join(outside, "clean.jsonl")), false, "nothing is written beyond the project");
+  assert.equal(await readFile(path.join(copy, "data/clean.jsonl"), "utf8"), "cleaned", "the chat keeps its data");
+  await rm(path.join(folder, "data"));
+  assert.deepEqual((await finish()).body.broughtData, ["data/clean.jsonl"]);
+  assert.equal(await readFile(path.join(folder, "data/clean.jsonl"), "utf8"), "cleaned");
+});
+
 test("a chat's own data is not mixed with the project's where git has a file in the folder, and a model beside its own is found", links, async () => {
   const folder = await workbench.folder();
   await put(folder, { ".gitignore": "data/*\n!data/.gitkeep\nmodels/\n", "probe.mjs": tells("models/base/weights.bin", "models/probe/weights.bin", "data/contaminated.jsonl"), "data/.gitkeep": "", "data/contaminated.jsonl": "c", "models/base/weights.bin": "base" });

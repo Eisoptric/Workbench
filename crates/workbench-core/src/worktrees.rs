@@ -1,7 +1,7 @@
 //! One git worktree per isolated chat: the agent works on its own branch in its own checkout, so several agents can change the
 //! same project at once without stepping on each other or on the user's working copy. Finishing a chat merges its branch into
 //! the base, keeps it for a pull request, or throws it away.
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -48,6 +48,25 @@ pub(crate) async fn git_or_empty(cwd: &Path, args: &[&str]) -> String {
 fn porcelain_path(line: &str) -> Option<&str> {
     let (_, file) = line.trim_start().split_once(' ')?;
     Some(js::trim(file)).filter(|file| !file.is_empty())
+}
+
+/// Whether a missing project path has only real folders, never links, on its way from the project.
+fn data_place_available(root: &Path, path: &str) -> bool {
+    let mut at = root.to_path_buf();
+    let mut parts = Path::new(path).components().peekable();
+    while let Some(part) = parts.next() {
+        let Component::Normal(name) = part else {
+            return false;
+        };
+        at.push(name);
+        match std::fs::symlink_metadata(&at) {
+            Ok(info) if parts.peek().is_some() && info.is_dir() => {}
+            Ok(_) => return false,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return false,
+        }
+    }
+    at != root
 }
 
 /// The output; a failure is refused with what git said.
@@ -377,14 +396,11 @@ impl Kernel {
         } else {
             self.data_only_here(project, &thread).await
         };
-        if let Some(path) = data
-            .iter()
-            .find(|path| std::fs::symlink_metadata(root.join(path)).is_ok())
-        {
+        if let Some(path) = data.iter().find(|path| !data_place_available(&root, path)) {
             return Err(CoreError::new(
                 409,
                 format!(
-                    "Runs of this chat were measured on its own {path}, which git ignores, and the project has another file there. Give the project's file another name, then finish this chat again: its data would be lost otherwise."
+                    "Runs of this chat were measured on its own {path}, which git ignores, and the project has another file, or a link, there. Give the project's another name, then finish this chat again: its data would be lost otherwise."
                 ),
             ));
         }
@@ -463,13 +479,13 @@ impl Kernel {
         }
         if let Some(own) = self.worktree_folder(&thread) {
             for path in &data {
-                let to = root.join(path);
-                if let Some(parent) = to.parent() {
-                    tokio::fs::create_dir_all(parent).await?;
-                }
-                if tokio::fs::rename(own.join(path), &to).await.is_err() {
-                    tokio::fs::copy(own.join(path), &to).await?;
-                }
+                // The earlier check gives a useful conflict; the descriptor-relative transfer also closes a later swap.
+                let (from, root, path) = (own.join(path), root.clone(), PathBuf::from(path));
+                tokio::task::spawn_blocking(move || {
+                    workbench_tools::file::transfer_beneath_without_replacing(&from, &root, &path)
+                })
+                .await
+                .map_err(std::io::Error::other)??;
             }
         }
         // A notebook's kernel in this copy would go on without it, and nothing in the app could name it any more.
