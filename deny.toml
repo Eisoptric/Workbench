@@ -10,7 +10,7 @@ ignore = [
   { id = "RUSTSEC-2026-0371", reason = "zbus_names, Linux only, through tauri-plugin-single-instance's zbus" },
   { id = "RUSTSEC-2026-0372", reason = "zvariant_derive, Linux only, through tauri-plugin-single-instance's zbus" },
   { id = "RUSTSEC-2026-0724", reason = "zbus 5, a denial of service over D-Bus, Linux only, through tauri-plugin-single-instance; Eisoptric Workbench has no Linux package" },
-  { id = "RUSTSEC-2026-0543", reason = "chrono (unmaintained, no vulnerability), through the official rmcp SDK" },
+  { id = "RUSTSEC-2026-0543", reason = "chrono (unmaintained, no vulnerability), through Tauri's serde_with" },
 ]
 
 [sources]

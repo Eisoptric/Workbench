@@ -41,4 +41,4 @@ reason = "zbus 5 (a message can cut a program off from D-Bus): Linux builds of t
 [[IgnoredVulns]]
 id = "RUSTSEC-2026-0543"
 ignoreUntil = 2027-05-07
-reason = "chrono (unmaintained, no known vulnerability), through the official rmcp MCP SDK"
+reason = "chrono (unmaintained, no known vulnerability), through Tauri's serde_with"
