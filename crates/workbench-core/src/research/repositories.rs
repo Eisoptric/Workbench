@@ -36,6 +36,19 @@ const SET_ASIDE: [&str; 3] = [
     "protocol.allow=never",
 ];
 
+/// The settings that turn one filter off.
+const FILTER_OFF: [&str; 4] = ["clean=", "smudge=", "process=", "required=false"];
+
+/// What `git lfs install --local` writes into a repository's own settings: Git LFS itself, found on the PATH.
+const LFS: [&str; 6] = [
+    "git-lfs clean -- %f",
+    "git-lfs smudge -- %f",
+    "git-lfs smudge --skip -- %f",
+    "git-lfs filter-process",
+    "git-lfs filter-process --skip",
+    "true",
+];
+
 /// What programs leave in a folder they were only read from. It is no part of what anybody froze.
 const LEFT_BEHIND: [&str; 7] = [
     "__pycache__",
@@ -161,7 +174,7 @@ pub(super) fn not_fetched(path: &str) -> Value {
 }
 
 /// Git in `folder`, with these settings over its own.
-fn git(folder: &Path, settings: &[String]) -> Command {
+pub(super) fn git(folder: &Path, settings: &[String]) -> Command {
     let mut command = Command::new("git");
     workbench_tools::no_window(&mut command);
     for setting in settings {
@@ -201,6 +214,50 @@ fn set_aside() -> Vec<String> {
     SET_ASIDE.map(str::to_owned).to_vec()
 }
 
+/// The settings to ask with where git reads or writes the project's files through filters. A filter that the repository's
+/// own settings name is a program that came with the folder, so it is set aside; one the user set up for every repository,
+/// and Git LFS, stay. Nothing when that cannot be told or done.
+pub(super) async fn without_own_filters(source: &Path) -> Option<Vec<String>> {
+    let mut settings = set_aside();
+    // A worktree can have settings of its own beside the repository's, where the repository says so.
+    let own = ["config", "--local", "--bool", "extensions.worktreeConfig"];
+    let own = quietly(source, &own).await;
+    let own = own.is_some_and(|answer| answer.trim() == "true");
+    for scope in ["--local", "--worktree"] {
+        if scope == "--worktree" && !own {
+            continue;
+        }
+        let mut command = git(source, &settings);
+        command
+            .args(["config", scope, "--includes", "--null"])
+            .args(["--get-regexp", r"^filter\."])
+            .stdin(Stdio::null())
+            .kill_on_drop(true);
+        let output = tokio::time::timeout(PATIENCE, command.output());
+        let output = output.await.ok()?.ok()?;
+        match output.status.code() {
+            Some(0) => {}
+            // There are none.
+            Some(1) => continue,
+            _ => return None,
+        }
+        let said = String::from_utf8_lossy(&output.stdout);
+        for setting in said.split('\0').filter(|setting| !setting.is_empty()) {
+            let (key, value) = setting.split_once('\n').unwrap_or((setting, ""));
+            if key.starts_with("filter.lfs.") && LFS.contains(&value) {
+                continue;
+            }
+            let (filter, _) = key.rsplit_once('.')?;
+            // No setting over one with such a name can be written.
+            if filter.contains('=') {
+                return None;
+            }
+            settings.extend(FILTER_OFF.map(|off| format!("{filter}.{off}")));
+        }
+    }
+    Some(settings)
+}
+
 /// Git's answer about the project's own folder, given without running what its settings name. Nothing when it fails.
 pub(super) async fn quietly(source: &Path, args: &[&str]) -> Option<String> {
     let mut command = git(source, &set_aside());
@@ -221,7 +278,9 @@ pub(super) async fn status(source: &Path) -> Option<String> {
         "--",
         ".",
     ];
-    quietly(source, &args).await
+    let mut command = git(source, &without_own_filters(source).await?);
+    command.args(args);
+    answer(command, "").await
 }
 
 /// Another repository and the settings to ask about it with.
@@ -260,7 +319,7 @@ impl Asked<'_> {
             if filter.contains('=') {
                 return false;
             }
-            for off in ["clean=", "smudge=", "process=", "required=false"] {
+            for off in FILTER_OFF {
                 let setting = format!("{filter}.{off}");
                 if !self.settings.contains(&setting) {
                     self.settings.push(setting);
@@ -550,5 +609,49 @@ mod tests {
         *content.last_mut().unwrap() = 8;
         std::fs::write(&path, &content).unwrap();
         assert_ne!(sampled(&path, size).unwrap(), before);
+    }
+
+    #[tokio::test]
+    async fn filters_of_the_repositorys_own_settings_are_set_aside_but_git_lfs() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let git = |args: &[&str]| {
+            let done = std::process::Command::new("git")
+                .args(args)
+                .current_dir(folder.path())
+                .status()
+                .expect("git runs");
+            assert!(done.success(), "git {args:?}");
+        };
+        git(&["init", "-q"]);
+        let settings = async || without_own_filters(folder.path()).await;
+        assert_eq!(settings().await, Some(set_aside()));
+
+        git(&["config", "filter.lfs.process", "git-lfs filter-process"]);
+        git(&["config", "filter.lfs.smudge", "git-lfs smudge -- %f"]);
+        git(&["config", "filter.lfs.required", "true"]);
+        assert_eq!(settings().await, Some(set_aside()));
+
+        // One that an included file names is the repository's own too.
+        std::fs::write(
+            folder.path().join(".git/more"),
+            "[filter \"x\"]\n\tsmudge = program\n",
+        )
+        .expect("more settings");
+        git(&["config", "include.path", "more"]);
+        let found = settings().await.expect("settings");
+        assert!(found.contains(&"filter.x.smudge=".to_owned()), "{found:?}");
+        assert!(!found.iter().any(|setting| setting.contains("lfs")));
+
+        git(&["config", "filter.lfs.process", "program"]);
+        let found = settings().await.expect("settings");
+        assert!(found.contains(&"filter.lfs.process=".to_owned()));
+
+        git(&["config", "extensions.worktreeConfig", "true"]);
+        git(&["config", "--worktree", "filter.w.clean", "program"]);
+        let found = settings().await.expect("settings");
+        assert!(found.contains(&"filter.w.clean=".to_owned()));
+
+        git(&["config", "filter.a=b.smudge", "program"]);
+        assert_eq!(settings().await, None, "it cannot be turned off");
     }
 }

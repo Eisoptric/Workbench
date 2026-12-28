@@ -100,6 +100,8 @@ A version is everything that decides what a run computes:
 What programs leave in a folder they only read (`__pycache__`, `.DS_Store`, a package's `.egg-info`, the `.git` of a
 clone …) counts neither as part of a declared folder nor of a model's weights. A repository inside the project may come
 from anyone, so git is asked about it with its own settings, filters and hooks set aside: a look at it runs nothing.
+The project's own repository is read and copied without the filters its own settings name, except Git LFS; filters from
+the user's git settings do run.
 
 Freezing the same content again returns the same version. Different content makes the next version. Working files stay
 free to change: nothing is locked by having been frozen, and the next run freezes what is there then. Older versions and

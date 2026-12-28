@@ -6,7 +6,7 @@ The major changes in each Eisoptric Workbench release, for deciding whether to u
 
 ### Security
 
-- Freezing and starting an experiment no longer run a program that a repository's git settings name, such as `core.fsmonitor` or a working-tree filter, whether configured by the project or a repository inside it.
+- **Freezing and starting an experiment no longer run a git filter that the project's own settings name.** 0.8.0 set aside such filters only for a repository inside the project. Filters from your own git settings, and Git LFS, work as before.
 
 ## 0.8.1 (2026-12-28)
 
