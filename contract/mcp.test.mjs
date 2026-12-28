@@ -98,6 +98,24 @@ for (const stream of [false, true]) {
   });
 }
 
+test("a server whose answer to initialize is not a proper one is still used, and its session goes with later requests", async () => {
+  const calls = [];
+  const url = await serve((request, raw, response) => {
+    if (request.method !== "POST") return response.writeHead(405).end();
+    const message = JSON.parse(raw);
+    calls.push({ method: message.method, session: request.headers["mcp-session-id"] });
+    if (message.id === undefined) return response.writeHead(202).end();
+    const result = message.method === "initialize" ? { ready: true } : mcpAnswer(message);
+    response.writeHead(200, { "mcp-session-id": "session-1", "content-type": "application/json" }).end(JSON.stringify({ jsonrpc: "2.0", id: message.id, result }));
+  });
+  const server = await api("POST", "/connections/mcp", { name: "Loose", url });
+  const found = await api("POST", `/connections/mcp/${server.id}/discover`);
+  assert.deepEqual(found.tools.map((tool) => tool.toolId), ["lookup"]);
+  assert.equal(calls.at(-1).method, "tools/list");
+  assert.equal(calls.at(-1).session, "session-1");
+  await api("DELETE", `/mcp/${server.id}`);
+});
+
 test("a tool's failure is a failed step the model hears about, and its refusal is a denied one", async () => {
   const url = await serve((request, raw, response) => {
     if (request.method !== "POST") return response.writeHead(405).end();
