@@ -76,6 +76,17 @@ test("names under the points never run into the next, however many there are or 
   assert.deepEqual(fitNames(["1000", "5000"], 272, 16), { size: 16, every: 1, names: ["1000", "5000"] });
 });
 
+test("very long names are shortened while ordinary names keep their text", () => {
+  const unbroken = "model".repeat(20_000);
+  const broken = "segment-".repeat(12_500) + "tail";
+  const common = "a".repeat(100_000);
+  assert.deepEqual(fitNames([unbroken, "base"], 60, 16).names, ["model…", "base"]);
+  assert.deepEqual(fitNames([broken, "base"], 60, 16, 2).names, ["segm…\nsegm…", "base"]);
+  const separated = sharedName([common + "x", common + "y"]);
+  assert.equal(separated.shared, "");
+  assert.deepEqual(separated.own.map((name) => [name.length, name.at(-1)]), [[100_001, "x"], [100_001, "y"]]);
+});
+
 test("with two lines to stand on, the names of eight models are written whole, broken after a mark of their own", () => {
   const models = ["Llama-3.1-8B", "Qwen2.5-7B", "gemma-2-9b", "Mistral-7B-v0.3", "Phi-3-mini-4k", "gpt-oss-20b", "pythia-160m", "gpt2"];
   const room = 544 / models.length;

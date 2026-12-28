@@ -45,32 +45,61 @@ export function estimate(samples: SampleLine[], metric: string) {
 
 /** Names for models that stand side by side. Two of the same name are told apart by the end of their ids. */
 export function distinctNames(names: string[], ids: string[]): string[] {
-  return names.map((name, index) => (names.indexOf(name) === names.lastIndexOf(name) ? name : name + " " + ids[index].slice(-6)));
+  const counts = new Map<string, number>();
+  for (const name of names) counts.set(name, (counts.get(name) ?? 0) + 1);
+  return names.map((name, index) => (counts.get(name) === 1 ? name : name + " " + ids[index].slice(-6)));
 }
 
 /** What the names have in common, said once, and what is left to stand under each point. */
 export function sharedName(names: string[]): { shared: string; own: string[] } {
   const first = names[0] ?? "";
-  let length = names.length > 1 ? first.length : 0;
+  if (names.length < 2) return { shared: "", own: names.map((name) => name.trim()) };
+  let common = first.length;
+  for (const name of names.slice(1)) {
+    let at = 0;
+    const end = Math.min(common, name.length);
+    while (at < end && first[at] === name[at]) at += 1;
+    common = at;
+  }
+  const ownBefore = Math.min(...names.map((name) => name.trimEnd().length));
+  let length = 0;
   // Whole words only: up to a space or a slash, or a hyphen inside a name and not the sign of a number.
-  const whole = () => /[\s/:]$|[\p{L}\p{N}][-_@]$/u.test(first.slice(0, length));
-  while (length && (!whole() || names.some((name) => !name.startsWith(first.slice(0, length)) || !name.slice(length).trim()))) length -= 1;
+  for (const mark of first.matchAll(/[\s/:]|[\p{L}\p{N}][-_@]/gu)) {
+    const at = mark.index + mark[0].length;
+    if (at > common || at >= ownBefore) break;
+    length = at;
+  }
   return { shared: first.slice(0, length).replace(/[\s/:_@,(·-]+$/, ""), own: names.map((name) => name.slice(length).trim()) };
+}
+
+/** One character's approximate width in ems. */
+function letterWidth(letter: string): number {
+  return /[\u1100-\uffdc]/.test(letter) ? 1 : /[-ijlrtfI.,:;|'!()[\]/· ]/.test(letter) ? 0.3 : /[mwMW@%…]/.test(letter) ? 0.88 : /[A-Z]/.test(letter) ? 0.7 : 0.56;
 }
 
 /** About how wide a text is, in ems of a plain sans: a figure is laid out before there is anything to measure it with. */
 export function textWidth(text: string): number {
   let width = 0;
-  for (const letter of text)
-    width += /[\u1100-\uffdc]/.test(letter) ? 1 : /[-ijlrtfI.,:;|'!()[\]/· ]/.test(letter) ? 0.3 : /[mwMW@%…]/.test(letter) ? 0.88 : /[A-Z]/.test(letter) ? 0.7 : 0.56;
+  for (const letter of text) width += letterWidth(letter);
   return width;
 }
 
 /** A name in two lines, broken after one of its own marks, where the longer of the two is shortest. */
 function inTwoLines(name: string): string {
-  const widest = (at: number) => Math.max(textWidth(name.slice(0, at)), textWidth(name.slice(at)));
-  const breaks = [...name.matchAll(/[-/_@:\s]+/g)].map((mark) => mark.index + mark[0].length).filter((at) => at < name.length);
-  const best = breaks.sort((left, right) => widest(left) - widest(right))[0];
+  const width = textWidth(name);
+  let left = 0;
+  let before = 0;
+  let best = 0;
+  let bestWidth = Infinity;
+  for (const mark of name.matchAll(/[-/_@:\s]+/g)) {
+    const at = mark.index + mark[0].length;
+    left += textWidth(name.slice(before, at));
+    before = at;
+    if (at < name.length && Math.max(left, width - left) < bestWidth) {
+      best = at;
+      bestWidth = Math.max(left, width - left);
+    }
+  }
   return best ? name.slice(0, best).trimEnd() + "\n" + name.slice(best) : name;
 }
 
@@ -86,8 +115,15 @@ export function fitNames(given: string[], room: number, size: number, lines: 1 |
   const every = Math.ceil((Math.min(widest, 2.8) * fitted + gap) / room);
   const most = (room * every - gap) / fitted;
   const cut = (name: string) => {
-    const letters = [...name];
-    while (letters.length && textWidth(letters.join("") + "…") > most) letters.pop();
+    const letters: string[] = [];
+    const ellipsis = letterWidth("…");
+    let width = 0;
+    for (const letter of name) {
+      const next = letterWidth(letter);
+      if (width + next + ellipsis > most) break;
+      letters.push(letter);
+      width += next;
+    }
     return letters.join("").replace(/[\s._-]+$/, "") + "…";
   };
   // A hair over is the estimate's own error, not a name that is too long.
