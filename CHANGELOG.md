@@ -7,6 +7,7 @@ The major changes in each Eisoptric Workbench release, for deciding whether to u
 ### Security
 
 - **Freezing and starting an experiment no longer run a git filter that the project's own settings name.** 0.8.0 set aside such filters only for a repository inside the project. Filters from your own git settings, and Git LFS, work as before.
+- **Finishing a task no longer writes its data through a project link.** Data preserved from a task's own copy stays inside the granted project, while ordinary missing data folders are still made as needed.
 
 ## 0.8.1 (2026-12-28)
 
