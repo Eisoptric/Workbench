@@ -18,7 +18,7 @@ percent-encoding = "2"
 regex = "1"
 reqwest = { version = "0.13", default-features = false, features = ["native-tls", "stream"] }
 rmcp = { version = "3", default-features = false, features = ["client", "transport-child-process", "transport-streamable-http-client-reqwest"] }
-sse-stream = "0.2"
+sse-stream = "0.3"
 workbench-browser = "0.7.0"
 workbench-computer = "0.7.0"
 workbench-domain = { path = "../workbench-domain" }
