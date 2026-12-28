@@ -41,7 +41,8 @@ pub fn rename_without_replacing(from: &Path, to: &Path) -> std::io::Result<()> {
     }
 }
 
-/// Places a file beneath a folder without following links or replacing anything there, copying across file systems.
+/// Places a file beneath a folder without following links or replacing anything there. It is copied where it cannot be
+/// moved: to another file system, or on one that cannot move a file without replacing.
 pub fn transfer_beneath_without_replacing(
     from: &Path,
     folder: &Path,
@@ -49,29 +50,20 @@ pub fn transfer_beneath_without_replacing(
 ) -> std::io::Result<()> {
     #[cfg(unix)]
     {
-        use rustix::fs::{
-            AtFlags, Mode, OFlags, RenameFlags, openat, renameat_with, unlinkat,
-        };
+        use rustix::fs::{AtFlags, Mode, OFlags, RenameFlags, openat, renameat_with, unlinkat};
         use rustix::io::Errno;
 
         let (parent, name) = parent_beneath(folder, path, true)?;
         match renameat_with(rustix::fs::CWD, from, &parent, name, RenameFlags::NOREPLACE) {
             Ok(()) => return Ok(()),
-            Err(Errno::XDEV) => {}
-            Err(error) => return Err(error.into()),
+            Err(Errno::EXIST) => return Err(Errno::EXIST.into()),
+            Err(_) => {}
         }
         let mut source = std::fs::File::open(from)?;
-        let flags = OFlags::WRONLY
-            | OFlags::CREATE
-            | OFlags::EXCL
-            | OFlags::CLOEXEC
-            | OFlags::NOFOLLOW;
-        let mut destination = std::fs::File::from(openat(
-            &parent,
-            name,
-            flags,
-            Mode::from_raw_mode(0o666),
-        )?);
+        let flags =
+            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC | OFlags::NOFOLLOW;
+        let mut destination =
+            std::fs::File::from(openat(&parent, name, flags, Mode::from_raw_mode(0o666))?);
         let copied = std::io::copy(&mut source, &mut destination)
             .and_then(|_| destination.set_permissions(source.metadata()?.permissions()));
         if copied.is_err() {

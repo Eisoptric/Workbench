@@ -565,12 +565,8 @@ fn a_file_is_written_beneath_a_folder_whole_and_in_folders_made_for_it() {
     assert_eq!(std::fs::read(root.join("a/log")).expect("it"), b"kept");
     assert!(open_beneath_to_write(root, Path::new("a/b")).is_err());
     std::fs::write(root.join("source"), "moved").expect("a source");
-    transfer_beneath_without_replacing(
-        &root.join("source"),
-        root,
-        Path::new("made/inside.txt"),
-    )
-    .expect("transferred");
+    transfer_beneath_without_replacing(&root.join("source"), root, Path::new("made/inside.txt"))
+        .expect("transferred");
     assert_eq!(
         std::fs::read(root.join("made/inside.txt")).expect("it"),
         b"moved"

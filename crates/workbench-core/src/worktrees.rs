@@ -396,14 +396,11 @@ impl Kernel {
         } else {
             self.data_only_here(project, &thread).await
         };
-        if let Some(path) = data
-            .iter()
-            .find(|path| !data_place_available(&root, path))
-        {
+        if let Some(path) = data.iter().find(|path| !data_place_available(&root, path)) {
             return Err(CoreError::new(
                 409,
                 format!(
-                    "Runs of this chat were measured on its own {path}, which git ignores, and the project has another file there. Give the project's file another name, then finish this chat again: its data would be lost otherwise."
+                    "Runs of this chat were measured on its own {path}, which git ignores, and the project has another file, or a link, there. Give the project's another name, then finish this chat again: its data would be lost otherwise."
                 ),
             ));
         }
@@ -483,12 +480,9 @@ impl Kernel {
         if let Some(own) = self.worktree_folder(&thread) {
             for path in &data {
                 // The earlier check gives a useful conflict; the descriptor-relative transfer also closes a later swap.
-                let (from, root, path) =
-                    (own.join(path), root.clone(), PathBuf::from(path));
+                let (from, root, path) = (own.join(path), root.clone(), PathBuf::from(path));
                 tokio::task::spawn_blocking(move || {
-                    workbench_tools::file::transfer_beneath_without_replacing(
-                        &from, &root, &path,
-                    )
+                    workbench_tools::file::transfer_beneath_without_replacing(&from, &root, &path)
                 })
                 .await
                 .map_err(std::io::Error::other)??;
